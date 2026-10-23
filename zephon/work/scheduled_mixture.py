@@ -134,6 +134,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _has_schedule(self) -> bool:
         return True
 
+    def _requires_one_to_one_records(self) -> bool:
+        return isinstance(self._curriculum, StepMixturePlan)
+
     def _validate_mixture(self) -> None:
         cfg = self._alloc_config
         rounds = self._rounds
@@ -165,6 +168,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
+        record_count_blockers: tuple[str, ...] = (),
     ) -> None:
         if not isinstance(self._curriculum, StepMixturePlan):
             return
@@ -178,6 +182,14 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "StepMixturePlan requires a cursor-order-preserving pipeline; "
                 "remove shuffle, ensure_mixture, pack_sequences, or other "
                 "reordering operators"
+            )
+        if record_count_blockers:
+            raise ValueError(
+                "StepMixturePlan requires one source record per training example, "
+                "but these operators may drop, add, split, or merge records: "
+                f"{list(record_count_blockers)}. Declare "
+                "OpTraits(one_to_one_records=True) on custom operators that keep "
+                "every record, or use a chunk-round MixtureSchedule."
             )
         if output_batch_size is None:
             raise ValueError("StepMixturePlan requires a pipeline that ends in batch()")
