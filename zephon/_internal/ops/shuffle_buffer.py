@@ -13,9 +13,13 @@ from typing import Any, Literal, TypeAlias, TypeVar
 import numpy as np
 import optree
 
-from zephon._internal.stream import LazyPayload, lane_of
+from zephon._internal.stream import lane_of
 from zephon._internal.utils.seeding import batch_seed
-from zephon._internal.utils.shm_coalesce import _get_torch, _shared_numpy_storage
+from zephon._internal.utils.shm_coalesce import (
+    ShmLazyPayload,
+    _shared_numpy_storage,
+    _ShmLeafPayload,
+)
 from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
 from zephon.ops.traits import OpTraits
@@ -455,26 +459,33 @@ class StreamingShuffleAccumulator(Accumulator[SampleRecord]):
 
 
 def _own_shared_leaves(record: SampleRecord) -> None:
-    """Give a record the reservoir keeps private copies of its shared-memory arrays.
+    """Give a record the reservoir keeps private copies of its process-SHM arrays.
 
     A shared leaf is a view into its producer's whole micro-batch allocation, so one
-    survivor of a random eviction would hold all of it for as long as it stays.
+    survivor of a random eviction would hold all of it for as long as it stays. Only
+    C-contiguous, writable NumPy views are copied, so the copy has the view's layout
+    and flags; other payloads keep their original lazy form.
     """
     payload = record.payload
-    if isinstance(payload, LazyPayload):
-        payload = payload.resolve_payload()
-    torch = _get_torch()
+    if not isinstance(payload, (ShmLazyPayload, _ShmLeafPayload)):
+        return
+    copied = False
 
     def own(leaf: Any) -> Any:
-        if isinstance(leaf, np.ndarray) and _shared_numpy_storage(leaf) is not None:
-            copy = leaf.copy()
-            copy.flags.writeable = leaf.flags.writeable
-            return copy
-        if torch is not None and isinstance(leaf, torch.Tensor) and leaf.is_shared():
-            return leaf.detach().clone().requires_grad_(leaf.requires_grad)
+        nonlocal copied
+        if (
+            isinstance(leaf, np.ndarray)
+            and leaf.flags.c_contiguous
+            and leaf.flags.writeable
+            and _shared_numpy_storage(leaf) is not None
+        ):
+            copied = True
+            return leaf.copy()
         return leaf
 
-    record.payload = optree.tree_map(own, payload)
+    owned = optree.tree_map(own, payload.resolve_payload())
+    if copied:
+        record.payload = owned
 
 
 def _swap_pop(buffer: list[SampleRecord], index: int) -> SampleRecord:
