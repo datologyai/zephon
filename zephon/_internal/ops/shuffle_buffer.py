@@ -11,9 +11,11 @@ from random import Random
 from typing import Any, Literal, TypeAlias, TypeVar
 
 import numpy as np
+import optree
 
-from zephon._internal.stream import lane_of
+from zephon._internal.stream import LazyPayload, lane_of
 from zephon._internal.utils.seeding import batch_seed
+from zephon._internal.utils.shm_coalesce import _get_torch, _shared_numpy_storage
 from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
 from zephon.ops.traits import OpTraits
@@ -339,11 +341,14 @@ class StreamingShuffleAccumulator(Accumulator[SampleRecord]):
             state = self._lanes[lane_id]
             self._register_record(state, lane_id, elem)
             state.buffer.append(elem)
+            record = None
             if emit_ptr < n_emits and emit_arrival[emit_ptr] == i:
                 record = _swap_pop(state.buffer, indices[emit_ptr])
                 emit_ptr += 1
                 state.emitted_since_reset += 1
                 emitted.append(self._rewrite_closers_for_emit(state, lane_id, record))
+            if record is not elem:
+                _own_shared_leaves(elem)
 
         return [(emitted, 0)] if emitted else []
 
@@ -447,6 +452,29 @@ class StreamingShuffleAccumulator(Accumulator[SampleRecord]):
         if changed:
             record.meta = meta.with_contributors(tuple(new_refs))
         return record
+
+
+def _own_shared_leaves(record: SampleRecord) -> None:
+    """Give a record the reservoir keeps private copies of its shared-memory arrays.
+
+    A shared leaf is a view into its producer's whole micro-batch allocation, so one
+    survivor of a random eviction would hold all of it for as long as it stays.
+    """
+    payload = record.payload
+    if isinstance(payload, LazyPayload):
+        payload = payload.resolve_payload()
+    torch = _get_torch()
+
+    def own(leaf: Any) -> Any:
+        if isinstance(leaf, np.ndarray) and _shared_numpy_storage(leaf) is not None:
+            copy = leaf.copy()
+            copy.flags.writeable = leaf.flags.writeable
+            return copy
+        if torch is not None and isinstance(leaf, torch.Tensor) and leaf.is_shared():
+            return leaf.detach().clone().requires_grad_(leaf.requires_grad)
+        return leaf
+
+    record.payload = optree.tree_map(own, payload)
 
 
 def _swap_pop(buffer: list[SampleRecord], index: int) -> SampleRecord:

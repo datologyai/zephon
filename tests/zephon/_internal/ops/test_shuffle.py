@@ -1,6 +1,8 @@
+import gc
 from collections import defaultdict
 from typing import Any
 
+import numpy as np
 import pytest
 
 from tests.zephon._internal.ops.conftest import mk_dataset
@@ -183,6 +185,70 @@ def test_streaming_shuffle_moves_closer_to_last_emitted_child() -> None:
             assert closes
         else:
             assert not closes
+
+
+def _shared_records(
+    n: int, rows: int, width: int, *, as_numpy: bool
+) -> tuple[list[SampleRecord], Any, np.ndarray]:
+    """Records whose payloads are views into one Zephon shared allocation, as a
+    process stage delivers its micro-batch."""
+    torch = pytest.importorskip("torch")
+    from zephon._internal.utils.shm_coalesce import (
+        _alloc_shm_buffer,
+        _shared_numpy_view,
+    )
+
+    buffer = _alloc_shm_buffer(rows * width, torch.int64, "test")
+    buffer.copy_(torch.arange(rows * width))
+    expected = buffer.numpy().reshape(rows, width).copy()
+    if as_numpy:
+        view = _shared_numpy_view(buffer).reshape(rows, width)
+        view.flags.writeable = False
+    else:
+        view = buffer.view(rows, width)
+    records = [
+        SampleRecord(
+            meta=SampleMeta(
+                sample_id=(0, 0, i), lane_id=0, chunk_id=i // 4, chunk_offset=i % 4
+            ),
+            payload={"input_ids": view[i]},
+        )
+        for i in range(n)
+    ]
+    return records, buffer, expected
+
+
+def test_streaming_shuffle_survivors_release_their_producer_allocation() -> None:
+    from torch.multiprocessing.reductions import StorageWeakRef
+
+    records, buffer, expected = _shared_records(64, 64, 4, as_numpy=True)
+    allocation = StorageWeakRef(buffer.untyped_storage())
+    acc = StreamingShuffleAccumulator(buffer_size=8, seed=0)
+    emitted = acc.push_many(records)
+    assert acc.has_pending_data()
+    del records, buffer, emitted
+    gc.collect()
+
+    # The 8 records still in the reservoir must not hold the 64-record allocation.
+    assert allocation.expired()
+    kept = [record for batch, _ in acc.flush(reset=True) for record in batch]
+    assert len(kept) == 8
+    for record in kept:
+        ids = record.payload["input_ids"]
+        assert np.array_equal(ids, expected[record.meta.sample_id[2]])
+        assert not ids.flags.writeable
+
+
+def test_streaming_shuffle_survivors_own_tensor_leaves() -> None:
+    records, buffer, expected = _shared_records(16, 16, 4, as_numpy=False)
+    acc = StreamingShuffleAccumulator(buffer_size=4, seed=0)
+    acc.push_many(records)
+    kept = [record for batch, _ in acc.flush(reset=True) for record in batch]
+    assert len(kept) == 4
+    for record in kept:
+        ids = record.payload["input_ids"]
+        assert not ids.is_shared() and ids.is_leaf and not ids.requires_grad
+        assert np.array_equal(ids.numpy(), expected[record.meta.sample_id[2]])
 
 
 def test_stable_index_scalar_matches_vectorized() -> None:
