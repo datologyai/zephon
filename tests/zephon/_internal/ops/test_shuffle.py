@@ -187,39 +187,47 @@ def test_streaming_shuffle_moves_closer_to_last_emitted_child() -> None:
             assert not closes
 
 
-def _producer_records(n: int) -> tuple[list[SampleRecord], np.ndarray]:
-    """Records as a process stage delivers its micro-batch: one coalesced SHM
-    allocation, with lazy payloads after a ForkingPickler round trip."""
-    pytest.importorskip("torch")
+def _hop(obj: Any) -> Any:
+    """One process edge: Zephon's IPC pickling, then unpickling."""
     import pickle
     from multiprocessing.reduction import ForkingPickler
 
+    return pickle.loads(ForkingPickler.dumps(obj, 4))
+
+
+def _producer_records(
+    n: int, extra: dict[str, Any] | None = None
+) -> tuple[list[SampleRecord], np.ndarray]:
+    """Records as a process stage delivers its micro-batch, with lazy payloads after
+    a ForkingPickler round trip: each 128-byte window in one coalesced SHM
+    allocation, and any ``extra`` value under 64 bytes inline."""
+    pytest.importorskip("torch")
     from zephon._internal.utils.shm_coalesce import (
         PayloadMemoryPolicy,
         prepare_microbatch,
     )
 
-    windows = np.arange(n * 4, dtype=np.int64).reshape(n, 4)
+    windows = np.arange(n * 16, dtype=np.int64).reshape(n, 16)
     items = [
         SampleRecord(
             meta=SampleMeta(
                 sample_id=(0, 0, i), lane_id=0, chunk_id=i // 4, chunk_offset=i % 4
             ),
-            payload={"input_ids": windows[i].copy()},
+            payload={"input_ids": windows[i].copy(), **(extra or {})},
         )
         for i in range(n)
     ]
     policy = PayloadMemoryPolicy(
-        min_item_bytes=0, min_new_allocation_bytes=0, min_forward_bytes=0
+        min_item_bytes=64, min_new_allocation_bytes=0, min_forward_bytes=0
     )
-    records = pickle.loads(ForkingPickler.dumps(prepare_microbatch(items, policy)))
-    return records, windows
+    return _hop(prepare_microbatch(items, policy)), windows
 
 
 def test_streaming_shuffle_survivors_release_their_producer_allocation() -> None:
     records, windows = _producer_records(64)
     from torch.multiprocessing.reductions import StorageWeakRef
 
+    from zephon._internal.stream import resolve_lazy_payloads
     from zephon._internal.utils.shm_coalesce import _shared_numpy_storage
 
     view = records[0].payload.resolve_payload()["input_ids"]
@@ -234,11 +242,34 @@ def test_streaming_shuffle_survivors_release_their_producer_allocation() -> None
     # The 8 records still in the reservoir must not hold the 64-record allocation.
     assert allocation.expired()
     kept = [record for batch, _ in acc.flush(reset=True) for record in batch]
+    resolve_lazy_payloads(kept)
     assert len(kept) == 8
     for record in kept:
         assert np.array_equal(
             record.payload["input_ids"], windows[record.meta.sample_id[2]]
         )
+
+
+def test_streaming_shuffle_survivors_keep_untouched_siblings() -> None:
+    import torch
+
+    from zephon._internal.stream import resolve_lazy_payloads
+
+    mask = np.ones(4, dtype=np.int64)
+    mask.flags.writeable = False
+    extra = {"mask": mask, "tensor": torch.ones(4, dtype=torch.int64)}
+    records, windows = _producer_records(16, extra)
+    acc = StreamingShuffleAccumulator(buffer_size=4, seed=0)
+    acc.push_many(records)
+    kept = _hop([record for batch, _ in acc.flush(reset=True) for record in batch])
+    resolve_lazy_payloads(kept)
+    assert len(kept) == 4
+    for record in kept:
+        payload = record.payload
+        assert np.array_equal(payload["input_ids"], windows[record.meta.sample_id[2]])
+        assert payload["input_ids"].flags.writeable
+        assert not payload["mask"].flags.writeable
+        assert not payload["tensor"].is_shared()
 
 
 def test_streaming_shuffle_immediate_victims_pass_by_reference() -> None:
