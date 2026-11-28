@@ -232,6 +232,9 @@ DEFAULT_PAYLOAD_MEMORY_POLICY = PayloadMemoryPolicy()
 
 # dtype key used for the coalesced raw-bytes buffer
 _BYTES_DTYPE_KEY = "_bytes_uint8"
+# Buffer keys of existing allocations forwarded by reference; every other key names a
+# fresh allocation whose views this coalescer packed without overlap.
+_REUSED_KEY_PREFIX = "reuse:"
 
 # Prefix for numpy array dtype keys to distinguish from torch tensor keys
 _NDARRAY_PREFIX = "np:"
@@ -1239,7 +1242,9 @@ class _PayloadPreparation:
         identity = storage._cdata, value.dtype_key
         key = self.reused_keys.get(identity)
         if key is None:
-            key = self.reused_keys[identity] = f"reuse:{len(self.buffers)}"
+            key = self.reused_keys[identity] = (
+                f"{_REUSED_KEY_PREFIX}{len(self.buffers)}"
+            )
             self.buffers[key] = (
                 _get_torch().empty(0, dtype=dtype, device="cpu").set_(storage)
             )
@@ -1531,6 +1536,36 @@ class ShmLazyPayload(LazyPayload):
             _make_shm_lazy_payload,
             (self._slots, self._spec, self._buffers),
         )
+
+
+def own_fresh_arrays(payload: Any) -> Any:
+    """Copy a payload's writable NumPy views of fresh allocations into private memory.
+
+    Returns *payload* itself when it has none. A view keeps its whole allocation alive, so a payload held long after its
+    micro-batch would pin all of it. Fresh views never overlap, so copying them keeps
+    every relation between the payload's values; other slots are left as they are.
+    """
+
+    def owned(slot: Any) -> bool:
+        return (
+            isinstance(slot, _NdarraySlot)
+            and slot.writable
+            and not (slot.buffer_key or "").startswith(_REUSED_KEY_PREFIX)
+        )
+
+    if isinstance(payload, _ShmLeafPayload):
+        slot = payload._descriptor
+        return slot.restore(payload._buffers).copy() if owned(slot) else payload
+    if isinstance(payload, ShmLazyPayload):
+        slots = [
+            slot.restore(payload._buffers).copy() if owned(slot) else slot
+            for slot in payload._slots
+        ]
+        if any(new is not old for new, old in zip(slots, payload._slots)):
+            return ShmLazyPayload(
+                slots, payload._spec, _referenced_buffers(slots, payload._buffers)
+            )
+    return payload
 
 
 def _make_shm_lazy_payload(

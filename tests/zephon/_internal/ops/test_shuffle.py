@@ -251,9 +251,9 @@ def test_streaming_shuffle_survivors_release_their_producer_allocation() -> None
 
 
 def test_streaming_shuffle_survivors_keep_untouched_siblings() -> None:
-    import torch
-
+    torch = pytest.importorskip("torch")
     from zephon._internal.stream import resolve_lazy_payloads
+    from zephon._internal.utils.shm_coalesce import _shared_numpy_storage
 
     mask = np.ones(4, dtype=np.int64)
     mask.flags.writeable = False
@@ -268,8 +268,37 @@ def test_streaming_shuffle_survivors_keep_untouched_siblings() -> None:
         payload = record.payload
         assert np.array_equal(payload["input_ids"], windows[record.meta.sample_id[2]])
         assert payload["input_ids"].flags.writeable
+        assert _shared_numpy_storage(payload["input_ids"]) is None
         assert not payload["mask"].flags.writeable
         assert not payload["tensor"].is_shared()
+
+
+def test_streaming_shuffle_survivors_keep_forwarded_views_aliased() -> None:
+    records, _ = _producer_records(1)
+    from zephon._internal.stream import resolve_lazy_payloads
+    from zephon._internal.utils.shm_coalesce import (
+        PayloadMemoryPolicy,
+        prepare_microbatch,
+    )
+
+    upstream = records[0].payload.resolve_payload()["input_ids"]
+    items = [
+        SampleRecord(
+            meta=SampleMeta(sample_id=(0, 1, i), lane_id=0, chunk_id=i, chunk_offset=0),
+            payload={"head": upstream[i : i + 8], "tail": upstream[i + 4 : i + 12]},
+        )
+        for i in range(4)
+    ]
+    policy = PayloadMemoryPolicy(min_new_allocation_bytes=0, min_forward_bytes=0)
+    acc = StreamingShuffleAccumulator(buffer_size=2, seed=0)
+    acc.push_many(_hop(prepare_microbatch(items, policy)))
+    kept = _hop([record for batch, _ in acc.flush(reset=True) for record in batch])
+    resolve_lazy_payloads(kept)
+    assert len(kept) == 2
+    for record in kept:
+        head, tail = record.payload["head"], record.payload["tail"]
+        head[4] = -1
+        assert tail[0] == -1
 
 
 def test_streaming_shuffle_immediate_victims_pass_by_reference() -> None:

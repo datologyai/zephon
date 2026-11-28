@@ -14,12 +14,7 @@ import numpy as np
 
 from zephon._internal.stream import lane_of
 from zephon._internal.utils.seeding import batch_seed
-from zephon._internal.utils.shm_coalesce import (
-    ShmLazyPayload,
-    _NdarraySlot,
-    _referenced_buffers,
-    _ShmLeafPayload,
-)
+from zephon._internal.utils.shm_coalesce import own_fresh_arrays
 from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
 from zephon.ops.traits import OpTraits
@@ -351,8 +346,9 @@ class StreamingShuffleAccumulator(Accumulator[SampleRecord]):
                 emit_ptr += 1
                 state.emitted_since_reset += 1
                 emitted.append(self._rewrite_closers_for_emit(state, lane_id, record))
+            # A survivor may stay long after its producer's micro-batch.
             if record is not elem:
-                _own_shared_leaves(elem)
+                elem.payload = own_fresh_arrays(elem.payload)
 
         return [(emitted, 0)] if emitted else []
 
@@ -456,32 +452,6 @@ class StreamingShuffleAccumulator(Accumulator[SampleRecord]):
         if changed:
             record.meta = meta.with_contributors(tuple(new_refs))
         return record
-
-
-def _own_shared_leaves(record: SampleRecord) -> None:
-    """Give a record the reservoir keeps private copies of its writable SHM arrays.
-
-    A shared NumPy slot is a view into its producer's whole micro-batch allocation,
-    so one survivor of a random eviction would hold all of it for as long as it
-    stays. Only those slots change, each to an inline copy with the view's layout
-    and flags; every other slot and the tree spec stay as the producer sent them.
-    """
-    payload = record.payload
-    if isinstance(payload, _ShmLeafPayload):
-        slot = payload._descriptor
-        if isinstance(slot, _NdarraySlot) and slot.writable:
-            record.payload = slot.restore(payload._buffers).copy()
-    elif isinstance(payload, ShmLazyPayload):
-        slots = [
-            slot.restore(payload._buffers).copy()
-            if isinstance(slot, _NdarraySlot) and slot.writable
-            else slot
-            for slot in payload._slots
-        ]
-        if any(new is not old for new, old in zip(slots, payload._slots)):
-            record.payload = ShmLazyPayload(
-                slots, payload._spec, _referenced_buffers(slots, payload._buffers)
-            )
 
 
 def _swap_pop(buffer: list[SampleRecord], index: int) -> SampleRecord:
