@@ -273,6 +273,20 @@ def test_streaming_shuffle_survivors_keep_untouched_siblings() -> None:
         assert not payload["tensor"].is_shared()
 
 
+def test_streaming_shuffle_survivors_keep_payloads_whose_allocation_stays_pinned() -> (
+    None
+):
+    mask = np.ones(16, dtype=np.int64)
+    mask.flags.writeable = False
+    records, _ = _producer_records(16, {"mask": mask})
+    arrived = {record.meta.sample_id: record.payload for record in records}
+    acc = StreamingShuffleAccumulator(buffer_size=4, seed=0)
+    acc.push_many(records)
+    kept = [record for batch, _ in acc.flush(reset=True) for record in batch]
+    assert len(kept) == 4
+    assert all(record.payload is arrived[record.meta.sample_id] for record in kept)
+
+
 def test_streaming_shuffle_survivors_keep_forwarded_views_aliased() -> None:
     records, _ = _producer_records(1)
     from zephon._internal.stream import resolve_lazy_payloads
