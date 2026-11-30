@@ -35,6 +35,13 @@ def test_router_routes_by_payload_and_falls_back_to_default() -> None:
     assert router.route({"kind": "image"}) == "text"
 
 
+def test_router_index_points_into_its_branches() -> None:
+    router = Router(by=_by_field, branches=("text", "chat"), default="text")
+
+    assert router.index({"kind": "chat"}) == 1
+    assert router.index({"kind": "image"}) == 0
+
+
 def test_router_without_default_rejects_unknown_keys() -> None:
     router = Router(by=_by_field, branches=("text", "chat"))
 

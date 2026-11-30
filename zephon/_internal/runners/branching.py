@@ -1,0 +1,588 @@
+# Copyright 2026 DatologyAI
+# SPDX-License-Identifier: Apache-2.0
+
+"""Runtime pieces of ``Pipeline.branch()``: tagging, routing and the join.
+
+A branch point runs in three places:
+
+- U's workers call :func:`tag_branches` right after ``process_many``: each
+  record U outputs gets its branch index in its metadata.
+- U's routing edge (:class:`RoutingEdge`), on a pump thread, reads those
+  indexes and cuts each result of U into a group: a :class:`GroupHeader` for
+  the aggregator, a :class:`Slice` for each branch op, and a finished
+  :class:`Part` for each passthrough branch.
+- The :class:`BranchAggregator` collects each branch's parts, rebuilds every
+  group in input order and forwards it to the op after the branches (J).
+
+Only :func:`tag_branches` reads a payload, and it runs in workers. The routing
+edge and the aggregator read metadata alone, so payloads that reach a pump
+still encoded (lazy) stay that way. Runners wire these pieces in later
+changes; this module owns no thread or queue.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+
+from zephon._internal.branching import Router
+from zephon._internal.graph import Merge
+from zephon.types import SampleBatch, SampleCursor, SampleMeta, SampleRecord
+
+BRANCH_TAG = "_branch"
+"""Metadata tag that carries a record's branch index from U's worker to the join."""
+
+
+def tag_branches(
+    items: Iterable[SampleRecord | SampleBatch], router: Router, split: str
+) -> list[SampleRecord]:
+    """Return ``items`` with each data record tagged with its branch index.
+
+    U's worker calls this right after ``process_many``, while payloads are
+    decoded. A tagged record gets a new tags dict, because
+    ``SampleMeta.child()`` shares one dict between siblings. Tombstones and
+    sentinels skip the router and pass through untagged.
+
+    Args:
+        items: What U's ``process_many`` returned.
+        router: The split's router.
+        split: The split's name, for error messages.
+
+    Returns:
+        The records, in order, data records tagged.
+
+    Raises:
+        TypeError: If an item is not a ``SampleRecord``; a split never comes
+            after a batch.
+        RuntimeError: If the router fails on a record. The message names the
+            split and the record's cursor.
+    """
+    tagged: list[SampleRecord] = []
+    for item in items:
+        if not isinstance(item, SampleRecord):
+            raise TypeError(f"{split} routes single records, got {type(item).__name__}")
+        if item.meta.is_sentinel:
+            tagged.append(item)
+            continue
+        try:
+            index = router.index(item.payload)
+        except Exception as exc:
+            raise RuntimeError(
+                f"the router of {split} failed on record {item.meta.cursor}: {exc}"
+            ) from exc
+        tags = dict(item.meta.tags)
+        tags[BRANCH_TAG] = index
+        tagged.append(
+            SampleRecord(meta=replace(item.meta, tags=tags), payload=item.payload)
+        )
+    return tagged
+
+
+def untag(items: Iterable[SampleRecord]) -> list[SampleRecord]:
+    """Return ``items`` without the branch tag, copying only tagged records.
+
+    A branch op's worker calls this on its outputs, and the aggregator on
+    whatever still carries the tag, so J sees the same metadata as in a chain.
+    """
+    untagged: list[SampleRecord] = []
+    for item in items:
+        if BRANCH_TAG in item.meta.tags:
+            tags = dict(item.meta.tags)
+            del tags[BRANCH_TAG]
+            item = SampleRecord(
+                meta=replace(item.meta, tags=tags), payload=item.payload
+            )
+        untagged.append(item)
+    return untagged
+
+
+def _is_control(meta: SampleMeta) -> bool:
+    """Whether ``meta`` is a flush or end-of-data sentinel, not a tombstone."""
+    return meta.is_sentinel and not meta.tombstone
+
+
+class Input(NamedTuple):
+    """A data record in a group header: its cursor and the branch it took."""
+
+    cursor: SampleCursor
+    branch: str
+
+
+@dataclass(frozen=True)
+class GroupHeader:
+    """What the aggregator needs to rebuild group ``k`` in input order.
+
+    Attributes:
+        k: Group number, in the order U emitted its results.
+        entries: The group's inputs in input order: an :class:`Input` for each
+            data record, or a tombstone record, which goes out unchanged.
+        expected: Branches that return a part for this group, in the router's
+            order.
+        sentinel: For a sentinel group, the sentinel, which goes out once;
+            ``None`` for a data group.
+    """
+
+    k: int
+    entries: tuple[Input | SampleRecord, ...]
+    expected: tuple[str, ...]
+    sentinel: SampleRecord | None = None
+
+
+@dataclass(frozen=True)
+class Slice:
+    """The records of group ``k`` that go to one branch op, in input order."""
+
+    k: int
+    records: list[SampleRecord]
+
+
+@dataclass(frozen=True)
+class Part:
+    """Piece ``index`` of ``count`` of one branch's output for group ``k``.
+
+    A branch op can cut a slice into several batches, so its output for a
+    group can come back in several pieces, in any order.
+    """
+
+    k: int
+    branch: str
+    index: int
+    count: int
+    records: list[SampleRecord]
+
+
+@dataclass(frozen=True)
+class RoutedGroup:
+    """One group cut by the routing edge.
+
+    The runner registers ``header`` with the aggregator first, then puts
+    ``parts`` into it and each slice on its branch op's queue.
+
+    Attributes:
+        header: The group's header.
+        slices: Slice per branch op that got records, by branch name.
+        parts: Finished parts of the passthrough branches that got records.
+    """
+
+    header: GroupHeader
+    slices: dict[str, Slice]
+    parts: list[Part]
+
+
+class RoutingEdge:
+    """Cuts U's results into groups for one split, on U's pump.
+
+    Each result becomes group k, numbered in the order U emits results, so k
+    is deterministic when U emits in seq order. The edge reads the branch index
+    that :func:`tag_branches` wrote on each record and never reads a payload.
+    """
+
+    def __init__(
+        self, split: str, branches: Sequence[str], passthrough: Collection[str] = ()
+    ) -> None:
+        """Build the edge for one split.
+
+        Args:
+            split: The split's name, for error messages.
+            branches: Branch names in the router's order; a record's branch
+                index points into this.
+            passthrough: Branches with no op, whose records go straight to
+                the aggregator.
+
+        Raises:
+            ValueError: If a passthrough name is not a branch.
+        """
+        unknown = sorted(set(passthrough) - set(branches))
+        if unknown:
+            raise ValueError(
+                f"{split}: passthrough branches {unknown} are not branches"
+            )
+        self._split = split
+        self._branches = tuple(branches)
+        self._passthrough = frozenset(passthrough)
+        self._ops = tuple(name for name in branches if name not in self._passthrough)
+        self._next_k = 0
+
+    @classmethod
+    def for_merge(cls, merge: Merge) -> RoutingEdge:
+        """Build the edge for ``merge``'s split, with its passthrough branches."""
+        split = merge.split
+        passthrough = [name for name, tail in merge.branches.items() if tail is split]
+        return cls(split.name, split.router.branches, passthrough)
+
+    def route(self, items: Sequence[SampleRecord | SampleBatch]) -> list[RoutedGroup]:
+        """Cut one result of U into groups.
+
+        A result is one group. A flush or end-of-data sentinel is a group of
+        its own that goes to every branch op, so a result holding one is cut
+        around it. Tombstones stay in the header in input order. An empty
+        result makes no group.
+
+        Raises:
+            TypeError: If an item is not a ``SampleRecord``.
+            RuntimeError: If a data record carries no branch index.
+        """
+        groups: list[RoutedGroup] = []
+        run: list[SampleRecord] = []
+        for item in items:
+            if not isinstance(item, SampleRecord):
+                raise TypeError(
+                    f"{self._split} routes single records, got {type(item).__name__}"
+                )
+            if _is_control(item.meta):
+                if run:
+                    groups.append(self._data_group(run))
+                    run = []
+                groups.append(self._sentinel_group(item))
+            else:
+                run.append(item)
+        if run:
+            groups.append(self._data_group(run))
+        return groups
+
+    def _take_k(self) -> int:
+        k = self._next_k
+        self._next_k += 1
+        return k
+
+    def _branch_of(self, record: SampleRecord) -> str:
+        index = record.meta.tags.get(BRANCH_TAG)
+        if not isinstance(index, int) or not 0 <= index < len(self._branches):
+            raise RuntimeError(
+                f"record {record.meta.cursor} reached {self._split} with branch "
+                f"index {index!r}; U's worker must tag every record it outputs "
+                f"with an index into {list(self._branches)}"
+            )
+        return self._branches[index]
+
+    def _data_group(self, records: list[SampleRecord]) -> RoutedGroup:
+        k = self._take_k()
+        entries: list[Input | SampleRecord] = []
+        by_branch: dict[str, list[SampleRecord]] = {}
+        for record in records:
+            if record.meta.tombstone:
+                entries.append(record)
+                continue
+            branch = self._branch_of(record)
+            entries.append(Input(record.meta.cursor, branch))
+            by_branch.setdefault(branch, []).append(record)
+        expected = tuple(name for name in self._branches if name in by_branch)
+        slices = {
+            name: Slice(k, by_branch[name])
+            for name in expected
+            if name not in self._passthrough
+        }
+        parts = [
+            Part(k, name, 0, 1, by_branch[name])
+            for name in expected
+            if name in self._passthrough
+        ]
+        return RoutedGroup(GroupHeader(k, tuple(entries), expected), slices, parts)
+
+    def _sentinel_group(self, sentinel: SampleRecord) -> RoutedGroup:
+        k = self._take_k()
+        header = GroupHeader(k, (), self._ops, sentinel)
+        return RoutedGroup(
+            header, {name: Slice(k, [sentinel]) for name in self._ops}, []
+        )
+
+
+class _Group:
+    """An open group: its header and the pieces each branch has returned."""
+
+    __slots__ = ("counts", "header", "pieces")
+
+    def __init__(self, header: GroupHeader) -> None:
+        self.header = header
+        self.counts: dict[str, int] = {}
+        self.pieces: dict[str, dict[int, list[SampleRecord]]] = {
+            name: {} for name in header.expected
+        }
+
+    def complete(self) -> bool:
+        return all(
+            name in self.counts and len(pieces) == self.counts[name]
+            for name, pieces in self.pieces.items()
+        )
+
+
+def _descends(meta: SampleMeta, cursor: SampleCursor) -> bool:
+    """Whether ``meta`` is the record at ``cursor`` or one of its children."""
+    lineage = cursor.lineage
+    return (
+        meta.chunk_id == cursor.chunk_id
+        and meta.chunk_offset == cursor.chunk_offset
+        and meta.sample_id == cursor.sample_id
+        and meta.lineage[: len(lineage)] == lineage
+    )
+
+
+class BranchAggregator:
+    """The merge at runtime: rebuilds each group in input order and forwards it.
+
+    The pumps that deposit into it run it; it has no thread. ``register``,
+    ``put`` and ``stop`` store under a short lock and never wait on anything
+    else, and ``put`` never raises ``queue.Full``. After storing, the caller
+    becomes the emitter if no other pump is: it takes ready groups under the
+    lock and forwards each one outside it until none is ready, so ``forward``
+    is never called by two pumps at once. Only ``forward`` may block, for
+    backpressure.
+
+    A group is ready when every branch in its header has returned all its
+    pieces. Rebuilding walks the header in input order: a tombstone goes out
+    as is, and a data input takes the consecutive run of its branch's outputs
+    that are it or its children. A sentinel group goes out as one copy of the
+    sentinel.
+    """
+
+    def __init__(
+        self,
+        merge: str,
+        branches: Sequence[str],
+        producers: Sequence[str],
+        *,
+        deterministic: bool,
+        forward: Callable[[list[SampleRecord]], None],
+        forward_stop: Callable[[], None],
+    ) -> None:
+        """Build the aggregator for one merge.
+
+        Args:
+            merge: The merge's name, for error messages.
+            branches: Branch names in the router's order.
+            producers: Everything that sends a stop: U's routing edge and each
+                branch op.
+            deterministic: Release groups strictly in k order. Otherwise a
+                data group goes out once it is complete; a sentinel group
+                still waits for every earlier group, and later groups wait
+                for it.
+            forward: Sends one rebuilt group to J's input queue or the stage
+                output. It may block.
+            forward_stop: Sends the one stop, after the last group.
+
+        Raises:
+            ValueError: If ``producers`` repeats a name.
+        """
+        if len(set(producers)) != len(producers):
+            raise ValueError(f"{merge}: producers must be unique: {list(producers)}")
+        self._merge = merge
+        self._branches = frozenset(branches)
+        self._producers = frozenset(producers)
+        self._deterministic = deterministic
+        self._forward = forward
+        self._forward_stop = forward_stop
+        self._lock = threading.Lock()
+        self._groups: dict[int, _Group] = {}
+        self._next_header = 0
+        self._next_release = 0
+        self._stopped: set[str] = set()
+        self._emitting = False
+        self._stop_sent = False
+        self._aborted = False
+
+    @property
+    def open_groups(self) -> int:
+        """Number of groups registered and not yet forwarded."""
+        with self._lock:
+            return len(self._groups)
+
+    def register(self, header: GroupHeader) -> None:
+        """Open group ``header.k``. Headers arrive in k order, before any part.
+
+        Raises:
+            RuntimeError: If the header is out of order or expects a branch
+                this merge does not have.
+        """
+        with self._lock:
+            if self._aborted:
+                return
+            if header.k != self._next_header:
+                raise RuntimeError(
+                    f"{self._merge}: got the header of group {header.k}, "
+                    f"expected group {self._next_header}"
+                )
+            unknown = sorted(set(header.expected) - self._branches)
+            if unknown:
+                raise RuntimeError(
+                    f"{self._merge}: group {header.k} expects unknown branches {unknown}"
+                )
+            self._next_header += 1
+            self._groups[header.k] = _Group(header)
+        self._emit()
+
+    def put(self, part: Part) -> None:
+        """Store one piece of a branch's output. Never blocks on the target.
+
+        Raises:
+            RuntimeError: If the group is not open, does not expect this
+                branch, or already has this piece, or the piece count changed.
+        """
+        with self._lock:
+            if self._aborted:
+                return
+            group = self._groups.get(part.k)
+            if group is None:
+                raise RuntimeError(
+                    f"{self._merge}: branch {part.branch!r} returned a part of "
+                    f"group {part.k}, which is not open"
+                )
+            pieces = group.pieces.get(part.branch)
+            if pieces is None:
+                raise RuntimeError(
+                    f"{self._merge}: group {part.k} expects no part from branch "
+                    f"{part.branch!r}"
+                )
+            count = group.counts.setdefault(part.branch, part.count)
+            if count != part.count or not 0 <= part.index < count:
+                raise RuntimeError(
+                    f"{self._merge}: branch {part.branch!r} sent piece "
+                    f"{part.index} of {part.count} for group {part.k}, which has "
+                    f"{count} pieces"
+                )
+            if part.index in pieces:
+                raise RuntimeError(
+                    f"{self._merge}: branch {part.branch!r} sent piece "
+                    f"{part.index} of group {part.k} twice"
+                )
+            pieces[part.index] = part.records
+        self._emit()
+
+    def stop(self, producer: str) -> None:
+        """Record a producer's stop; the last one lets the stop go out.
+
+        Raises:
+            ValueError: If ``producer`` is not one of the producers.
+            RuntimeError: If it already stopped, or every producer has stopped
+                while a group still misses parts.
+        """
+        with self._lock:
+            if producer not in self._producers:
+                raise ValueError(
+                    f"{self._merge}: {producer!r} is not a producer "
+                    f"({sorted(self._producers)})"
+                )
+            if producer in self._stopped:
+                raise RuntimeError(f"{self._merge}: {producer!r} stopped twice")
+            self._stopped.add(producer)
+            if self._all_stopped():
+                incomplete = sorted(
+                    k for k, group in self._groups.items() if not group.complete()
+                )
+                if incomplete:
+                    raise RuntimeError(
+                        f"{self._merge}: every producer stopped, but groups "
+                        f"{incomplete} still miss parts"
+                    )
+        self._emit()
+
+    def _all_stopped(self) -> bool:
+        # stop() admits only producers, each once.
+        return len(self._stopped) == len(self._producers)
+
+    def abort(self) -> None:
+        """Drop every open group after an error; later deposits are ignored."""
+        with self._lock:
+            self._aborted = True
+            self._groups.clear()
+
+    def _emit(self) -> None:
+        """Forward ready groups, then the stop, unless another pump is emitting."""
+        with self._lock:
+            if self._emitting:
+                return
+            self._emitting = True
+        try:
+            while True:
+                with self._lock:
+                    ready = self._take_ready()
+                    send_stop = (
+                        not ready
+                        and not self._groups
+                        and self._all_stopped()
+                        and not self._stop_sent
+                    )
+                    if send_stop:
+                        self._stop_sent = True
+                    if not ready and not send_stop:
+                        self._emitting = False
+                        return
+                for group in ready:
+                    records = self._rebuild(group)
+                    if records:
+                        self._forward(records)
+                if send_stop:
+                    self._forward_stop()
+        except BaseException:
+            with self._lock:
+                self._emitting = False
+            raise
+
+    def _take_ready(self) -> list[_Group]:
+        """Remove and return the groups that may go out now, in order."""
+        ready: list[_Group] = []
+        if self._deterministic:
+            while True:
+                group = self._groups.get(self._next_release)
+                if group is None or not group.complete():
+                    return ready
+                del self._groups[self._next_release]
+                self._next_release += 1
+                ready.append(group)
+        waiting = False
+        for k in sorted(self._groups):
+            group = self._groups[k]
+            if group.header.sentinel is not None:
+                # A sentinel goes out after every earlier group, and later
+                # groups wait for it, so flushes land where they would in k
+                # order.
+                if waiting or not group.complete():
+                    return ready
+            elif not group.complete():
+                waiting = True
+                continue
+            del self._groups[k]
+            ready.append(group)
+        return ready
+
+    def _rebuild(self, group: _Group) -> list[SampleRecord]:
+        """Return ``group``'s records in input order, without branch tags."""
+        header = group.header
+        outputs = {
+            name: [record for index in range(len(pieces)) for record in pieces[index]]
+            for name, pieces in group.pieces.items()
+        }
+        if header.sentinel is not None:
+            for name, records in outputs.items():
+                for record in records:
+                    if not _is_control(record.meta):
+                        raise RuntimeError(
+                            f"{self._merge}: branch {name!r} returned record "
+                            f"{record.meta.cursor} for sentinel group {header.k}"
+                        )
+            return [header.sentinel]
+        position = dict.fromkeys(outputs, 0)
+        rebuilt: list[SampleRecord] = []
+        for entry in header.entries:
+            if isinstance(entry, SampleRecord):
+                rebuilt.append(entry)
+                continue
+            records = outputs[entry.branch]
+            index = position[entry.branch]
+            while index < len(records) and _descends(records[index].meta, entry.cursor):
+                if _is_control(records[index].meta):
+                    break
+                rebuilt.append(records[index])
+                index += 1
+            position[entry.branch] = index
+        for name, records in outputs.items():
+            if position[name] < len(records):
+                stray = records[position[name]]
+                raise RuntimeError(
+                    f"{self._merge}: branch {name!r} returned record "
+                    f"{stray.meta.cursor} in group {header.k}, which is neither one "
+                    "of its inputs nor their child in input order; branch ops "
+                    "must be record-local"
+                )
+        return untag(rebuilt)
