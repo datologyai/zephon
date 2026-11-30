@@ -1,43 +1,33 @@
 # Coming from Mosaic Streaming
 
-[Mosaic Streaming](https://docs.mosaicml.com/projects/streaming/en/stable/)
-has proven the value of several ideas
-that Zephon builds on directly: shard-based streaming from object storage through a local
-cache, elastic determinism, and reproducible shuffling without a full global permutation.
-Zephon will feel familiar if you are used to Streaming, but there are a few places
-where the two loaders diverge in ways that matter for how you reason about your data. This
-page walks through those differences first, and then covers what you need to change to
-move a training job from one to the other.
+If you've trained at scale with
+[Mosaic Streaming](https://docs.mosaicml.com/projects/streaming/en/stable/), a lot of
+Zephon will look familiar right away. Zephon builds directly on the ideas Streaming proved
+out — shard-based streaming from object storage through a local cache, elastic
+determinism, and reproducible shuffling without materializing a global permutation — and
+reads MDS shards natively, so you don't need to convert your existing datasets.
 
-**Static mapping versus stream processing.** Streaming was designed for a world in which
-each sample on disk maps one-to-one to a training sample, like a pre-tokenized text
-sequence, an image, or a pre-processed record. This works well when every sample
-is ready to train on as it is, but
-many modern workloads break the one-to-one assumption in one way or another.
-For example, sequence
-packing merges several short samples into one training sequence and tokenization with
-splitting turns one long document into several training sequences.
+Where the two loaders diverge is in how they model the pipeline between disk and GPU.
+Understanding that shift makes translating a job straightforward, and helps you avoid a
+couple of subtle surprises around shuffling and distributed topology.
 
-Zephon takes a stream-processing approach to data loading instead. Data flows through an
-operator graph in which each step can independently transform, filter, split, or merge
-samples. This decouples *what* to train on (answered by the `WorkSource`)
-from *how* to process it (answered by the operators of the
-`Pipeline`). This separation makes many-to-many processing patterns natural, while
-preserving the many of the ideas from Streaming. high-throughput reads from cloud storage,
-deterministic shuffling, and elastic resumption across different hardware. Zephon also
-reads the MDS shard format natively, so you can keep using your existing Streaming
-datasets without converting them.
+**One-to-one datasets versus stream processing.** Streaming was built for a world where
+each record on disk is already a training sample — a pre-tokenized sequence, an image, or
+a pre-processed example. You shard your data, upload it, and Streaming delivers it to the
+training loop; the dataset effectively *is* the curriculum.
 
-**Parallelization.** The deepest architectural difference between Streaming
-and Zephon is how they parallelize the data pipeline, and it is worth understanding
-because it affects terminology, debugging intuitions, and how you reason about the order
-in which data arrives. Streaming builds on PyTorch's `DataLoader` with an
-`IterableDataset`, so when you set `num_workers=N`, PyTorch spawns `N` worker processes
-per rank. Each of these workers independently runs the *entire* data pipeline for the
-samples that are assigned to it. For example, it fetches the shard from the cache (or downloads it),
-decodes the sample, applies whatever transforms are defined in `__getitem__`, and returns
-the result. The `DataLoader` then collects the finished samples from the workers in
-round-robin order and collates them into batches:
+Modern pretraining and multimodal workloads rarely stay one-to-one. Tokenization splits
+long documents into multiple sequences, packing merges short documents into one bin,
+filters drop records mid-flight, and image or video decoding has very different CPU/I/O
+bottlenecks than text tokenization. Zephon models this as a stream-processing graph and
+splits the job in two: a `WorkSource` decides *what* to read and in what order, and a
+`Pipeline` decides *how* to transform, filter, split, pack, and batch it.
+
+**Workers versus operator stages.** The biggest architectural difference is how the two
+loaders parallelize work. Streaming plugs into PyTorch's `DataLoader` as an
+`IterableDataset`: when you set `num_workers=N`, PyTorch spawns `N` worker processes per
+rank, and each worker independently runs the entire pipeline (fetch, decode, `__getitem__`)
+on its slice of samples:
 
 ```
 ┌─── Worker 1 ─────────────────────┐
@@ -52,32 +42,16 @@ round-robin order and collates them into batches:
 └──────────────────────────────────┘
 ```
 
-Inter-process communication only happens at the
-output boundary, where finished samples cross from the worker processes to the main
-process, and there are essentially two knobs to tune: the number of workers and the
-prefetch factor. However, there are a few tradeoffs:
+That design is simple, but it forces every step onto the same `num_workers` knob and
+forces every worker to be a separate OS process (even for I/O-bound steps where threads
+are much cheaper). Keeping `num_workers` from changing the sample order also requires
+Streaming's partition algorithm to work around PyTorch's round-robin worker collection —
+and that guarantee only covers the records Streaming reads, not any filtering, splitting,
+or packing you layer on top.
 
-- **One parallelism setting for every step.** If fetching is I/O-bound and benefits from
-  8-way concurrency while tokenization is CPU-bound and would benefit from 16-way
-  parallelism, you cannot tune the two independently, since `num_workers` scales
-  everything together.
-- **Processes only.** Each worker is a separate operating system process, which is the
-  only way around Python's global interpreter lock in this model. For workloads in which
-  much of the pipeline is I/O-bound, threads would be far more memory-efficient, but the
-  `DataLoader` does not offer that choice.
-- **Data order can depend on execution settings.** In many loaders, changing a parameter
-  that should only affect performance also changes the order in which the model sees its
-  data; [Megatron Energon](https://nvidia.github.io/Megatron-Energon/advanced/repro_scaling.html),
-  for example, documents that the number of data loading workers affects the data order.
-  Streaming works around this with a clever partition algorithm, but it takes careful
-  engineering to keep `num_workers` a pure performance knob, and that engineering only
-  covers the samples that Streaming reads itself, not any splitting, filtering, or packing
-  that you add around it.
-
-**Zephon's operator graph.** Zephon replaces the "clone the whole pipeline into every
-worker" model with an operator graph that is organized into *stages*. Each stage is
-assigned a *runner*, which is the execution backend for that stage (threads, processes, or
-inline), and each operator within a stage has its own *parallelism* setting:
+Zephon instead compiles your `Pipeline` into *stages* connected by bounded queues. Each
+stage picks a *runner* (threads, processes, or inline), and each operator gets its own
+`parallelism` setting:
 
 ```
 WorkSource
@@ -100,219 +74,142 @@ WorkSource
              Training loop
 ```
 
-In this example, fetching and tokenization both run on four threads, but the two settings
-are independent of each other, so you could just as well give fetching two threads and
-tokenization eight if tokenization turned out to be your bottleneck. The batching stage
-runs inline because batching is lightweight enough that handing it off to another thread
-would only add overhead. The stages themselves run concurrently, so while the batching
-stage assembles the current batch, the first stage is already loading and tokenizing the
-next samples. The bounded queues between the stages provide backpressure: if a
-downstream stage falls behind, the upstream stages block automatically instead of growing
-their memory usage without limit.
+You can give fetching 2 threads and tokenization 8, run lightweight batching inline, and
+let bounded queues handle backpressure automatically. Every operator restores its input
+order before handing results downstream, so `parallelism` is always a pure performance
+knob — never a variable in your training run. Zephon doesn't use the term "worker" in its
+public API at all; [How pipelines run](../pipelines/how_pipelines_run.md) covers the
+execution model in detail.
 
-Crucially, none of this affects the order of the samples. Each operator puts its results
-back into their original order before passing them on, so whether fetching runs on one
-thread or eight, the output is exactly the same. This means that the parallelism settings
-in Zephon are always pure performance knobs, and never change what the model sees.
-[How pipelines run](../pipelines/how_pipelines_run.md) explains this execution model in
-more detail.
-
-**A note on terminology.** Because of this architectural difference, several familiar
-terms mean different things in the two loaders:
-
-| Streaming | Zephon | Notes |
-| --- | --- | --- |
-| DataLoader worker | — | Zephon has per-operator parallelism, not whole-pipeline workers. |
-| `num_workers` | `parallelism` | Set per operator, e.g., `.tokenize(field="text", parallelism=8)`. |
-| Canonical node | Lane | Both are logical partitions of the data for elastic determinism. |
-| `StreamingDataset` | `WorkSource` + `Pipeline` | Zephon separates what to read from how to process it. |
-| `__getitem__` | Operators | Transforms are explicit, composable steps in the pipeline. |
-
-When Streaming talks about "4 workers per rank", it means four complete copies of the
-pipeline running side by side. When the output of Zephon's `Pipeline.explain()` shows `fetch@p4`,
-on the other hand, it means that the fetch operator specifically has four concurrent
-executors inside its stage, while other operators in the same or in other stages may have
-completely different parallelism settings.
-
-(streaming-shuffling)=
-
-**Shuffling with three independent settings.** Both loaders shuffle deterministically,
-but they differ in how the controls are organized and in how tightly shuffling is coupled
-to the way samples are distributed across the hardware. In Zephon, the
-`StaticMixtureWorkSource` controls shuffling through three settings that are applied in
-order when the sequence of samples is constructed. First, `shuffle_shards` (on by default)
-permutes the order in which the shards are visited. Second, `shuffle_within_shard` (off
-by default) permutes the samples inside each shard, at the cost of sequential I/O
-locality. Third, `shuffle_block_size` (off by default) splits the sequence of samples of
-each dataset into non-overlapping windows and shuffles each window independently, which
-gives you controlled cross-shard mixing within a bounded window. You can set it to a
-number of samples, to `"auto"` for a window of eight times the largest shard in the
-mixture, or to `"global"` to shuffle the whole dataset, which requires holding all of its
-sample identifiers in memory.
-[Shuffling and repeating samples](../worksources/shuffling_and_repeating_samples.md)
-covers these settings in more detail.
-
-These are purely `WorkSource`-level controls that determine the order in which samples are
-read. The lanes that distribute the data across GPUs operate independently of them and do
-not introduce any additional interleaving of their own, unlike Streaming's canonical-node
-partition (more on that below). In addition to these settings, `Pipeline.shuffle()`
-provides a deterministic buffer shuffle that you can place anywhere in the operator chain,
-which matters after operators that change sample boundaries; for example, after
-tokenization has split long documents into several sequences, a buffer shuffle avoids
-training on clusters of sequences that all come from the same document.
-
-**Shuffling with pre-composed strategies.** Streaming exposes shuffling through a set of
-named algorithms (`py1s`, `py1b`, `py1br`, `py1e`, and `py2s`), each of which is a
-pre-composed strategy that decides two things at once: how to shuffle the samples (within
-shards, across blocks, or both), and how to group the samples for the canonical nodes,
-which determines download locality and cache pressure. This coupling is the key difference
-from Zephon, since the shuffle algorithm also influences which shards each node needs to
-download. For example, `py1s` keeps samples within shard boundaries while shuffling, which
-minimizes the number of shards that each node needs to cache at once, whereas `py1br`
-shuffles in blocks that can cross shard boundaries, which improves randomness but
-increases cache pressure, because a single node needs shards from more distant parts of
-the dataset. As a rough guide, `shuffle_within_shard=True` is the closest equivalent of
-`py1s`, and adding `shuffle_block_size="auto"` plays the role of `py1b`, `py1br`, and
-`py1e`.
-
-**Hidden cross-shard interleaving.** To show why this coupling matters in practice, here
-is a real debugging story that ties together the worker-based execution model and the
-shuffle algorithms. We had configured Streaming with `py1s` shuffling, which shuffles
-samples *within* each shard but not *across* shard boundaries, and our shards were small,
-so we expected each worker to read its shards mostly sequentially, moving on to the next
-shard only after finishing the current one. Instead, we found that workers were reading
-from many shards at once from early on in training, in an access pattern that looked
-exactly like a cross-shard shuffle, even though we had explicitly not asked for one.
-
-The reason is that Streaming's coupling goes deeper than shuffling. The partition
-algorithm that assigns samples to the hardware hierarchy introduces its own structural
-interleaving, entirely independently of the shuffle algorithm, and it produces a
-five-dimensional assignment array:
-
-```
-(physical_nodes, ranks_per_node, workers_per_rank, batches_per_worker, batch_size)
-```
-
-Before any samples are assigned to workers, the canonical-node mapping already interleaves
-samples from different parts of the dataset across the physical nodes. This interleaving
-is structural, since it is how Streaming achieves elastic determinism, but it has the same
-practical effect as a shuffle. On top of that, the worker assignment deals out batch-sized
-chunks to the workers in round-robin order, and the combined effect is that the samples
-that each worker reads jump across distant shards:
-
-```
-Worker 0: chunk from shard 0, then shard 4, then shard 1, ...
-Worker 1: chunk from shard 4, then shard 1, then shard 5, ...
-Worker 2: chunk from shard 1, then shard 5, then shard 2, ...
-```
-
-As a result, the sequence of samples that each rank's model actually trained on jumped
-across distant shards, even though `py1s` promised no cross-shard shuffling. Note that
-this was not just an I/O artifact of workers downloading many shards in the background;
-the order of the samples itself was cross-shard. `py1s` only controls the explicit shuffle
-step, which permutes samples within each shard, but by the time that step runs, the
-canonical-node interleaving has already scattered samples from different shards into each
-rank's stream. The configuration said "no cross-shard shuffling", but the model was trained
-on a cross-shard interleaved stream, and this only surfaced when we tried to reproduce the
-run and found that the actual data order did not match what the configuration implied.
-Tracking down the discrepancy required a deep dive into Streaming's partition internals.
-
-```{note}
-The fact that the partition deals chunks to workers in round-robin order, and that the
-`DataLoader` collects them from the workers in round-robin order as well, is also why
-changing `num_workers` does not break elastic determinism in Streaming: the global
-sequence stays the same, and only its distribution across the workers changes. This
-relies on PyTorch's round-robin dispatch order for `IterableDataset` workers, which is
-stable in practice, but is technically an implementation detail rather than a documented
-guarantee.
-```
-
-The takeaway is that in Streaming, the shuffle algorithm controls only one layer of the
-sample order, while the partition algorithm and the worker-based execution model introduce
-their own structural interleaving, so the shuffle configuration alone does not describe
-what the model actually trains on. In Zephon, these concerns are separated: the
-`WorkSource` controls the order of the samples through the shuffle settings described
-above, the lanes distribute those samples without introducing any additional
-interleaving, and the operators process samples in the order in which they receive them,
-regardless of how many threads or processes execute them. If you disable cross-shard
-shuffling in the `WorkSource`, the samples really do arrive in shard order. Keep this in
-mind when you compare a migrated run against its Streaming baseline, since matching the
-data order of a Streaming run that used `py1s` may require *more* shuffling in Zephon than
-the Streaming configuration suggests, not less.
-
-**Moving a job over.** With these differences in mind, the practical side of migrating a
-Streaming job is fairly mechanical. Start by installing Zephon with the `mds` extra (which
-requires Python 3.11 or newer), plus the `cloud` extra if your shards live in object
-storage:
+**Translating a StreamingDataset.** Start by installing the `mds` extra (which requires
+Python 3.11+ and uses the reader from `mosaicml-streaming` under the hood), plus `cloud`
+if your shards live in object storage:
 
 ```bash
 pip install "zephon[mds,cloud]"
 ```
 
-Zephon reads MDS shards with the reader from the `streaming` library itself, so each
-`Stream` simply becomes a `Dataset` that points at the same directory, as shown on the
-[MDS page](../datasets/binary_shard_formats/mosaic.md). The rest of the `StreamingDataset`
-arguments move to the object that owns them. The `proportion` of each stream becomes a
-weight in the `MixtureSpec` of a `StaticMixtureWorkSource`, along with the seed and the
-shuffle settings, although note that Zephon repeats datasets that run out early instead of
-fixing a number of samples per stream, as described in
-[Mixing datasets](../worksources/mixing_datasets.md). The body of `__getitem__` becomes a
-chain of operators like `tokenize`, `map_transform`, and `pack_flat`, as described in
-[Preparing samples](../pipelines/preparing_samples.md), and the cache settings (`local`,
-`cache_limit`, `download_retry`, and so on) move to `CacheOptions`, as described in
-[Storage backends and shard cache](../datasets/storage_backends_and_shard_cache.md).
+Because Zephon splits storage, curriculum, and transforms across `Dataset`, `WorkSource`,
+and `Pipeline`, the arguments that used to live together on `StreamingDataset` and
+`StreamingDataLoader` move to whichever object owns them:
 
-**Canonical nodes become lanes.** `num_canonical_nodes` and `canonical_replicas` solve the
-same problem in the same way, so the value that you used for one is a reasonable first
-choice for the other. Unlike Streaming, though, Zephon does not read `RANK` and
-`WORLD_SIZE` from the environment, so you need to pass the topology to
-`Pipeline.options()` yourself:
+| Mosaic Streaming | Zephon | Notes |
+| --- | --- | --- |
+| `Stream(remote=...)` | `Dataset.from_path(name, path, fmt="mds")` | Reads existing MDS shards and `index.json` in place. |
+| `local`, `cache_limit`, `download_retry` | `StoreOptions(cache=CacheOptions(...))` | Passed via `Pipeline.options(io_options=...)`. |
+| `Stream(proportion=...)` | `MixtureSpec({name: weight, ...})` | Relative weights on `StaticMixtureWorkSource`. |
+| `epoch_size`, `repeat`, `choose` | `stop_after_passes`, `exhausted_policy`, `max_repeats` | Configured on `StaticMixtureWorkSource` (global or per dataset). |
+| `shuffle_algo` (`py1s`, `py1br`, ...) | `shuffle_shards`, `shuffle_within_shard`, `shuffle_block_size` | Independent knobs on `StaticMixtureWorkSource`; see {ref}`below <streaming-shuffling>`. |
+| `__getitem__` | `Pipeline` operators | Explicit steps like `.tokenize()`, `.map_transform()`, `.pack_flat()`. |
+| `num_workers` | Per-operator `parallelism=...` | Independent per step; does not change sample order. |
+| `num_canonical_nodes` | `canonical_replicas` | Logical lanes that keep resumption elastic across GPU counts. |
+| `RANK`, `WORLD_SIZE` (env vars) | `global_rank`, `world_size` (or `dp_group_id`, `dp_degree`) | Must be passed explicitly to `Pipeline.options()`. |
+| `batch_size` (on `StreamingDataset`) | `Pipeline.batch(microbatch_size=...)` | Elastic divisibility is in terms of `canonical_replicas`, not per-device batch size. |
 
-```{literalinclude} ../../../examples/guide/migrating/streaming_distributed.py
+Putting those pieces together, a typical multi-stream distributed Streaming job translates
+to something like this:
+
+```{literalinclude} ../../../examples/guide/migrating/streaming_migration.py
 :language: python
-:caption: examples/guide/migrating/streaming_distributed.py
+:caption: examples/guide/migrating/streaming_migration.py
 ```
 
+Two topology details are worth calling out explicitly:
+
 :::{warning}
-If you leave out `world_size` and `global_rank` (or `dp_degree` and `dp_group_id`), every
-`Pipeline` assumes that it is the only one, and **every rank trains on the same data**.
-Nothing fails loudly when this happens; your loss curve will just look like you trained on
-a fraction of your data.
+Unlike Streaming, Zephon does **not** read `RANK` and `WORLD_SIZE` from the environment.
+If you omit `world_size` and `global_rank` (or `dp_degree` and `dp_group_id`), every rank
+assumes it is the only one and **trains on identical data**. Nothing raises an error —
+your loss curve just behaves as if you trained on `1 / world_size` of your dataset.
 :::
 
-There is also no per-device `batch_size` argument like the one that Streaming needs for its
-partition. Instead, every optimizer step needs to consume a multiple of
-`canonical_replicas` microbatches across all of the data-parallel groups, so that every
-lane contributes equally to every step;
-{ref}`Planning for elasticity <planning-for-elasticity>` explains this rule and how to
-choose a good value for `canonical_replicas`.
+For pure data parallelism, passing `world_size` and `global_rank` is enough because
+`dp_degree` and `dp_group_id` default to them; if you also use tensor, pipeline, or
+context parallelism, pass your data-parallel sub-mesh explicitly as described in
+[Distributed training](../pipelines/distributed_training.md).
 
-**Checkpointing.** A `StreamingDataLoader` checkpoints the number of samples that have been
-seen so far, and resumes by skipping ahead by that number, which works as long as there is
-exactly one sample per training example. Zephon's `Pipeline.checkpoint()` instead records
-which work chunks have been fully delivered to the training loop, and replays the most
-recent ones on restore to rebuild the state of operators like shuffle buffers and packing
-bins, which is what allows it to resume a pipeline that packs across document boundaries,
-even on a different topology. The one new rule to keep in mind is that **every rank must
-call `checkpoint()` at the same step**, because the ranks exchange their progress while the
-checkpoint is being assembled.
-[Checkpointing and resuming](../pipelines/checkpointing_and_resuming.md) covers the
-details. Streaming checkpoints cannot be converted into Zephon checkpoints, so you should
-make the switch either at the start of a run or at a point where you are willing to restart
-the curriculum.
+And while `canonical_replicas` plays the same role as `num_canonical_nodes` (so your
+existing value is a good starting point), there is no dataset-level `batch_size` argument
+to keep in sync with the partition. Instead, every optimizer step needs to consume a
+multiple of `canonical_replicas` microbatches across all data-parallel groups so every
+lane contributes equally to every step. See
+{ref}`Planning for elasticity <planning-for-elasticity>` for how to pick a lane count that
+divides cleanly across the cluster sizes you expect to train on.
 
-**A migration checklist.** To summarize, migrating a Streaming job to Zephon usually comes
-down to the following steps:
+(streaming-shuffling)=
 
-1. Install `zephon[mds]`, point one `Dataset` at each stream's directory, and check that
-   `dataset.total()` matches the sample count that you expect.
-2. Move the proportions, the seed, and the shuffle settings to a `StaticMixtureWorkSource`,
-   and decide explicitly how much shuffling you want instead of relying on the defaults.
-3. Rewrite `__getitem__` as `Pipeline` operators, and move the cache settings to
-   `CacheOptions`.
-4. Pass the topology and `canonical_replicas` to `Pipeline.options()`, and check that every
-   optimizer step consumes a multiple of `canonical_replicas` microbatches.
-5. Call `checkpoint()` on every rank at the same step, and save the result together with
-   the model.
-6. Compare a short run against your Streaming baseline, keeping in mind that the order of
-   the samples is not expected to match exactly.
+**Shuffling, and the `py1s` surprise.** Streaming bundles shuffle behavior and node
+download locality into named strategies (`py1s`, `py1b`, `py1br`, `py1e`, `py2s`). Zephon
+separates them into three independent knobs on `StaticMixtureWorkSource`, applied in order:
+
+1. `shuffle_shards=True` (default): permutes shard order with no I/O penalty.
+2. `shuffle_within_shard=False` (default): permutes records inside each shard.
+3. `shuffle_block_size=None` (default): shuffles across shard boundaries in fixed windows
+   — pass an integer sample count, `"auto"` (8× the largest shard in the mixture), or
+   `"global"` (a full dataset permutation, which holds all sample IDs in memory).
+
+As a rough translation, `shuffle_within_shard=True` corresponds to `py1s`, and adding
+`shuffle_block_size="auto"` plays the role of `py1b`/`py1br`/`py1e`. If your pipeline
+splits long documents into multiple sequences, you can also drop a deterministic
+`Pipeline.shuffle()` buffer downstream so consecutive training sequences don't all come
+from the same document. See
+[Shuffling and repeating samples](../worksources/shuffling_and_repeating_samples.md) for
+the full tradeoffs.
+
+There is one subtle gotcha when comparing a migrated run against a Streaming baseline that
+used `py1s`. On paper, `py1s` only shuffles *within* shards and never across them. In
+practice, Streaming's partition algorithm maps canonical nodes onto physical nodes and
+deals batch-sized chunks across ranks and workers in round-robin order — so whenever
+`num_canonical_nodes > physical_nodes` (or shards are small relative to a worker stripe),
+the stream reaching each rank is *structurally* interleaved across distant shards anyway.
+Zephon's lanes do not introduce any hidden interleaving: if you leave cross-shard
+shuffling off, samples really do arrive shard by shard. That means matching the effective
+mixing of a Streaming `py1s` run often takes *more* explicit shuffling in Zephon (such as
+`shuffle_block_size="auto"`), not less.
+
+**Mixing and epochs.** In Streaming, you control stream lengths and proportions with
+`proportion`, `repeat`, `choose`, and an explicit `epoch_size`. In Zephon,
+`StaticMixtureWorkSource` takes relative weights in `MixtureSpec` and by default repeats
+shorter datasets as needed until every dataset has finished one pass
+(`stop_after_passes=1`). You can change that globally or per dataset with
+`exhausted_policy` (`"repeat"`, `"stop"`, or `"redistribute"`) and `max_repeats`.
+
+One upgrade worth taking advantage of if you have variable-length documents: Streaming
+only mixes by **sample count**, which is why many Streaming setups pre-pack sequences
+offline just to keep domain proportions accurate. Zephon's `TokenEstimation` calibrates
+mixture weights by **token count** on the fly, and `Pipeline.ensure_mixture()` keeps the
+target proportions intact even after downstream filtering. See
+[Mixing datasets](../worksources/mixing_datasets.md).
+
+**Checkpointing and resuming.** `StreamingDataLoader` checkpoints how many samples have
+been yielded and resumes by skipping ahead by that count — which works cleanly only when
+one disk record equals one training example. Zephon's `Pipeline.checkpoint()` instead
+records which curriculum work chunks have been fully delivered and replays a bounded tail
+on restore to rebuild stateful operators like shuffle buffers and packing bins. That's
+what lets a pipeline that filters, splits, and packs across document boundaries resume
+deterministically on a different number of GPUs.
+
+The one new rule to wire into your training loop is that **every rank must call
+`checkpoint()` at the same step**, since ranks coordinate to assemble one shared
+checkpoint. In PyTorch jobs launched with `torchrun`, `aggregate_store="torch://"` (as in
+the example above) reuses the existing `torch.distributed` TCPStore with no extra setup;
+otherwise point `aggregate_dir` at a shared filesystem or object-store prefix. See
+[Checkpointing and resuming](../pipelines/checkpointing_and_resuming.md) for details.
+Streaming checkpoints cannot be converted to Zephon checkpoints, so plan to switch at the
+start of a run or at a curriculum boundary.
+
+**Migration checklist.**
+
+1. Install `zephon[mds,cloud]`, point a `Dataset.from_path(..., fmt="mds")` at each
+   stream's directory, and verify `dataset.total()` matches your expected sample counts.
+2. Move stream proportions, seed, and shuffle settings to `StaticMixtureWorkSource`,
+   enabling `shuffle_block_size="auto"` if you want cross-shard mixing comparable to
+   Streaming's partitioned streams.
+3. Rewrite `__getitem__` as `Pipeline` operators and move cache settings to
+   `StoreOptions(cache=CacheOptions(...))`.
+4. Pass `world_size`/`global_rank` (or `dp_degree`/`dp_group_id`), `canonical_replicas`,
+   `aggregate_store="torch://"` (or `aggregate_dir`), and `run_id` to `Pipeline.options()`.
+5. Verify that every optimizer step consumes a multiple of `canonical_replicas`
+   microbatches across all data-parallel groups.
+6. Call `checkpoint()` on every rank at the same step and save it alongside your model
+   checkpoint.

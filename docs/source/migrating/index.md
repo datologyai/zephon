@@ -7,16 +7,7 @@ this section are for you. Each one translates the concepts and arguments of one 
 loaders into their Zephon equivalents, and points out the places where a straight
 one-to-one translation would quietly change the data that your model sees.
 
-We have guides for migrating from:
-
-```{toctree}
-:maxdepth: 1
-
-from_mosaic_streaming
-from_grain
-```
-
-But in general, three ideas account for most of the differences:
+Three ideas account for most of the differences:
 
 1. **The curriculum is separate from the processing.** Zephon divides the job of a data
    loader between three objects: a `Dataset` describes where the shards are, a `WorkSource`
@@ -47,3 +38,10 @@ Streaming and Grain, in place, alongside [JSONL](../datasets/jsonl.md),
 [Vortex](../datasets/binary_shard_formats/vortex.md), and
 [Lance](../datasets/binary_shard_formats/lance.md).
 [Working with datasets](../datasets/index.md) lists the formats and what each needs.
+
+```{toctree}
+:maxdepth: 1
+
+from_mosaic_streaming
+from_grain
+```

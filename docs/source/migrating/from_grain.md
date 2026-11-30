@@ -74,6 +74,7 @@ slightly different shape in Zephon:
 | Grain | Zephon | Notes |
 | --- | --- | --- |
 | `MapDataset`, `IterDataset` | `WorkSource` + `Pipeline` | Zephon separates what to read from how to process it. |
+| `IndexSampler` (`grain.DataLoader`) | `StaticMixtureWorkSource` | Older `DataLoader` pipelines move sampling and shuffling here too. |
 | `num_threads`, `num_workers` | `parallelism` | Set per operator, e.g., `.tokenize(field="text", parallelism=8)`. |
 | Shard of the data | Data-parallel group | Set with `dp_degree` and `dp_group_id`. |
 | `ElasticIterator` | Lanes | A fixed number of logical streams, set with `canonical_replicas`. |
@@ -144,10 +145,11 @@ In this example, the lane, chunk, and offset of a record are fixed by the curric
 not by the topology, so a record gets the same draws when it is replayed after a restore or
 read on a different number of hosts. Because the chunk changes on every pass, a record that
 is repeated in a later epoch gets new draws; if you want the same draws on every pass
-instead, seed the generator from `meta.sample_id` and `meta.lineage` alone. The operator
-sets `calibration_replayable=False` because Zephon's token-estimation calibration replays
-records with placeholder metadata, which would change the draws, and Zephon's operator
-validation reports an error if you set it to `True`.
+instead, seed the generator from `(SEED, *meta.sample_id, *meta.lineage)` (unpacking
+`sample_id`, which is a 3-tuple). The example sets `calibration_replayable=False`
+explicitly for clarity — it is already the default on `add_op` — because Zephon's
+token-estimation calibration replays records with placeholder metadata, which would change
+the draws (and Zephon's operator validation reports an error if you set it to `True`).
 
 **Moving a job over.** With these differences in mind, the practical side of migrating a
 Grain job is fairly mechanical. Zephon reads ArrayRecord files in place, so you only need
@@ -164,23 +166,25 @@ list of file paths, while a Zephon `Dataset` takes a *directory* and treats ever
 several directories, you can either give each directory its own `Dataset` and mix them, or
 move the files so that each dataset lives in a single directory. For large or remote
 datasets, we also recommend building an index with
-`python -m zephon.build_index array_record <path>`, so that Zephon does not have to read
+`zephon index array_record <path>`, so that Zephon does not have to read
 the footer of every shard at startup, as described on the
 [ArrayRecord page](../datasets/binary_shard_formats/array_record.md).
 
-Zephon returns each ArrayRecord record as bytes, just like Grain, so you can keep using
-the same decode function. `map` and `filter` both become `map_transform`, whose function
-returns either the new payload or `None` to drop the record, so be careful to invert your
-filters, since a Grain predicate returns `True` for the records to **keep**; a decode step
-and a filter usually combine naturally into a single function. Grain's packing datasets
-map onto the algorithms of `pack_flat`, with `ConcatThenSplitIterDataset` becoming
-`algorithm="wrap"`, `FirstFitPackIterDataset` becoming `algorithm="first_fit"`, and
-`BestFitPackIterDataset` becoming `algorithm="best_fit"`, although `"wrap"` drops the
-tokens that cannot fill a complete sequence whenever Zephon flushes its operator state,
-instead of carrying them over. Finally, note that `Pipeline.batch` drops an incomplete
-final batch by default, while Grain's `batch` keeps it, and that
-`SampleBatch.to_training()` returns NumPy arrays that can go straight into `jax.device_put`
-when you pass it a NumPy `dtype`. [Packing](../pipelines/packing.md) and
+Zephon returns each ArrayRecord record as `bytes`, just like Grain, so you can reuse your
+existing decode function. From there, most Grain transformations map directly onto
+`Pipeline` operators:
+
+| Grain | Zephon | Watch out for |
+| --- | --- | --- |
+| `map(fn)` | `map_transform(fn)` | Works on decoded records; decode and filter often combine cleanly into one step. |
+| `filter(pred)` | `map_transform(fn)` | Return the payload to keep or `None` to drop (Grain predicates return `True` to **keep**). |
+| `ConcatThenSplitIterDataset` | `pack_flat(algorithm="wrap")` | `"wrap"` drops partial trailing tokens on operator flushes instead of carrying them over. |
+| `FirstFitPackIterDataset` | `pack_flat(algorithm="first_fit")` | Requires `num_bins` and `pad_token_id`. |
+| `BestFitPackIterDataset` | `pack_flat(algorithm="best_fit")` | Requires `num_bins` and `pad_token_id`. |
+| `batch(batch_size)` | `batch(microbatch_size=...)` | Drops an incomplete final batch by default (`drop_last=True`), whereas Grain keeps it. |
+
+Pass a NumPy `dtype` to `SampleBatch.to_training()` to get NumPy arrays that can go
+straight into JAX. [Packing](../pipelines/packing.md) and
 [Building training batches](../pipelines/building_training_batches.md) cover these
 operators in detail.
 
@@ -199,13 +203,16 @@ loads its own part of the global batch:
 ```
 
 In this example, `dp_degree` and `dp_group_id` are simply `jax.process_count()` and
-`jax.process_index()`, and the 16 lanes mean that each host should pull
-`16 / process_count` microbatches (or a multiple of that) per optimizer step, so that every
-lane contributes equally to every step;
-{ref}`Planning for elasticity <planning-for-elasticity>` explains this rule in more
-detail. If several processes need to receive identical data, for example because they hold
-different shards of the same model replica, give them the same `dp_group_id`, as described
-in [Distributed training](../pipelines/distributed_training.md).
+`jax.process_index()`. When each JAX host drives multiple local devices (such as 4 or 8
+TPUs or GPUs), `microbatch_size` is the per-host batch size, which you then shard across
+local devices (for example with `jax.make_array_from_process_local_data` and a
+`NamedSharding`). The 16 lanes mean that each host should pull `16 / process_count`
+microbatches (or a multiple of that) per optimizer step, so that every lane contributes
+equally to every step; {ref}`Planning for elasticity <planning-for-elasticity>` explains
+this rule in more detail. If several processes need to receive identical data, for example
+because they hold different shards of the same model replica, give them the same
+`dp_group_id`, as described in
+[Distributed training](../pipelines/distributed_training.md).
 
 :::{warning}
 If you leave out `dp_degree` and `dp_group_id` (and `world_size` and `global_rank`),
