@@ -24,13 +24,12 @@ if TYPE_CHECKING:
 # Runners that can execute a stage holding branch ops. Each runner joins this
 # set in the change that wires routing and the BranchAggregator into it.
 #
-# Empty for now: so far only the graph, builder and planner know about
-# branches. No runner routes U's output or merges branch results yet. A runner
-# without that support would wire a branched stage as a chain and feed every
-# record through every branch op, so require_runner_support() refuses it
-# instead.
-# TODO(branching): add "inline" once the inline runner routes and joins
-# branches, then "threads", "process" and "remote" as each one is wired.
+# The gate is temporary: every built-in runner gets branch support, in the
+# rollout order inline and threads, then process, then remote (Ray). Until a
+# runner is wired it would run a branched stage as a chain and feed every
+# record through every branch op, so require_runner_support() refuses it.
+# TODO(branching): add each runner as its support lands; once all four are
+# in, delete SUPPORTED_RUNNERS and require_runner_support().
 SUPPORTED_RUNNERS: frozenset[str] = frozenset()
 
 _BATCHING_ONLY_ACCUMULATORS = (CountingAccumulator, PassthroughAccumulator)
@@ -80,7 +79,13 @@ class Router:
         )
 
     def identity(self) -> tuple[Any, ...]:
-        """Return a stable, hashable description for plan fingerprints."""
+        """Return a stable, hashable description for plan fingerprints.
+
+        ``by`` enters only by module and qualified name, so two lambdas in one
+        scope look alike (``<lambda>``). That matches ``map_transform``, whose
+        function stays out of the fingerprint entirely. Hashing the source or
+        bytecode would tie plan ids to formatting and the Python version.
+        """
         by = self.by
         return (
             getattr(by, "__module__", None),
@@ -124,7 +129,8 @@ def require_runner_support(stage: "Stage", runner_type: str) -> None:
 
     The planner places each split and merge in the stage that holds their
     branch ops, so only that stage routes and rejoins. A stage that ends with
-    U hands its output on as usual.
+    U hands its output on as usual. This gate goes away once every runner is
+    in ``SUPPORTED_RUNNERS``.
     """
     if runner_type in SUPPORTED_RUNNERS:
         return
