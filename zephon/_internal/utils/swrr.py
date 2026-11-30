@@ -188,6 +188,16 @@ class SmoothWeightedRoundRobin(Generic[K]):
                 self._index[k] = len(self._order)
                 self._order.append(k)
 
+    def forget_history(self) -> None:
+        """Drop past emissions so the current target applies from here on.
+
+        Tie order is kept. Without this, a new target is enforced over
+        everything already emitted, so a deliberate switch from 90/10 to 10/90
+        first repays 80 items of debt as a run of one component.
+        """
+        self._emitted.clear()
+        self._total = 0.0
+
     @property
     def total_emitted(self) -> float:
         """Total weight emitted across all components."""

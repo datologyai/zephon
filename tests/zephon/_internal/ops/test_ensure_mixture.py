@@ -3,6 +3,7 @@
 
 """Unit tests for the streaming EnsureMixture operator."""
 
+import itertools
 import logging
 from typing import Any
 
@@ -2705,3 +2706,49 @@ def test_bounded_mode_passes_balanced_stream_through() -> None:
     # SWRR is always happy on a balanced stream: everything emits, in order.
     assert len(out) == 16
     assert not acc.has_pending_data()
+
+
+def _switch_90_10_to_10_90(targets_change_by_design: bool) -> list[tuple[int, int]]:
+    """Emit chunk 0 at 90/10 then chunk 1 at 10/90; return (chunk, component)."""
+    targets = {0: {0: 0.9, 1: 0.1}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=200),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=targets_change_by_design,
+    )
+    ready = []
+    index = 0
+    for chunk, counts in ((0, {0: 90, 1: 10}), (1, {0: 10, 1: 90})):
+        # Each chunk arrives grouped by component, as a reordering op upstream
+        # could leave it.
+        records = []
+        for component_id, count in counts.items():
+            for _ in range(count):
+                records.append(_rec(index, component_id=component_id, chunk=chunk))
+                index += 1
+        ready.extend(acc.push_many(records))
+    ready.extend(acc.flush())
+    return [(r.meta.chunk_id, _get_component(r.meta)) for r in _flatten_ready(ready)]
+
+
+def _longest_run(components: list[int]) -> int:
+    return max(len(list(run)) for _, run in itertools.groupby(components))
+
+
+def test_scheduled_target_changes_apply_going_forward() -> None:
+    emitted = _switch_90_10_to_10_90(targets_change_by_design=True)
+    chunks = [chunk for chunk, _ in emitted]
+    # Chunk 0 finishes under its own target before chunk 1 starts.
+    assert chunks == sorted(chunks)
+    second = [component for chunk, component in emitted if chunk == 1]
+    # 10/90 interleaves one 0 per nine 1s instead of first repaying chunk 0's
+    # 80-record surplus with an unbroken run of 1s.
+    assert _longest_run(second) <= 10
+
+
+def test_unscheduled_targets_balance_over_the_whole_history() -> None:
+    # Per-chunk targets of a fixed mixture are noisy counts of one mixture, so
+    # they keep balancing against everything already emitted.
+    emitted = _switch_90_10_to_10_90(targets_change_by_design=False)
+    assert _longest_run([component for _, component in emitted]) > 50

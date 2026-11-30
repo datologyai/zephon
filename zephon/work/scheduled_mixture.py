@@ -167,6 +167,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "training by step count."
             )
 
+    def _chunk_target_mixture(self) -> dict[str, float]:
+        # The round's scheduled mixture, so a chunk's rounding does not move
+        # the target that downstream EnsureMixture enforces.
+        return dict(self._strategy._active_weights(self._cursors))
+
     def _schedule_config(self) -> dict[str, Any]:
         return self._schedule.to_dict()
 

@@ -2541,6 +2541,10 @@ class _MixtureWorkSource(WorkSource):
         """Install the weights for ``chunk_round``; fixed weights need nothing."""
         del chunk_round
 
+    def _chunk_target_mixture(self) -> dict[str, float] | None:
+        """Target to stamp on the next chunk, or None to count the chunk."""
+        return self._strategy.target_mixture(self._cursors)
+
     def _schedule_config(self) -> dict[str, Any] | None:
         """Schedule configuration a checkpoint must match, if any."""
         return None
@@ -2691,9 +2695,7 @@ class _MixtureWorkSource(WorkSource):
             # A boundary chunk keeps the target it was allocated against. EOD
             # announces its exhausted components; subsequent targets omit them.
             # Capture it before produce() advances the cursors.
-            target_mixture = (
-                self._strategy.target_mixture(self._cursors) if owned else None
-            )
+            target_mixture = self._chunk_target_mixture() if owned else None
             components = self._strategy.produce(self._cursors)
             if not components:
                 # Count global chunks, not this lane's output: a valid source

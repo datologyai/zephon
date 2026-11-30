@@ -217,8 +217,14 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
         | None = None,
         get_component_name: Callable[[ComponentId], str | None] | None = None,
         get_source_exhaustion: Callable[[LaneId], SourceExhaustion] | None = None,
+        targets_change_by_design: bool = False,
     ) -> None:
         self._config = config
+        # A scheduled source changes chunk targets on purpose: a new target
+        # applies to what comes next, not to records already emitted. Otherwise
+        # targets are per-chunk realizations of one mixture, and balancing over
+        # the whole history is what smooths them.
+        self._targets_change_by_design = targets_change_by_design
         self._get_chunk_mixture = get_chunk_mixture
         self._get_component_name = get_component_name
         self._get_source_exhaustion = get_source_exhaustion
@@ -338,6 +344,11 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
 
             # Targets are per chunk. Reordering must not restore older targets.
             if state.target_chunk_id is None or chunk_id > state.target_chunk_id:
+                if self._targets_change_by_design and state.total_buffered:
+                    # Finish the earlier chunks under their own target before
+                    # adopting a later one; leftovers would otherwise queue
+                    # ahead of the next phase's records round after round.
+                    ready.extend(self._emit_all(lane_id, state))
                 self._update_lane_swrr(lane_id, chunk_id, state)
                 state.target_chunk_id = chunk_id
 
@@ -370,6 +381,19 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
             record = self._emit_one(
                 lane_id, state, force=force and state.total_buffered > drain_target
             )
+            if record is None:
+                break
+            state.total_buffered -= 1
+            emitted.append(record)
+        return [(emitted, 0)] if emitted else []
+
+    def _emit_all(
+        self, lane_id: int, state: _LaneState
+    ) -> list[ReadyBatch[SampleRecord]]:
+        """Emit every buffered record, best available first."""
+        emitted: list[SampleRecord] = []
+        while self._has_buffered_samples(state):
+            record = self._emit_one(lane_id, state, force=True)
             if record is None:
                 break
             state.total_buffered -= 1
@@ -428,18 +452,7 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
                     discarded += dropped
                     discarded_lanes += 1
             else:
-                emitted_batch: list[SampleRecord] = []
-
-                while self._has_buffered_samples(state):
-                    record = self._emit_one(lid, state, force=True)
-                    if record is not None:
-                        state.total_buffered -= 1
-                        emitted_batch.append(record)
-                    else:
-                        break
-
-                if emitted_batch:
-                    ready.append((emitted_batch, 0))
+                ready.extend(self._emit_all(lid, state))
 
             # Recreate lane state even with empty buffers: replay needs fresh
             # emission history and tie ordering. Exhaustion is reloaded from the
@@ -553,7 +566,15 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
         target = self._config.mixture_override_by_id
         if not target and self._get_chunk_mixture is not None:
             target = self._get_chunk_mixture(lane_id, chunk_id)
+        previous = state.swrr.target_ratios if state.swrr is not None else None
         self._set_target(state, target or None)
+        if (
+            self._targets_change_by_design
+            and state.swrr is not None
+            and previous is not None
+            and state.swrr.target_ratios != previous
+        ):
+            state.swrr.forget_history()
 
     def _set_target(self, state: _LaneState, target: dict[int, float] | None) -> None:
         """Filter out exhausted components and update buffer eligibility."""
@@ -1048,6 +1069,7 @@ class EnsureMixture(BaseOp):
             get_chunk_mixture=ctx.get("get_chunk_mixture"),
             get_component_name=ctx.get("get_component_name"),
             get_source_exhaustion=ctx.get("get_source_exhaustion"),
+            targets_change_by_design=bool(ctx.get("curriculum_active")),
         )
 
     def _populate_config_from_ctx(self, ctx: dict[str, Any]) -> None:

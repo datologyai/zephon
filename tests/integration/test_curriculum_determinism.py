@@ -30,7 +30,6 @@ from zephon.work import (
     PhaseConstantSchedule,
     PhaseLinearSchedule,
     ScheduledMixtureWorkSource,
-    TokenEstimation,
 )
 
 # Several tests cut checkpoints mid-window on purpose.
@@ -522,26 +521,26 @@ def test_variants_are_execution_independent(api: str, variant: dict[str, Any]) -
     assert prefix + suffix == reference
 
 
-def test_ensure_mixture_follows_the_schedule() -> None:
+def test_ensure_mixture_emits_each_round_on_its_scheduled_mixture() -> None:
     records, _ = _consume(_build("chunk_rounds", ops=_ensure_mixture), 16 * ROUND_SIZE)
-    by_round: dict[int, Counter[str]] = defaultdict(Counter)
-    for _, chunk_id, *_, text in records:
-        by_round[chunk_id][text.partition("-")[0]] += 1
-    # EnsureMixture holds records back, so only fully delivered rounds count.
-    complete = [r for r, counts in by_round.items() if counts.total() == ROUND_SIZE]
-    assert set(range(8)) <= set(complete)
+    by_lane: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for lane, chunk_id, *_, text in records:
+        by_lane[lane].append((chunk_id, text.partition("-")[0]))
+    assert len(by_lane) == CANONICAL_REPLICAS
     schedule = _chunk_round_schedule()
-    for chunk_round in complete:
-        counts = by_round[chunk_round]
-        for name in NAMES:
-            target = schedule.weights_at(chunk_round)[name] * ROUND_SIZE
-            assert abs(counts[name] - target) <= CANONICAL_REPLICAS + 1, (
-                chunk_round,
-                name,
+    for lane, emitted in by_lane.items():
+        # A lane's chunk id is its chunk round: no round's records may trail
+        # into a later round's output.
+        rounds = [chunk_id for chunk_id, _ in emitted]
+        assert rounds == sorted(rounds), lane
+        names = [name for _, name in emitted]
+        for chunk_round in range(len(names) // CHUNK_SIZE):
+            window = Counter(
+                names[chunk_round * CHUNK_SIZE : (chunk_round + 1) * CHUNK_SIZE]
             )
-
-
-_TOKEN_ESTIMATION = {"token_estimation": TokenEstimation(primer=0.25)}
+            for name in NAMES:
+                target = schedule.weights_at(chunk_round)[name] * CHUNK_SIZE
+                assert abs(window[name] - target) <= 2, (lane, chunk_round, name)
 
 
 @pytest.mark.parametrize(
@@ -557,15 +556,6 @@ _TOKEN_ESTIMATION = {"token_estimation": TokenEstimation(primer=0.25)}
             },
             "cannot be combined with a curriculum",
             id="ensure-override",
-        ),
-        *(
-            pytest.param(
-                api,
-                {"work_kwargs": _TOKEN_ESTIMATION},
-                "token_estimation is not supported",
-                id=f"{api}-token-estimation",
-            )
-            for api in APIS
         ),
     ],
 )
