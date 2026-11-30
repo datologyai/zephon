@@ -661,8 +661,7 @@ class StepMixturePlan:
                 continue
             first = Fraction(chunk_round * samples_per_round, samples_per_step)
             last = Fraction((chunk_round + 1) * samples_per_round, samples_per_step)
-            # Suggest only steps that keep the breakpoints in order and inside
-            # the plan.
+            # Suggest only steps that keep the breakpoints in order and in the plan.
             lower = steps[index - 1] if index else 0
             upper = steps[index + 1] if index + 1 < len(steps) else self.total_steps
             before = step // quantum * quantum
