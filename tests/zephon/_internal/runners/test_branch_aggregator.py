@@ -26,7 +26,6 @@ from zephon._internal.runners.branching import (
     RoutedGroup,
     RoutingEdge,
     tag_branches,
-    untag,
 )
 from zephon.types import SampleBatch, SampleMeta, SampleRecord
 
@@ -158,17 +157,6 @@ def test_tag_branches_rejects_batches() -> None:
         tag_branches([SampleBatch(records=(_rec(1),))], ROUTER, "split0")
 
 
-def test_untag_copies_only_tagged_records() -> None:
-    plain = _rec(1)
-    (tagged,) = tag_branches([_rec(2)], ROUTER, "split0")
-
-    cleaned = untag([plain, tagged])
-
-    assert cleaned[0] is plain
-    assert BRANCH_TAG not in cleaned[1].meta.tags
-    assert BRANCH_TAG in tagged.meta.tags
-
-
 # -- routing edge ------------------------------------------------------------
 
 
@@ -204,6 +192,11 @@ def test_routing_edge_cuts_a_result_into_a_header_slices_and_passthrough_parts()
     (part,) = group.parts
     assert (part.k, part.branch, part.index, part.count) == (0, "image", 0, 1)
     assert _ids(part.records) == [(2, ())]
+    # The edge removes the index, so branch ops and J never see it.
+    routed = [*group.parts[0].records]
+    routed += [record for piece in group.slices.values() for record in piece.records]
+    assert all(BRANCH_TAG not in record.meta.tags for record in routed)
+    assert r1.meta.tags == {}  # the input's own tags were never touched
 
 
 def test_routing_edge_numbers_groups_and_gives_each_sentinel_its_own() -> None:
@@ -485,6 +478,24 @@ def test_aggregator_rejects_bad_deposits() -> None:
         aggregator.put(Part(0, "text", 1, 3, records))
 
 
+@pytest.mark.parametrize(("index", "count"), [(0, 0), (-1, 1), (1, 1)])
+def test_a_rejected_piece_changes_nothing(index: int, count: int) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1)])
+    records = group.slices["text"].records
+    aggregator.register(group.header)
+
+    with pytest.raises(
+        RuntimeError, match=f"sent piece {index} of {count} for group 0"
+    ):
+        aggregator.put(Part(0, "text", index, count, records))
+    assert sink.batches == []
+    aggregator.put(Part(0, "text", 0, 1, records))
+
+    assert [_ids(batch) for batch in sink.batches] == [[(1, ())]]
+
+
 def test_abort_drops_open_groups_and_still_stops_once() -> None:
     sink = _Sink()
     aggregator = _aggregator(sink)
@@ -497,6 +508,42 @@ def test_abort_drops_open_groups_and_still_stops_once() -> None:
         aggregator.stop(producer)
 
     assert sink.batches == [] and sink.stops == 1 and aggregator.open_groups == 0
+
+
+def test_abort_stops_an_emitter_forwarding_groups_it_took() -> None:
+    entered, release = threading.Event(), threading.Event()
+    forwarded: list[list[SampleRecord]] = []
+
+    def forward(records: list[SampleRecord]) -> None:
+        if not entered.is_set():
+            entered.set()
+            release.wait(timeout=10)
+        forwarded.append(records)
+
+    aggregator = BranchAggregator(
+        "merge0",
+        BRANCHES,
+        ("split0", *BRANCHES),
+        deterministic=True,
+        forward=forward,
+        forward_stop=lambda: None,
+    )
+    edge = RoutingEdge("split0", BRANCHES)
+    groups = [_route(edge, [_rec(offset)]) for offset in (1, 2, 3)]
+    for group in groups:
+        aggregator.register(group.header)
+    for group in groups[:0:-1]:
+        _finish(aggregator, group)
+    # Finishing group 0 releases all three; the emitter blocks on the first.
+    emitter = threading.Thread(target=_finish, args=(aggregator, groups[0]))
+    emitter.start()
+    assert entered.wait(timeout=5)
+
+    aggregator.abort()
+    release.set()
+    emitter.join(timeout=5)
+
+    assert [_ids(batch) for batch in forwarded] == [[(1, ())]]
 
 
 def test_a_deposit_does_not_wait_for_a_blocked_forward() -> None:
@@ -552,7 +599,7 @@ def _branch_op(records: list[SampleRecord]) -> list[SampleRecord]:
             outputs.extend([_child(record, 0), _child(record, 1)])
         else:
             outputs.append(record)
-    return untag(outputs)
+    return outputs
 
 
 def _is_sentinel(record: SampleRecord) -> bool:

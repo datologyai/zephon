@@ -7,10 +7,11 @@ A branch point runs in three places:
 
 - U's workers call :func:`tag_branches` right after ``process_many``: each
   record U outputs gets its branch index in its metadata.
-- U's routing edge (:class:`RoutingEdge`), on a pump thread, reads those
-  indexes and cuts each result of U into a group: a :class:`GroupHeader` for
-  the aggregator, a :class:`Slice` for each branch op, and a finished
-  :class:`Part` for each passthrough branch.
+- U's routing edge (:class:`RoutingEdge`), on a pump thread, reads and
+  removes those indexes and cuts each result of U into a group: a
+  :class:`GroupHeader` for the aggregator, a :class:`Slice` for each branch
+  op, and a finished :class:`Part` for each passthrough branch. Nothing after
+  the edge sees the index.
 - The :class:`BranchAggregator` collects each branch's parts, rebuilds every
   group in input order and forwards it to the op after the branches (J).
 
@@ -32,7 +33,7 @@ from zephon._internal.graph import Merge
 from zephon.types import SampleBatch, SampleCursor, SampleMeta, SampleRecord
 
 BRANCH_TAG = "_branch"
-"""Metadata tag that carries a record's branch index from U's worker to the join."""
+"""Metadata tag that carries a record's branch index from U's worker to U's edge."""
 
 
 def tag_branches(
@@ -41,9 +42,10 @@ def tag_branches(
     """Return ``items`` with each data record tagged with its branch index.
 
     U's worker calls this right after ``process_many``, while payloads are
-    decoded. A tagged record gets a new tags dict, because
-    ``SampleMeta.child()`` shares one dict between siblings. Tombstones and
-    sentinels skip the router and pass through untagged.
+    decoded. A tagged record gets its own tags dict, because
+    ``SampleMeta.child()`` shares one dict between siblings; that also lets
+    the routing edge remove the tag in place. Tombstones and sentinels skip
+    the router and pass through untagged.
 
     Args:
         items: What U's ``process_many`` returned.
@@ -78,24 +80,6 @@ def tag_branches(
             SampleRecord(meta=replace(item.meta, tags=tags), payload=item.payload)
         )
     return tagged
-
-
-def untag(items: Iterable[SampleRecord]) -> list[SampleRecord]:
-    """Return ``items`` without the branch tag, copying only tagged records.
-
-    A branch op's worker calls this on its outputs, and the aggregator on
-    whatever still carries the tag, so J sees the same metadata as in a chain.
-    """
-    untagged: list[SampleRecord] = []
-    for item in items:
-        if BRANCH_TAG in item.meta.tags:
-            tags = dict(item.meta.tags)
-            del tags[BRANCH_TAG]
-            item = SampleRecord(
-                meta=replace(item.meta, tags=tags), payload=item.payload
-            )
-        untagged.append(item)
-    return untagged
 
 
 def _is_control(meta: SampleMeta) -> bool:
@@ -176,7 +160,9 @@ class RoutingEdge:
 
     Each result becomes group k, numbered in the order U emits results, so k
     is deterministic when U emits in seq order. The edge reads the branch index
-    that :func:`tag_branches` wrote on each record and never reads a payload.
+    that :func:`tag_branches` wrote on each record and removes it, touching
+    only metadata: branch ops, the aggregator and J see each record's original
+    tags, and a payload is never read.
     """
 
     def __init__(
@@ -247,8 +233,10 @@ class RoutingEdge:
         self._next_k += 1
         return k
 
-    def _branch_of(self, record: SampleRecord) -> str:
-        index = record.meta.tags.get(BRANCH_TAG)
+    def _take_branch(self, record: SampleRecord) -> str:
+        # tag_branches() gave the record its own tags dict, so removing the
+        # tag in place changes no other record and copies nothing.
+        index = record.meta.tags.pop(BRANCH_TAG, None)
         if not isinstance(index, int) or not 0 <= index < len(self._branches):
             raise RuntimeError(
                 f"record {record.meta.cursor} reached {self._split} with branch "
@@ -265,7 +253,7 @@ class RoutingEdge:
             if record.meta.tombstone:
                 entries.append(record)
                 continue
-            branch = self._branch_of(record)
+            branch = self._take_branch(record)
             entries.append(Input(record.meta.cursor, branch))
             by_branch.setdefault(branch, []).append(record)
         expected = tuple(name for name in self._branches if name in by_branch)
@@ -417,7 +405,8 @@ class BranchAggregator:
 
         Raises:
             RuntimeError: If the group is not open, does not expect this
-                branch, or already has this piece, or the piece count changed.
+                branch, already has this piece, or the piece is out of range
+                or changes the piece count. A rejected piece changes nothing.
         """
         with self._lock:
             if self._aborted:
@@ -434,8 +423,13 @@ class BranchAggregator:
                     f"{self._merge}: group {part.k} expects no part from branch "
                     f"{part.branch!r}"
                 )
+            if not 0 <= part.index < part.count:
+                raise RuntimeError(
+                    f"{self._merge}: branch {part.branch!r} sent piece "
+                    f"{part.index} of {part.count} for group {part.k}"
+                )
             count = group.counts.setdefault(part.branch, part.count)
-            if count != part.count or not 0 <= part.index < count:
+            if count != part.count:
                 raise RuntimeError(
                     f"{self._merge}: branch {part.branch!r} sent piece "
                     f"{part.index} of {part.count} for group {part.k}, which has "
@@ -451,6 +445,9 @@ class BranchAggregator:
 
     def stop(self, producer: str) -> None:
         """Record a producer's stop; the last one lets the stop go out.
+
+        This holds after :meth:`abort` too, so the target still gets its one
+        stop.
 
         Raises:
             ValueError: If ``producer`` is not one of the producers.
@@ -482,7 +479,13 @@ class BranchAggregator:
         return len(self._stopped) == len(self._producers)
 
     def abort(self) -> None:
-        """Drop every open group after an error; later deposits are ignored."""
+        """Drop every open group after an error; later deposits are ignored.
+
+        An emitter stops forwarding the groups it already took. Stops still
+        count: once every producer has stopped, ``forward_stop`` fires once,
+        so J shuts down as an op's next op does after an error today, when the
+        pump drops its pending results and still sends its stop.
+        """
         with self._lock:
             self._aborted = True
             self._groups.clear()
@@ -509,6 +512,9 @@ class BranchAggregator:
                         self._emitting = False
                         return
                 for group in ready:
+                    with self._lock:
+                        if self._aborted:
+                            break
                     records = self._rebuild(group)
                     if records:
                         self._forward(records)
@@ -547,7 +553,7 @@ class BranchAggregator:
         return ready
 
     def _rebuild(self, group: _Group) -> list[SampleRecord]:
-        """Return ``group``'s records in input order, without branch tags."""
+        """Return ``group``'s records in input order."""
         header = group.header
         outputs = {
             name: [record for index in range(len(pieces)) for record in pieces[index]]
@@ -585,4 +591,4 @@ class BranchAggregator:
                     "of its inputs nor their child in input order; branch ops "
                     "must be record-local"
                 )
-        return untag(rebuilt)
+        return rebuilt
