@@ -354,10 +354,12 @@ class Planner:
         """Put each split and merge in the stage that runs their branch ops.
 
         When every branch is a passthrough, that is the stage of the op the
-        split reads.
+        split reads. Each split also goes in ``routes`` of the stage that runs
+        that op, U, because U's workers call the split's router.
         """
         stage_of = {id(node): stage for stage in stages for node in stage.nodes}
         for merge in merges:
+            stage_of[id(merge.split.input)].routes.append(merge.split)
             homes = [
                 (f"[{merge.split.name}.{branch}] {node.name}", stage_of[id(node)])
                 for branch, chain in branch_ops[id(merge)].items()

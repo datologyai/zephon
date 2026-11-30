@@ -121,7 +121,10 @@ class Stage:
     """A contiguous run of graph nodes that execute under the same runner.
 
     ``splits`` and ``merges`` are the branch points whose branch ops run in
-    this stage; the runner routes and rejoins them here.
+    this stage; the runner routes and rejoins them here. ``routes`` are the
+    splits whose input, U, runs in this stage: U's workers call the split's
+    router on each record U outputs, so no pump thread reads a payload to
+    route it.
     """
 
     name: str
@@ -131,6 +134,7 @@ class Stage:
     runner_hint: str | None = None
     splits: list[Split] = field(default_factory=list)
     merges: list[Merge] = field(default_factory=list)
+    routes: list[Split] = field(default_factory=list)
 
 
 @dataclass

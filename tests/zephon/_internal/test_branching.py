@@ -108,7 +108,11 @@ def _branched(graph: Graph) -> tuple[Node[Any], Split, Node[Any], Merge]:
 def _branched_stages() -> tuple[Stage, Stage]:
     upstream, split, op, merge = _branched(Graph())
     upstream_only = Stage(
-        name="u", nodes=[upstream], placement="auto", break_reason="start"
+        name="u",
+        nodes=[upstream],
+        placement="auto",
+        break_reason="start",
+        routes=[split],
     )
     with_branch = Stage(
         name="a",
@@ -121,11 +125,16 @@ def _branched_stages() -> tuple[Stage, Stage]:
     return upstream_only, with_branch
 
 
-def test_runner_check_rejects_only_stages_holding_a_split() -> None:
+def test_runner_check_rejects_stages_that_route_or_hold_a_split() -> None:
     upstream_only, with_branch = _branched_stages()
+    plain = Stage(
+        name="p", nodes=list(upstream_only.nodes), placement="auto", break_reason="s"
+    )
 
-    # A stage ending at U hands its output on; the stage with the split routes it.
-    require_runner_support(upstream_only, "threads")
+    require_runner_support(plain, "threads")
+    # U's workers run the router even when U ends an earlier stage.
+    with pytest.raises(NotImplementedError, match="stage 'u' uses Pipeline.branch"):
+        require_runner_support(upstream_only, "threads")
     with pytest.raises(NotImplementedError, match="'threads' runner cannot run yet"):
         require_runner_support(with_branch, "threads")
 

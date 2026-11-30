@@ -111,6 +111,7 @@ def test_every_branch_may_be_a_passthrough() -> None:
     assert pipe._plan is not None
     assert pipe._plan.stages[0].splits == [split]
     assert pipe._plan.stages[0].merges == [merge]
+    assert pipe._plan.stages[0].routes == [split]
 
 
 def test_branch_keeps_op_arguments() -> None:
@@ -258,6 +259,23 @@ def test_split_and_merge_are_placed_with_their_branch_ops() -> None:
     assert branch_stage.splits == pipe._graph.splits
     assert branch_stage.merges == pipe._graph.merges
     assert "'split0(text, chat)', '[split0.chat] map_transform@p" in explain[1]
+    # U's workers run the router, so U's stage routes the split.
+    assert upstream_stage.routes == pipe._graph.splits
+    assert branch_stage.routes == []
+
+
+def test_the_stage_holding_the_op_before_the_branch_routes_it() -> None:
+    pipe = (
+        _pipeline()
+        .decode_text()
+        .branch(_route, {"text": lambda b: b, "chat": lambda b: b.expand_chat()})
+    )
+    pipe.explain()
+
+    assert pipe._plan is not None
+    stage = pipe._plan.stages[0]
+    assert {"decode_text", "expand_chat"} <= set(_names(stage.nodes))
+    assert stage.routes == stage.splits == pipe._graph.splits
 
 
 def test_tail_replay_filter_reads_the_merge() -> None:

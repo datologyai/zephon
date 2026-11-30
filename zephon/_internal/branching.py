@@ -9,6 +9,10 @@ A ``branch()`` call adds a ``Split`` vertex after the op before the branches
 the split. A passthrough branch has no op: the merge reads the split for it, so
 its records go straight from the split to the merge. The op added after the
 branches (J) takes the merge as its only input.
+
+The router runs in U's workers: right after U's ``process_many``, each record
+U outputs gets its branch. Payloads that reach a pump thread still encoded
+(lazy) are never decoded there to route them.
 """
 
 from collections.abc import Callable
@@ -40,8 +44,9 @@ class Router:
     """Routes each record a split receives to exactly one named branch.
 
     Attributes:
-        by: Returns a branch name for a record's payload. It must be
-            deterministic and read only the payload.
+        by: Returns a branch name for a record's payload. It runs in the
+            workers of the op before the branch, so it must be deterministic,
+            read only the payload, and pickle with cloudpickle like an op.
         branches: Branch names in declaration order.
         default: Branch for keys that name no branch; ``None`` raises.
     """
@@ -125,16 +130,17 @@ def stateless_violation(node: "Node[Any]") -> str | None:
 
 
 def require_runner_support(stage: "Stage", runner_type: str) -> None:
-    """Raise if ``stage`` holds a split or merge that ``runner_type`` cannot run.
+    """Raise if ``stage`` has branch work that ``runner_type`` cannot run.
 
     The planner places each split and merge in the stage that holds their
-    branch ops, so only that stage routes and rejoins. A stage that ends with
-    U hands its output on as usual. This gate goes away once every runner is
-    in ``SUPPORTED_RUNNERS``.
+    branch ops, which routes and rejoins them. It lists each split in
+    ``routes`` of the stage that holds U, whose workers run the router. When
+    U ends an earlier stage, both stages need the support. This gate goes away
+    once every runner is in ``SUPPORTED_RUNNERS``.
     """
     if runner_type in SUPPORTED_RUNNERS:
         return
-    if not (stage.splits or stage.merges):
+    if not (stage.splits or stage.merges or stage.routes):
         return
     supported = ", ".join(sorted(SUPPORTED_RUNNERS)) or "none yet"
     raise NotImplementedError(

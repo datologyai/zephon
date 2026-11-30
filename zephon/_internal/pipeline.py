@@ -355,8 +355,11 @@ class Pipeline(_RecordOps):
         show as ``[split{i}.<branch>] <op>``.
 
         Args:
-            by: Returns a branch name for a record's payload. It must be
-                deterministic and read only the payload.
+            by: Returns a branch name for a record's payload. It runs in the
+                workers of the op before the branch, right after that op, so
+                it must be deterministic and read only the payload. The
+                process and Ray runners send it to their workers with
+                cloudpickle, as they do ops, so a lambda works.
             branches: Branch name to a function that receives an empty
                 `Branch` and returns it, with at most one op added.
             default: Branch for keys that name no branch. Without it, an
