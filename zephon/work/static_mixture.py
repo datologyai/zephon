@@ -2685,7 +2685,7 @@ class _MixtureWorkSource(WorkSource):
             "Please assign lane for WorkSource before requesting chunk."
         )
         while True:
-            self._apply_round_weights(self._global_chunk_index // self._canon)
+            self._apply_round_weights(self._chunk_round(self._global_chunk_index))
             g = self._global_chunk_index
             owned = self._lane_for_chunk(g) == (self._lane % self._canon)
             # A boundary chunk keeps the target it was allocated against. EOD
@@ -2747,6 +2747,17 @@ class _MixtureWorkSource(WorkSource):
             self._perm_block = block
             self._perm_order = order
         return self._perm_order[slot]
+
+    def _chunk_round(self, g: int) -> int:
+        """Position of global chunk ``g`` within its lane's chunk sequence.
+
+        Lanes are consumed at the same pace, so a schedule indexes by this. It
+        equals ``g // canon`` only because :meth:`_lane_for_chunk` gives every
+        lane exactly one chunk per block of ``canon`` consecutive chunks; a new
+        lane assignment must keep that property.
+        """
+        assert self._canon is not None
+        return g // self._canon
 
     def _source_exhausted_components(self) -> tuple[str, ...]:
         """List permanently exhausted components after a successful chunk.

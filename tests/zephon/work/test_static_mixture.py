@@ -8,7 +8,7 @@ import warnings
 from collections import Counter
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -4592,16 +4592,24 @@ def test_state_dict_writes_current_version_with_lane_assignment() -> None:
         assert state["lane_assignment"] == mode
 
 
-def test_permute_partitions_every_block() -> None:
-    # Each block of `canon` consecutive chunks hands every lane exactly one
-    # chunk — same load balance / exactly-once property as plain modulo.
+@pytest.mark.parametrize("mode", ["modulo", "permute"])
+@pytest.mark.parametrize("canon", [1, 3, 7, 16])
+def test_every_lane_gets_one_chunk_per_round(
+    mode: Literal["modulo", "permute"], canon: int
+) -> None:
+    # Schedules index by chunk round, which is each lane's chunk position only
+    # because every block of `canon` chunks hands each lane exactly one.
     ds = make_dataset("a", 50)
     ws = StaticMixtureWorkSource(
-        [ds], {"a": 1.0}, chunk_size=4, lane_assignment="permute"
-    ).clone_for_lane(0, canonical_replicas=16)
-    for block in range(50):
-        lanes = {ws._lane_for_chunk(block * 16 + slot) for slot in range(16)}
-        assert lanes == set(range(16))
+        [ds], {"a": 1.0}, chunk_size=4, lane_assignment=mode
+    ).clone_for_lane(0, canonical_replicas=canon)
+    assert isinstance(ws, StaticMixtureWorkSource)
+    position = [0] * canon
+    for g in range(50 * canon):
+        lane = ws._lane_for_chunk(g)
+        assert ws._chunk_round(g) == position[lane]
+        position[lane] += 1
+    assert position == [50] * canon
 
 
 def test_permute_deterministic_across_instances_and_lanes() -> None:
