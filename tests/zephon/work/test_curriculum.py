@@ -908,6 +908,123 @@ def test_linear_step_schedule_may_end_at_total_steps() -> None:
     )
 
 
+def test_step_mixture_plan_repeat_guard_accepts_dataset_at_scheduled_bound() -> None:
+    # alpha peaks at 0.8 of a 10-sample chunk; a varying weight can draw one more.
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 9), _make_dataset("beta", 9)],
+        StepMixturePlan(
+            phases=[
+                (0, {"alpha": 0.8, "beta": 0.2}),
+                (1, {"alpha": 0.2, "beta": 0.8}),
+            ],
+            total_steps=2,
+        ),
+        chunk_size=10,
+        seed=0,
+        shuffle_shards=False,
+        exhausted_policy="repeat",
+    )
+
+    _prepare_like_the_engine(
+        work,
+        canonical_replicas=1,
+        output_batch_size=10,
+        preserves_cursor_order=True,
+        global_batch_size=10,
+    )
+
+
+def test_step_mixture_plan_rejects_reordering_pipeline() -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+        _two_phase_plan(8_000, on_misaligned_breakpoint="warn"),
+        chunk_size=128,
+        seed=0,
+        shuffle_shards=False,
+    )
+
+    with pytest.raises(ValueError, match="cursor-order-preserving pipeline"):
+        work._validate_execution(
+            output_batch_size=4,
+            preserves_cursor_order=False,
+            global_batch_size=32,
+        )
+
+
+def test_step_plan_switches_every_lane_at_the_same_step() -> None:
+    plan = StepMixturePlan.from_dict(
+        {
+            "type": "StepMixturePlan",
+            "version": 1,
+            "total_steps": 4,
+            "on_misaligned_breakpoint": "split",
+            "phases": [[0, {"a": 1.0, "b": 0.0}], [2, {"a": 0.0, "b": 1.0}]],
+        }
+    )
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("a", 128), _make_dataset("b", 128)],
+        plan,
+        chunk_size=4,
+        seed=0,
+        shuffle_shards=True,
+        shuffle_within_shard=True,
+        exhausted_policy="stop",
+    )
+    _prepare_like_the_engine(
+        work,
+        canonical_replicas=8,
+        output_batch_size=4,
+        preserves_cursor_order=True,
+        global_batch_size=32,
+    )
+    for lane_id in range(8):
+        lane = work.clone_for_lane(lane_id, 8)
+        assert [lane.next_chunk().components.keys() for _ in range(4)] == [
+            {"a"},
+            {"a"},
+            {"b"},
+            {"b"},
+        ]
+
+
+def test_split_round_gives_every_lane_a_shorter_chunk() -> None:
+    # 8 steps of 8 records per round; the switch at step 3 ends round 0 after
+    # 3 steps, 6 records per lane.
+    plan = StepMixturePlan(
+        phases=[(0, {"a": 1.0, "b": 0.0}), (3, {"a": 0.0, "b": 1.0})],
+        total_steps=20,
+    )
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("a", 64), _make_dataset("b", 64)],
+        plan,
+        chunk_size=16,
+        seed=0,
+        exhausted_policy="repeat",
+    )
+    _prepare_like_the_engine(
+        work,
+        canonical_replicas=4,
+        output_batch_size=2,
+        preserves_cursor_order=True,
+        global_batch_size=8,
+    )
+    for lane_id in range(4):
+        lane = work.clone_for_lane(lane_id, 4)
+        chunks = [lane.next_chunk() for _ in range(3)]
+        assert [
+            {name: len(ids) for name, ids in chunk.components.items()}
+            for chunk in chunks
+        ] == [{"a": 6}, {"b": 16}, {"b": 16}]
+    # A restored lane resizes the round it resumes in.
+    lane = work.clone_for_lane(1, 4)
+    lane.next_chunk()
+    restored = work.clone_for_lane(1, 4)
+    restored.load_state_dict(lane.state_dict())
+    assert {n: len(ids) for n, ids in restored.next_chunk().components.items()} == {
+        "b": 16
+    }
+
+
 def _two_phase_plan(boundary_step: int, **kwargs: Any) -> StepMixturePlan:
     return StepMixturePlan(
         phases=[
@@ -1063,6 +1180,85 @@ def test_step_plan_always_serializes_its_policy() -> None:
     assert StepMixturePlan.from_dict(plan.to_dict()).on_misaligned_breakpoint == "warn"
 
 
+def _warning_for(plan: StepMixturePlan, caplog: pytest.LogCaptureFixture) -> str:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+        plan,
+        chunk_size=4,
+        seed=0,
+        exhausted_policy="repeat",
+    )
+    with caplog.at_level("WARNING", logger="zephon.work.static_mixture"):
+        _prepare_like_the_engine(
+            work,
+            canonical_replicas=2,
+            output_batch_size=2,
+            preserves_cursor_order=True,
+            global_batch_size=4,
+        )
+    return caplog.text
+
+
+def test_blended_boundaries_warn(caplog: pytest.LogCaptureFixture) -> None:
+    text = _warning_for(_two_phase_plan(3, on_misaligned_breakpoint="warn"), caplog)
+    assert "averaged over steps 2-3" in text
+
+
+def test_blended_boundary_warning_is_truncated(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    alternating = StepMixturePlan(
+        phases=[
+            (step, {"alpha": 0.2 + 0.6 * (step % 2), "beta": 0.8 - 0.6 * (step % 2)})
+            for step in range(24)
+        ],
+        total_steps=24,
+        on_misaligned_breakpoint="warn",
+    )
+    text = _warning_for(alternating, caplog)
+    assert text.count("averaged over steps") == 10
+    assert "... and 2 more" in text
+
+
+def _prepare_like_the_engine(
+    work: ScheduledMixtureWorkSource,
+    *,
+    canonical_replicas: int,
+    output_batch_size: int | None,
+    preserves_cursor_order: bool,
+    global_batch_size: int | None,
+) -> None:
+    work._validate_execution(
+        output_batch_size=output_batch_size,
+        preserves_cursor_order=preserves_cursor_order,
+        global_batch_size=global_batch_size,
+    )
+    work._bind_execution_layout(
+        canonical_replicas=canonical_replicas, global_batch_size=global_batch_size
+    )
+
+
+def _plan_work(**kwargs: Any) -> ScheduledMixtureWorkSource:
+    return ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+        _two_phase_plan(8),
+        chunk_size=4,
+        seed=0,
+        exhausted_policy="repeat",
+        **kwargs,
+    )
+
+
+def test_compiled_step_plan_rejects_a_different_layout() -> None:
+    work = _plan_work()
+    work._bind_execution_layout(canonical_replicas=2, global_batch_size=8)
+    work._bind_execution_layout(canonical_replicas=2, global_batch_size=8)
+    with pytest.raises(RuntimeError, match="already compiled"):
+        work._bind_execution_layout(canonical_replicas=4, global_batch_size=8)
+    with pytest.raises(RuntimeError, match="already compiled"):
+        work._bind_execution_layout(canonical_replicas=2, global_batch_size=16)
+
+
 def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
     # Ramps whose normalized sums round differently by mapping order.
     weights = [("c", 0.6, 1.1), ("b", 0.3, 0.7), ("a", 0.1, 0.9)]
@@ -1084,6 +1280,13 @@ def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
     first, second = forward._compile(**layout), reverse._compile(**layout)
     assert first.mixtures.change_rounds() == second.mixtures.change_rounds()
     assert first.mixtures._rows.tolist() == second.mixtures._rows.tolist()
+
+
+def test_step_plan_requires_global_batch_size() -> None:
+    with pytest.raises(ValueError, match=r"Pipeline.options\(global_batch_size"):
+        _plan_work()._validate_execution(
+            output_batch_size=2, preserves_cursor_order=True, global_batch_size=None
+        )
 
 
 # Step plans: compiled round weights against a logical-sample reference.
@@ -1218,6 +1421,35 @@ def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
     assert plan.peak_proportions == pytest.approx({"a": 1.4 / 2.4, "b": 100 / 101.5})
 
 
+def test_repeat_guard_uses_normalized_not_raw_peaks() -> None:
+    plan = StepMixturePlan(
+        schedules={
+            "a": PhaseLinearSchedule([(0, 0.001), (4, 0.002)]),
+            "b": PhaseConstantSchedule([(0, 0.001)]),
+        },
+        total_steps=8,
+        on_misaligned_breakpoint="warn",
+    )
+    assert plan.peak_proportions["a"] == pytest.approx(2 / 3)
+    datasets = [
+        Dataset.from_dict(
+            name, {0: InMemoryShard([{"text": str(i)} for i in range(size)])}
+        )
+        for name, size in (("a", 6), ("b", 20))
+    ]
+    work = ScheduledMixtureWorkSource(
+        datasets, plan, chunk_size=8, exhausted_policy="repeat"
+    )
+    with pytest.raises(ValueError, match="schedule peak weight"):
+        _prepare_like_the_engine(
+            work,
+            canonical_replicas=1,
+            output_batch_size=1,
+            preserves_cursor_order=True,
+            global_batch_size=2,
+        )
+
+
 def _random_plan(rng: random.Random, policy: str) -> StepMixturePlan:
     schedules: dict[str, Any] = {}
     for name in ("a", "b", "c"):
@@ -1295,3 +1527,47 @@ def test_matches_independent_sample_oracle(policy: str, seed: int) -> None:
         assert all(
             actual[name] <= plan.peak_proportions[name] + 1e-12 for name in schedules
         )
+
+
+def test_chunk_size_changes_order_but_not_per_round_totals() -> None:
+    # Rounds are chunk_size * canonical_replicas records, so a horizon that is
+    # whole rounds for every chunk size compares like with like.
+    plan = StepMixturePlan(
+        phases=[
+            (0, {"a": 0.75, "b": 0.25}),
+            (16, {"a": 0.25, "b": 0.75}),
+        ],
+        total_steps=64,
+        on_misaligned_breakpoint="warn",
+    )
+    totals, orders = [], []
+    for chunk_size in (4, 8, 16):
+        work = ScheduledMixtureWorkSource(
+            [
+                Dataset.from_dict(name, {0: InMemoryShard(list(range(1_000)))})
+                for name in ("a", "b")
+            ],
+            plan,
+            chunk_size=chunk_size,
+            seed=0,
+            exhausted_policy="repeat",
+        )
+        _prepare_like_the_engine(
+            work,
+            canonical_replicas=2,
+            output_batch_size=2,
+            preserves_cursor_order=True,
+            global_batch_size=8,
+        )
+        lanes = [work.clone_for_lane(lane, 2) for lane in (0, 1)]
+        drawn: list[str] = []
+        while len(drawn) < 256:
+            for lane in lanes:
+                chunk = lane.next_chunk()
+                drawn.extend(
+                    name for name, ids in chunk.components.items() for _ in ids
+                )
+        totals.append({name: drawn[:256].count(name) for name in ("a", "b")})
+        orders.append(drawn[:256])
+    assert totals[0] == totals[1] == totals[2] == {"a": 128, "b": 128}
+    assert orders[0] != orders[2]

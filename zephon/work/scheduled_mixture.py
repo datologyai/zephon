@@ -3,12 +3,13 @@
 
 """Mixture work source whose weights follow a curriculum schedule."""
 
+import logging
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from zephon.io.dataset import Dataset
 from zephon.work.base import WorkSource
-from zephon.work.curriculum import MixtureSchedule
+from zephon.work.curriculum import MixtureSchedule, StepMixturePlan, _list_blended
 from zephon.work.mixture import MixtureSpec
 from zephon.work.static_mixture import (
     _STOP_AFTER_PASSES_UNSET,
@@ -19,6 +20,23 @@ from zephon.work.static_mixture import (
     _Sentinel,
     _validate_repeat_liveness,
 )
+
+_logger = logging.getLogger(__name__)
+
+
+class _Rounds(Protocol):
+    """Per-round mixture and chunk size: a schedule, or a compiled step plan."""
+
+    def weights_at(self, chunk_round: int, /) -> dict[str, float]: ...
+
+    def max_weight(self, name: str, /) -> float: ...
+
+    @property
+    def _varies(self) -> bool: ...
+
+    def _final_round(self) -> int: ...
+
+    def _chunk_size_at(self, chunk_round: int, /) -> int | None: ...
 
 
 class ScheduledMixtureWorkSource(_MixtureWorkSource):
@@ -31,20 +49,29 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     carry across weight changes, and a dataset whose weight is 0 takes no draws
     until its weight rises again.
 
+    A :class:`~zephon.work.StepMixturePlan` states the curriculum in optimizer
+    steps instead. The engine compiles it into chunk rounds at start, once
+    ``canonical_replicas`` is resolved, using
+    ``Pipeline.options(global_batch_size=...)`` as records per step. A round
+    that the plan splits at a breakpoint gives every lane a shorter chunk.
+    Every pipeline using the source must keep records in order, end in
+    ``batch()`` and set ``global_batch_size``.
+
     Datasets, shuffling, exhaustion policies and lane assignment work as in
     :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
     ``exhausted_policy="redistribute"`` and token-denominated mixtures are not
     supported. ``len()`` and ``total_samples`` are undefined, because the
     length depends on the schedule.
 
-    Checkpoints store the schedule's configuration; restoring one requires a
-    work source built with the same schedule.
+    Checkpoints store the schedule's configuration (for a step plan, also the
+    layout it was compiled for); restoring one requires a work source built
+    with the same schedule.
     """
 
     def __init__(
         self,
         datasets: list[Dataset],
-        schedule: MixtureSchedule,
+        schedule: MixtureSchedule | StepMixturePlan,
         chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
@@ -56,32 +83,42 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
     ) -> None:
-        if not isinstance(schedule, MixtureSchedule):
-            raise TypeError(
-                f"schedule must be a MixtureSchedule, got {type(schedule).__name__}"
-            )
         names = tuple(ds.name for ds in datasets)
-        if set(schedule.component_names) != set(names):
-            raise ValueError(
-                "MixtureSchedule components must match work source dataset "
-                f"names. work_source={names}, schedule={schedule.component_names}"
+        if isinstance(schedule, StepMixturePlan):
+            schedule.validate_for(names)
+            # Placeholder weights: the compiled plan replaces them from the
+            # first chunk and is checked for liveness when it is compiled.
+            peaks = schedule.peak_proportions
+        elif isinstance(schedule, MixtureSchedule):
+            if set(schedule.component_names) != set(names):
+                raise ValueError(
+                    "MixtureSchedule components must match work source dataset "
+                    f"names. work_source={names}, "
+                    f"schedule={schedule.component_names}"
+                )
+            # Peak shares only seed the config; the first chunk installs round 0.
+            peaks = {name: schedule.max_weight(name) for name in names}
+        else:
+            raise TypeError(
+                "schedule must be a MixtureSchedule or StepMixturePlan, got "
+                f"{type(schedule).__name__}"
             )
-        never_active = [
-            name
-            for name in schedule.component_names
-            if schedule.max_weight(name) <= 0.0
-        ]
+        never_active = [name for name in names if peaks[name] <= 0.0]
         if never_active:
             raise ValueError(
-                f"MixtureSchedule components {never_active} are never active"
+                f"{type(schedule).__name__} components {never_active} are never active"
             )
+        self._curriculum = schedule
         # Set before the base constructor, which validates through the hooks.
-        self._schedule = schedule
+        # A step plan has no rounds until the engine compiles it.
+        self._rounds: _Rounds | None = (
+            schedule if isinstance(schedule, MixtureSchedule) else None
+        )
+        self._compiled_for: dict[str, int] | None = None
         self._last_scheduled_round = -1
-        # Peak shares only seed the config; the first chunk installs round 0.
         super().__init__(
             datasets,
-            MixtureSpec({name: schedule.max_weight(name) for name in names}),
+            MixtureSpec(peaks),
             chunk_size=chunk_size,
             seed=seed,
             shuffle_shards=shuffle_shards,
@@ -99,7 +136,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     def _validate_mixture(self) -> None:
         cfg = self._alloc_config
-        schedule = self._schedule
+        rounds = self._rounds
         if cfg.redistributing:
             # The repeat guard and the final-mixture stop check assume the
             # scheduled components stay in the mix for the whole run.
@@ -107,23 +144,91 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "ScheduledMixtureWorkSource does not support "
                 "exhausted_policy='redistribute'"
             )
+        if rounds is None:
+            # A step plan is checked once the engine compiles it.
+            return
 
         def required(name: str) -> int:
-            # A schedule whose mixture never changes allocates like fixed weights.
+            # Rounds that never change allocate like fixed weights; a shorter
+            # split chunk needs no more than a full one.
             return _accumulator_quota_bound(
-                schedule.max_weight(name), cfg.chunk_size, varying=schedule._varies
+                rounds.max_weight(name), cfg.chunk_size, varying=rounds._varies
             )
 
         _validate_repeat_liveness(
-            cfg, self._cursors, required, schedule_peak=schedule.max_weight
+            cfg, self._cursors, required, schedule_peak=rounds.max_weight
         )
+
+    def _validate_execution(
+        self,
+        *,
+        output_batch_size: int | None,
+        preserves_cursor_order: bool,
+        global_batch_size: int | None,
+    ) -> None:
+        if not isinstance(self._curriculum, StepMixturePlan):
+            return
+        if global_batch_size is None:
+            raise ValueError(
+                "A StepMixturePlan needs the trainer's global batch size: set "
+                "Pipeline.options(global_batch_size=...)"
+            )
+        if not preserves_cursor_order:
+            raise ValueError(
+                "StepMixturePlan requires a cursor-order-preserving pipeline; "
+                "remove shuffle, ensure_mixture, pack_sequences, or other "
+                "reordering operators"
+            )
+        if output_batch_size is None:
+            raise ValueError("StepMixturePlan requires a pipeline that ends in batch()")
+
+    def _bind_execution_layout(
+        self, *, canonical_replicas: int, global_batch_size: int | None
+    ) -> None:
+        plan = self._curriculum
+        if not isinstance(plan, StepMixturePlan):
+            return
+        # _validate_execution rejects a step plan without a global batch size.
+        assert global_batch_size is not None
+        layout = {
+            "samples_per_step": global_batch_size,
+            "chunk_size": self._alloc_config.chunk_size,
+            "canonical_replicas": canonical_replicas,
+        }
+        if self._compiled_for is not None:
+            if self._compiled_for != layout:
+                raise RuntimeError(
+                    f"StepMixturePlan was already compiled for {self._compiled_for}; "
+                    f"cannot reuse this work source with {layout}"
+                )
+            return
+
+        self._rounds = plan._compile(**layout)
+        self._validate_mixture()
+        if plan.on_misaligned_breakpoint == "warn":
+            blended = plan._blended_boundaries(**layout)
+            if blended:
+                _logger.warning(
+                    "StepMixturePlan breakpoints fall inside a chunk round and are "
+                    "averaged over it (StepMixturePlan.describe() lists every "
+                    "breakpoint):%s",
+                    _list_blended(blended),
+                )
+        self._last_scheduled_round = -1
+        self._compiled_for = layout
 
     def _apply_round_weights(self, chunk_round: int) -> None:
         if chunk_round == self._last_scheduled_round:
             return
-        self._strategy.set_weights(self._schedule.weights_at(chunk_round))
+        rounds = self._rounds
+        assert rounds is not None, "lanes are cloned after compiling"
+        self._strategy.set_weights(rounds.weights_at(chunk_round))
+        chunk_size = rounds._chunk_size_at(chunk_round)
+        self._strategy.set_chunk_size(
+            self._alloc_config.chunk_size if chunk_size is None else chunk_size
+        )
         self._last_scheduled_round = chunk_round
-        if chunk_round >= self._schedule._final_round():
+        if chunk_round >= rounds._final_round():
             self._check_final_mixture_can_stop(chunk_round)
 
     def _check_final_mixture_can_stop(self, chunk_round: int) -> None:
@@ -172,7 +277,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         return dict(self._strategy._active_weights(self._cursors))
 
     def _schedule_config(self) -> dict[str, Any]:
-        return self._schedule.to_dict()
+        curriculum = self._curriculum
+        if isinstance(curriculum, MixtureSchedule):
+            return curriculum.to_dict()
+        if self._compiled_for is None:
+            return {"plan": curriculum.to_dict()}
+        return curriculum._checkpoint_config(**self._compiled_for)
 
     def _recompute_total_samples(self) -> None:
         self._total_samples = (
@@ -196,11 +306,18 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         )
 
     def clone_for_lane(self, lane_id: int, canonical_replicas: int) -> WorkSource:
-        """Lane clone that keeps the schedule and its last installed round."""
+        """Lane clone that shares the schedule and installs its round on first use."""
+        if self._rounds is None:
+            raise RuntimeError(
+                "StepMixturePlan must be prepared by the engine before cloning lanes"
+            )
         clone = super().clone_for_lane(lane_id, canonical_replicas)
         assert isinstance(clone, ScheduledMixtureWorkSource)
-        clone._schedule = self._schedule
-        clone._last_scheduled_round = self._last_scheduled_round
+        clone._curriculum = self._curriculum
+        clone._rounds = self._rounds
+        clone._compiled_for = self._compiled_for
+        # The clone's strategy starts at the full chunk size.
+        clone._last_scheduled_round = -1
         return clone
 
     def load_state_dict(self, state: dict[str, Any]) -> None:

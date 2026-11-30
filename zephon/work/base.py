@@ -474,6 +474,28 @@ class WorkSource(ABC):
         """
         return None
 
+    def _validate_execution(
+        self,
+        *,
+        output_batch_size: int | None,
+        preserves_cursor_order: bool,
+        global_batch_size: int | None,
+    ) -> None:
+        """Reject a pipeline this source cannot run under.
+
+        The engine calls this for every pipeline, before binding the layout.
+        """
+        del output_batch_size, preserves_cursor_order, global_batch_size
+
+    def _bind_execution_layout(
+        self, *, canonical_replicas: int, global_batch_size: int | None
+    ) -> None:
+        """Bind configuration that depends on the resolved execution topology.
+
+        The engine calls this after validation and before it creates lane clones.
+        """
+        del canonical_replicas, global_batch_size
+
     def _has_schedule(self) -> bool:
         """Whether a curriculum schedule drives this source's per-chunk mixture."""
         return False

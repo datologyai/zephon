@@ -26,7 +26,7 @@ from zephon._internal.utils.swrr import DeficitRoundRobin as _DeficitRoundRobin
 from zephon.io.dataset import Dataset
 from zephon.types import SampleId
 from zephon.work.base import WorkChunk, WorkSource
-from zephon.work.curriculum import MixtureSchedule
+from zephon.work.curriculum import MixtureSchedule, StepMixturePlan
 from zephon.work.mixture import MixtureSpec
 from zephon.work.token_estimation import (
     PerShardTokenCost,
@@ -1212,6 +1212,13 @@ class AllocationStrategy(ABC):
         for name in self._config.component_order:
             self._config.weights[name] = weights[name]
 
+    def set_chunk_size(self, chunk_size: int) -> None:
+        """Size the following chunks; a split chunk round is shorter."""
+        if chunk_size != self._config.chunk_size:
+            raise NotImplementedError(
+                f"{self.allocation_mode} allocation has a fixed chunk size"
+            )
+
     @property
     def length_ready(self) -> bool:
         """Whether :meth:`estimate_remaining_samples` can be computed yet.
@@ -1314,6 +1321,8 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
         accumulators: dict[str, float] | None = None,
     ) -> None:
         super().__init__(config)
+        # Shorter for a split round's chunks; set per round, not checkpointed.
+        self._chunk_size = config.chunk_size
         self._accumulators: dict[str, float] = (
             dict(accumulators)
             if accumulators is not None
@@ -1335,6 +1344,9 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
 
         _validate_repeat_liveness(cfg, cursors, required)
 
+    def set_chunk_size(self, chunk_size: int) -> None:
+        self._chunk_size = chunk_size
+
     # -- quota computation ------------------------------------------------
 
     def _advance_accumulators(self, weights: Mapping[str, float]) -> dict[str, int]:
@@ -1355,19 +1367,19 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
         Negative accumulators sort last in the deficit correction, preventing
         back-to-back over-allocation.
         """
-        cfg = self._config
+        chunk_size = self._chunk_size
         component_order = self._active_order(weights)
         quotas: dict[str, int] = {}
         total = 0
 
         for name in component_order:
-            self._accumulators[name] += weights[name] * cfg.chunk_size
+            self._accumulators[name] += weights[name] * chunk_size
             q = int(self._accumulators[name])  # truncation toward zero
             self._accumulators[name] -= q
             quotas[name] = q
             total += q
 
-        deficit = cfg.chunk_size - total
+        deficit = chunk_size - total
 
         if deficit > 0:
             # Give extra slots to components with largest fractional remainder.
@@ -1400,10 +1412,10 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
                     # credit each correction back into the accumulator
                     self._accumulators[name] += 1.0
 
-        if sum(quotas.values()) != cfg.chunk_size:
+        if sum(quotas.values()) != chunk_size:
             raise RuntimeError(
                 "Accumulator quota correction failed to hit chunk_size "
-                f"(got {sum(quotas.values())}, expected {cfg.chunk_size})"
+                f"(got {sum(quotas.values())}, expected {chunk_size})"
             )
 
         return quotas
@@ -3113,10 +3125,10 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
     ) -> None:
-        if isinstance(mixture, MixtureSchedule):
+        if isinstance(mixture, (MixtureSchedule, StepMixturePlan)):
             raise TypeError(
                 "StaticMixtureWorkSource takes fixed weights; use "
-                "ScheduledMixtureWorkSource for a MixtureSchedule"
+                f"ScheduledMixtureWorkSource for a {type(mixture).__name__}"
             )
         super().__init__(
             datasets,
