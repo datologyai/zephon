@@ -1,42 +1,40 @@
 # Coming from Mosaic Streaming
 
-[Mosaic Streaming](https://docs.mosaicml.com/projects/streaming/en/stable/) sits at the
-heart of many large-scale training setups, and it has proven the value of several ideas
+[Mosaic Streaming](https://docs.mosaicml.com/projects/streaming/en/stable/)
+has proven the value of several ideas
 that Zephon builds on directly: shard-based streaming from object storage through a local
 cache, elastic determinism, and reproducible shuffling without a full global permutation.
-If you know Streaming well, most of Zephon will feel familiar, but there are a few places
+Zephon will feel familiar if you are used to Streaming, but there are a few places
 where the two loaders diverge in ways that matter for how you reason about your data. This
 page walks through those differences first, and then covers what you need to change to
 move a training job from one to the other.
 
 **Static mapping versus stream processing.** Streaming was designed for a world in which
 each sample on disk maps one-to-one to a training sample, like a pre-tokenized text
-sequence, an image, or a pre-processed record. You write your data, shard it, upload it,
-and Streaming delivers it to your training loop, so the dataset effectively *is* the
-curriculum. This works beautifully when every sample is ready to train on as it is, but
-many modern workloads break the one-to-one assumption in one way or another: sequence
-packing merges several short samples into one training sequence, tokenization with
-splitting turns one long document into several training sequences, and multimodal
-preprocessing may decode, resize, tile, or composite images, all of which benefit from
-different parallelism strategies than text tokenization does.
+sequence, an image, or a pre-processed record. This works well when every sample
+is ready to train on as it is, but
+many modern workloads break the one-to-one assumption in one way or another.
+For example, sequence
+packing merges several short samples into one training sequence and tokenization with
+splitting turns one long document into several training sequences.
 
 Zephon takes a stream-processing approach to data loading instead. Data flows through an
 operator graph in which each step can independently transform, filter, split, or merge
-samples, and the question of *what* to train on (answered by the `WorkSource`) is
-decoupled from the question of *how* to process it (answered by the operators of the
+samples. This decouples *what* to train on (answered by the `WorkSource`)
+from *how* to process it (answered by the operators of the
 `Pipeline`). This separation makes many-to-many processing patterns natural, while
-preserving the ideas that Streaming got right: high-throughput reads from cloud storage,
+preserving the many of the ideas from Streaming. high-throughput reads from cloud storage,
 deterministic shuffling, and elastic resumption across different hardware. Zephon also
 reads the MDS shard format natively, so you can keep using your existing Streaming
 datasets without converting them.
 
-**Every worker does everything.** The deepest architectural difference between Streaming
+**Parallelization.** The deepest architectural difference between Streaming
 and Zephon is how they parallelize the data pipeline, and it is worth understanding
 because it affects terminology, debugging intuitions, and how you reason about the order
 in which data arrives. Streaming builds on PyTorch's `DataLoader` with an
 `IterableDataset`, so when you set `num_workers=N`, PyTorch spawns `N` worker processes
 per rank. Each of these workers independently runs the *entire* data pipeline for the
-samples that are assigned to it: it fetches the shard from the cache (or downloads it),
+samples that are assigned to it. For example, it fetches the shard from the cache (or downloads it),
 decodes the sample, applies whatever transforms are defined in `__getitem__`, and returns
 the result. The `DataLoader` then collects the finished samples from the workers in
 round-robin order and collates them into batches:
@@ -54,10 +52,10 @@ round-robin order and collates them into batches:
 └──────────────────────────────────┘
 ```
 
-This design is simple and battle-tested. Inter-process communication only happens at the
+Inter-process communication only happens at the
 output boundary, where finished samples cross from the worker processes to the main
 process, and there are essentially two knobs to tune: the number of workers and the
-prefetch factor. But the model also comes with a few tradeoffs:
+prefetch factor. However, there are a few tradeoffs:
 
 - **One parallelism setting for every step.** If fetching is I/O-bound and benefits from
   8-way concurrency while tokenization is CPU-bound and would benefit from 16-way
@@ -108,7 +106,7 @@ tokenization eight if tokenization turned out to be your bottleneck. The batchin
 runs inline because batching is lightweight enough that handing it off to another thread
 would only add overhead. The stages themselves run concurrently, so while the batching
 stage assembles the current batch, the first stage is already loading and tokenizing the
-next samples, and the bounded queues between the stages provide backpressure: if a
+next samples. The bounded queues between the stages provide backpressure: if a
 downstream stage falls behind, the upstream stages block automatically instead of growing
 their memory usage without limit.
 
@@ -131,11 +129,10 @@ terms mean different things in the two loaders:
 | `__getitem__` | Operators | Transforms are explicit, composable steps in the pipeline. |
 
 When Streaming talks about "4 workers per rank", it means four complete copies of the
-pipeline running side by side. When the output of `Pipeline.explain()` shows `fetch@p4`,
+pipeline running side by side. When the output of Zephon's `Pipeline.explain()` shows `fetch@p4`,
 on the other hand, it means that the fetch operator specifically has four concurrent
 executors inside its stage, while other operators in the same or in other stages may have
-completely different parallelism settings. Zephon does not use the term "worker" in its
-user-facing API at all.
+completely different parallelism settings.
 
 (streaming-shuffling)=
 
