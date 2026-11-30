@@ -1104,6 +1104,10 @@ class AllocationStrategy(ABC):
         }
         if len(active) == len(weights):
             return weights
+        if all(weights[name] == 0.0 for name in weights.keys() - active.keys()):
+            # Dropping zero weights leaves the rest normalized. Dividing by their
+            # sum again would round differently before and after Python 3.12.
+            return active
         total = sum(active.values())
         return {name: weight / total for name, weight in active.items()}
 

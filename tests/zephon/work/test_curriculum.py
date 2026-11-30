@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import copy
+import functools
 import math
+import operator
 from typing import Any, cast
 
 import pytest
@@ -16,6 +18,7 @@ from zephon.work import (
     ScheduledMixtureWorkSource,
     StaticMixtureWorkSource,
     WorkChunk,
+    static_mixture,
 )
 from zephon.work.static_mixture import LegacyFixedStrategy, _AllocationConfig
 
@@ -471,6 +474,34 @@ def _pause_c(c_samples: int, resume_round: int | None) -> ScheduledMixtureWorkSo
 def _counts(chunk: WorkChunk | None) -> dict[str, int]:
     assert chunk is not None
     return {name: len(ids) for name, ids in chunk.components.items()}
+
+
+def test_zero_weights_drop_out_without_renormalizing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python before 3.12 sums floats left to right: 1/6 + 4/6 + 1/6 rounds to
+    # 0.9999999999999999, so renormalizing would shift every weight.
+    monkeypatch.setattr(
+        static_mixture,
+        "sum",
+        lambda values: functools.reduce(operator.add, values, 0.0),
+        raising=False,
+    )
+    schedule = MixtureSchedule(
+        {"a": 1.0, "b": 4.0, "c": 1.0, "d": PhaseConstantSchedule([(0, 0.0), (5, 1.0)])}
+    )
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset(name, 50) for name in "abcd"],
+        schedule,
+        chunk_size=1,
+        seed=0,
+        exhausted_policy="repeat",
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    lane.next_chunk()
+    active = lane._strategy._active_weights(lane._cursors)
+    expected = {name: w for name, w in schedule.weights_at(0).items() if w > 0.0}
+    assert dict(active) == expected
 
 
 def test_zero_weight_component_takes_no_draws_until_reactivated() -> None:
