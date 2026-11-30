@@ -44,15 +44,44 @@ def test_mixture_schedule_normalizes() -> None:
     assert _crossfade(10).weights_at(3) == pytest.approx({"alpha": 0.7, "beta": 0.3})
 
 
-def test_mixture_schedule_rejects_all_zero_outputs() -> None:
-    schedule = MixtureSchedule({"a": 0.0, "b": 0.0})
-    with pytest.raises(ValueError, match="positive finite total"):
-        schedule.weights_at(0)
+@pytest.mark.parametrize(
+    "components,position",
+    [
+        ({"a": 0.0, "b": 0.0}, 0),
+        (
+            {
+                "a": PhaseConstantSchedule([(0, 1.0), (10, 0.0)]),
+                "b": PhaseLinearSchedule([(0, 1.0), (10, 0.0)]),
+            },
+            10,
+        ),
+        # The ramps cross zero together between breakpoints at round 4.
+        (
+            {
+                "a": PhaseLinearSchedule([(0, 1.0), (4, 0.0), (8, 1.0)]),
+                "b": PhaseConstantSchedule([(0, 1.0), (4, 0.0), (5, 1.0)]),
+            },
+            4,
+        ),
+    ],
+    ids=["from-start", "later-breakpoint", "between-ramps"],
+)
+def test_mixture_schedule_rejects_zero_totals_on_construction(
+    components: dict[str, Any], position: int
+) -> None:
+    with pytest.raises(ValueError, match=f"position {position} must have a positive"):
+        MixtureSchedule(components)
 
 
 class _ValueOnly:
     def value(self, position: int) -> float:
         return 1.0
+
+
+# Peak scans, to_dict and step plans would treat this as a straight ramp.
+class _Eased(PhaseLinearSchedule):  # pyright: ignore[reportGeneralTypeIssues]
+    def value(self, position: int, /) -> float:
+        return super().value(position) ** 2
 
 
 @pytest.mark.parametrize(
@@ -61,8 +90,12 @@ class _ValueOnly:
         ({1: 1.0}, "names must be strings"),
         ({"a": True, "b": False}, "must be a number"),
         ({"alpha": _ValueOnly(), "beta": 1.0}, "must be a number, ConstantSchedule"),
+        (
+            {"alpha": _Eased([(0, 0.0), (10, 1.0)]), "beta": 1.0},
+            "subclasses of the built-in",
+        ),
     ],
-    ids=["non-string-name", "bool", "custom-schedule"],
+    ids=["non-string-name", "bool", "custom-schedule", "schedule-subclass"],
 )
 def test_mixture_schedule_rejects_invalid_components(
     components: dict[Any, Any], message: str
@@ -168,6 +201,9 @@ def test_mixture_schedule_from_dict_is_strict() -> None:
     payload = MixtureSchedule({"alpha": 1.0}).to_dict()
     with pytest.raises(ValueError, match="unknown"):
         MixtureSchedule.from_dict({**payload, "extra": True})
+    for version in (True, 1.0, "1", 2):
+        with pytest.raises(ValueError, match="schema version"):
+            MixtureSchedule.from_dict({**payload, "version": version})
     with pytest.raises(ValueError, match="Unknown schedule type"):
         MixtureSchedule.from_dict(
             {**payload, "schedules": {"alpha": {"type": "LinearSchedule"}}}

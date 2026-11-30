@@ -17,7 +17,7 @@ import numbers
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, final
 
 __all__ = [
     "ConstantSchedule",
@@ -89,6 +89,7 @@ def _parse_breakpoints(
     return tuple(parsed)
 
 
+@final
 @dataclass(frozen=True)
 class ConstantSchedule:
     """The same raw weight at every position."""
@@ -119,6 +120,7 @@ class ConstantSchedule:
         return cls(_payload(state, "ConstantSchedule", required=("weight",))["weight"])
 
 
+@final
 @dataclass(frozen=True)
 class PhaseConstantSchedule:
     """Hold each ``(position, weight)`` breakpoint's weight until the next one.
@@ -158,6 +160,7 @@ class PhaseConstantSchedule:
         return cls([tuple(point) for point in payload["breakpoints"]])
 
 
+@final
 @dataclass(frozen=True)
 class PhaseLinearSchedule:
     """Interpolate linearly between ``(position, weight)`` breakpoints.
@@ -238,7 +241,8 @@ class MixtureSchedule:
 
     Each component is a :class:`ConstantSchedule`, :class:`PhaseConstantSchedule`
     or :class:`PhaseLinearSchedule`; plain numbers are wrapped in
-    :class:`ConstantSchedule`. Positions are chunk rounds.
+    :class:`ConstantSchedule`. Positions are chunk rounds. Every position must
+    have a positive total weight; this is checked on construction.
     """
 
     def __init__(self, schedules: Mapping[str, _Schedule | float]) -> None:
@@ -253,6 +257,14 @@ class MixtureSchedule:
             if not name:
                 raise ValueError("MixtureSchedule component names must be non-empty")
             if isinstance(raw, _SCHEDULE_TYPES):
+                # Peak bounds, serialization and step-plan compilation all rely
+                # on these exact piecewise-constant and piecewise-linear shapes.
+                if type(raw) not in _SCHEDULE_TYPES:
+                    raise TypeError(
+                        f"MixtureSchedule component {name!r} is a "
+                        + f"{type(raw).__name__}; subclasses of the built-in "
+                        + "schedules are not supported"
+                    )
                 parsed[name] = raw
             elif isinstance(raw, numbers.Real) and not isinstance(raw, bool):
                 parsed[name] = ConstantSchedule(raw)
@@ -263,7 +275,7 @@ class MixtureSchedule:
                     f"got {type(raw).__name__}"
                 )
         self._schedules = parsed
-        self._peaks: dict[str, float] | None = None
+        self._peaks = self._compute_peaks()
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -287,8 +299,6 @@ class MixtureSchedule:
 
     def max_weight(self, name: str) -> float:
         """Return the largest normalized weight ``name`` reaches."""
-        if self._peaks is None:
-            self._peaks = self._compute_peaks()
         return self._peaks[name]
 
     def _final_weights(self) -> dict[str, float]:
@@ -312,7 +322,8 @@ class MixtureSchedule:
             positions.update(p - 1 for p in breakpoints if p > 0)
         # Between breakpoints every raw weight is affine, so each normalized
         # weight is monotone and peaks at an interval end; ``p - 1`` is the
-        # last position before a jump.
+        # last position before a jump. The total is affine there too, so a
+        # positive total at every scanned position holds at every position.
         peaks = dict.fromkeys(self._schedules, 0.0)
         for position in sorted(positions):
             for name, weight in zip(self._schedules, self._normalized_at(position)):
@@ -333,7 +344,9 @@ class MixtureSchedule:
     def from_dict(cls, state: Mapping[str, Any]) -> MixtureSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
         payload = _payload(state, "MixtureSchedule", required=("version", "schedules"))
-        if payload["version"] != 1:
+        version = payload["version"]
+        # Exact type: True and 1.0 compare equal to 1.
+        if type(version) is not int or version != 1:
             raise ValueError(
                 f"Unsupported MixtureSchedule schema version {payload['version']!r}"
             )
