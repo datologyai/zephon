@@ -2,7 +2,7 @@
 
 from zephon import Pipeline
 from zephon.io import Dataset
-from zephon.work import MixturePhase, StaticMixtureWorkSource, StepMixturePlan
+from zephon.work import MixturePhase, ScheduledMixtureWorkSource, StepMixturePlan
 
 code = Dataset.from_path("code", "s3://my-bucket/corpora/code")
 web = Dataset.from_path("web", "s3://my-bucket/corpora/web")
@@ -16,8 +16,8 @@ plan = StepMixturePlan(
     total_steps=80_000,
 )
 
-work_source = StaticMixtureWorkSource(
-    datasets=[code, web], mixture=plan, chunk_size=128, seed=42
+work_source = ScheduledMixtureWorkSource(
+    datasets=[code, web], schedule=plan, chunk_size=128, seed=42
 )
 # Records per optimizer step across all data-parallel ranks.
 pipeline = (

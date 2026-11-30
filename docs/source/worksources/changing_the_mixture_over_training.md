@@ -1,13 +1,15 @@
 # Changing the mixture over training
 
-`StaticMixtureWorkSource` can change its dataset proportions at fixed points in training,
-for example shifting from web data toward code. The datasets stay the same, and the whole
-schedule is fixed before training starts.
+`ScheduledMixtureWorkSource` changes its dataset proportions at fixed points in
+training, for example shifting from web data toward code. The datasets stay the same, and
+the whole schedule is fixed before training starts. It takes the same datasets and options
+as `StaticMixtureWorkSource`, except that `exhausted_policy="redistribute"` and
+`TokenEstimation` are not supported.
 
 ## Phases in optimizer steps
 
 Write the curriculum as a `StepMixturePlan` of `MixturePhase`s. Each phase is a complete
-mixture that holds from its `step` until the next phase. Pass the plan as the `mixture`,
+mixture that holds from its `step` until the next phase. Pass the plan as the `schedule`,
 and set `Pipeline.options(global_batch_size=...)` to the trainer's global batch size.
 
 ```{literalinclude} ../../../examples/guide/worksources/step_curriculum.py
@@ -103,7 +105,6 @@ Zephon checks these when the pipeline starts:
   pipeline that sets `global_batch_size`, with or without a curriculum.
 - **Records stay in order.** `shuffle`, `ensure_mixture`, `pack_sequences`, and
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
-- **No `TokenEstimation`.**
 
 Dropped records are not detected yet: a `map_transform` that returns `None`, or a
 `map_batch` that changes the batch size, shifts every later breakpoint without an error.
@@ -111,11 +112,11 @@ Packed pipelines cannot use step plans; attach a chunk-round `MixtureSchedule` i
 
 ## Schedules in chunk rounds
 
-To work in Zephon's own units, pass a `MixtureSchedule` as the `mixture`. Breakpoints are
+To work in Zephon's own units, pass a `MixtureSchedule` as the `schedule`. Breakpoints are
 then chunk rounds, and nothing is averaged. Each dataset takes a `PhaseConstantSchedule`, a
 `PhaseLinearSchedule`, a `ConstantSchedule`, or a plain number (a constant weight).
-Filtering and packing work here; `TokenEstimation` does not. A round's size depends on
-`chunk_size` and `canonical_replicas`, so prefer `StepMixturePlan` unless you control both.
+Filtering and packing work here. A round's size depends on `chunk_size` and
+`canonical_replicas`, so prefer `StepMixturePlan` unless you control both.
 
 ```{literalinclude} ../../../examples/guide/worksources/chunk_round_schedule.py
 :language: python
@@ -126,20 +127,23 @@ The schedule is fixed for the life of the work source. Lanes evaluate it when th
 a chunk, rounds ahead of the trainer and in their own processes, so a schedule that reacts
 to training could not produce a deterministic stream.
 
-`ensure_mixture()` without `mixture=` follows the scheduled mixture. Passing `mixture=`
-would replace the curriculum, so Zephon rejects it.
+`ensure_mixture()` without `mixture=` follows the scheduled mixture: each lane emits a
+round's records under that round's mixture before moving on to the next. Passing
+`mixture=` would replace the curriculum, so Zephon rejects it.
 
 ## Resuming, repetition, and stopping
 
-- **Resuming.** Checkpoints store a fingerprint of the schedule, not the schedule itself.
-  Before calling `restore`, rebuild the work source with the same plan, `chunk_size`,
-  `canonical_replicas`, and `global_batch_size`; a missing or different schedule is
-  rejected. Use `to_dict()`/`from_dict()` to save the plan alongside your checkpoints.
+- **Resuming.** Checkpoints store the schedule, and for a step plan the
+  `global_batch_size`, `chunk_size`, and `canonical_replicas` it was compiled for. Before
+  calling `restore`, rebuild the work source with the same schedule and settings; a missing
+  or different schedule is rejected, and the error names what differs. `to_dict()` and
+  `from_dict()` save and rebuild a schedule.
 - **Repeating datasets.** With `exhausted_policy="repeat"`, each dataset must be large
   enough for the largest per-chunk share the schedule ever gives it.
-- **Stopping.** A dataset whose final weight is 0 never finishes a pass or runs out. Under
-  `stop_after_passes` (the default is 1), every dataset must finish, so a dataset that ends
-  at 0 is rejected. With `stop` policies or `max_repeats`, the source is rejected only if
-  every dataset that could stop it ends at 0. To end at weight 0, use
-  `exhausted_policy="repeat"` and stop training by step count. `len()` is undefined while
-  a schedule is attached.
+- **Stopping.** A dataset at weight 0 never finishes a pass or runs out. Under
+  `stop_after_passes` (the default is 1), every dataset must finish, so a dataset may end
+  at 0 only once it has completed its passes. With `stop` policies or `max_repeats`, at
+  least one dataset that can stop the source must keep a positive final weight. The source
+  checks this when it reaches its final mixture and raises if it would never stop. To end
+  at weight 0 regardless, use `exhausted_policy="repeat"` and stop training by step count.
+  `len()` and `total_samples` are undefined for a scheduled source.

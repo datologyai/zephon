@@ -1,7 +1,11 @@
 """Drive the mixture from a schedule measured in chunk rounds."""
 
 from zephon.io import Dataset
-from zephon.work import MixtureSchedule, PhaseConstantSchedule, StaticMixtureWorkSource
+from zephon.work import (
+    MixtureSchedule,
+    PhaseConstantSchedule,
+    ScheduledMixtureWorkSource,
+)
 
 code = Dataset.from_path("code", "s3://my-bucket/corpora/code")
 web = Dataset.from_path("web", "s3://my-bucket/corpora/web")
@@ -14,4 +18,6 @@ schedule = MixtureSchedule(
     }
 )
 
-work_source = StaticMixtureWorkSource(datasets=[code, web], mixture=schedule, seed=42)
+work_source = ScheduledMixtureWorkSource(
+    datasets=[code, web], schedule=schedule, seed=42
+)
