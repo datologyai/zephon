@@ -13,8 +13,8 @@ from zephon.work import (
     MixtureSchedule,
     PhaseConstantSchedule,
     PhaseLinearSchedule,
+    ScheduledMixtureWorkSource,
     StaticMixtureWorkSource,
-    TokenEstimation,
     WorkChunk,
 )
 from zephon.work.static_mixture import LegacyFixedStrategy, _AllocationConfig
@@ -30,18 +30,21 @@ def _two_dataset_work(
     chunk_size: int,
     schedule: MixtureSchedule | None = None,
     **kwargs: Any,
-) -> StaticMixtureWorkSource:
+) -> StaticMixtureWorkSource | ScheduledMixtureWorkSource:
     # Endless by default: the crossfades below leave alpha at weight 0, which
     # a terminating source rejects.
     kwargs.setdefault("exhausted_policy", "repeat")
-    return StaticMixtureWorkSource(
-        [_make_dataset("alpha", samples), _make_dataset("beta", samples)],
-        schedule if schedule is not None else {"alpha": 0.5, "beta": 0.5},
-        chunk_size=chunk_size,
-        seed=0,
-        shuffle_shards=False,
-        **kwargs,
-    )
+    datasets = [_make_dataset("alpha", samples), _make_dataset("beta", samples)]
+    common: dict[str, Any] = {
+        "chunk_size": chunk_size,
+        "seed": 0,
+        "shuffle_shards": False,
+    }
+    if schedule is None:
+        return StaticMixtureWorkSource(
+            datasets, {"alpha": 0.5, "beta": 0.5}, **common, **kwargs
+        )
+    return ScheduledMixtureWorkSource(datasets, schedule, **common, **kwargs)
 
 
 def _crossfade(total_rounds: int) -> MixtureSchedule:
@@ -53,7 +56,7 @@ def _crossfade(total_rounds: int) -> MixtureSchedule:
     )
 
 
-def _make_curriculum_work() -> StaticMixtureWorkSource:
+def _make_curriculum_work() -> StaticMixtureWorkSource | ScheduledMixtureWorkSource:
     # A fast crossfade makes any cross-lane weight leak change sample ids.
     return _two_dataset_work(4000, chunk_size=10, schedule=_crossfade(20))
 
@@ -233,16 +236,6 @@ def test_schedule_rejects_mismatched_components(names: tuple[str, ...]) -> None:
         )
 
 
-def test_schedule_rejects_token_aware_source() -> None:
-    with pytest.raises(ValueError, match="sample-denominated"):
-        _two_dataset_work(
-            20,
-            chunk_size=5,
-            schedule=_crossfade(4),
-            token_estimation=TokenEstimation(primer=0.25),
-        )
-
-
 def test_schedule_rejects_redistribution() -> None:
     with pytest.raises(ValueError, match="redistribute"):
         _two_dataset_work(
@@ -274,7 +267,7 @@ def test_schedule_rejects_endless_terminating_source(
 ) -> None:
     # alpha alone can end the run, and the schedule leaves it at weight 0.
     with pytest.raises(ValueError, match="would never stop"):
-        StaticMixtureWorkSource(
+        ScheduledMixtureWorkSource(
             [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
             MixtureSchedule(
                 {"alpha": PhaseConstantSchedule([(0, 1.0), (5, 0.0)]), "beta": 1.0}
@@ -287,7 +280,7 @@ def test_schedule_rejects_endless_terminating_source(
 
 
 def test_schedule_accepts_zero_weight_when_another_dataset_stops() -> None:
-    work = StaticMixtureWorkSource(
+    work = ScheduledMixtureWorkSource(
         [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
         _crossfade(4),
         chunk_size=10,
@@ -314,7 +307,7 @@ class _FeedbackSchedule:
 
 
 def test_duck_typed_schedules_are_rejected() -> None:
-    with pytest.raises(TypeError, match="mixture must be"):
+    with pytest.raises(TypeError, match="schedule must be a MixtureSchedule"):
         _two_dataset_work(
             100, chunk_size=10, schedule=cast(MixtureSchedule, _FeedbackSchedule())
         )
@@ -341,7 +334,7 @@ def test_schedule_survives_checkpoint_resume() -> None:
     for _ in range(5):
         assert ws_save.next_chunk() is not None
     state = ws_save.state_dict()
-    assert "schedule" not in state
+    assert state["schedule"] == _crossfade(10).to_dict()
 
     work_load = _two_dataset_work(200, chunk_size=10, schedule=_crossfade(10))
     ws_load = work_load.clone_for_lane(0, canonical_replicas=1)
@@ -354,7 +347,7 @@ def test_schedule_survives_checkpoint_resume() -> None:
 def test_in_place_restore_reapplies_scheduled_round() -> None:
     # Restoring into a lane that already cached a later round must not keep
     # that round's weights for the restored round.
-    work = StaticMixtureWorkSource(
+    work = ScheduledMixtureWorkSource(
         [_make_dataset("alpha", 40), _make_dataset("beta", 40)],
         MixtureSchedule(
             {
@@ -382,7 +375,7 @@ def test_in_place_restore_reapplies_scheduled_round() -> None:
 def test_repeat_guard_uses_schedule_peak_weight() -> None:
     # alpha peaks at 1.0, so one chunk can draw 10 alpha samples; it has 4.
     with pytest.raises(ValueError, match="schedule peak weight=100%") as excinfo:
-        StaticMixtureWorkSource(
+        ScheduledMixtureWorkSource(
             [_make_dataset("alpha", 4), _make_dataset("beta", 200)],
             _crossfade(10),
             chunk_size=10,
@@ -394,8 +387,8 @@ def test_repeat_guard_uses_schedule_peak_weight() -> None:
     assert "redistribute" not in str(excinfo.value)
 
 
-def _jump_to_half(chunk_size: int, c_samples: int) -> StaticMixtureWorkSource:
-    return StaticMixtureWorkSource(
+def _jump_to_half(chunk_size: int, c_samples: int) -> ScheduledMixtureWorkSource:
+    return ScheduledMixtureWorkSource(
         [
             _make_dataset("a", 4 * chunk_size),
             _make_dataset("b", 4 * chunk_size),
@@ -432,7 +425,7 @@ def test_allocation_tracks_a_moving_schedule_cumulatively() -> None:
             "c": 0.05,
         }
     )
-    work = StaticMixtureWorkSource(
+    work = ScheduledMixtureWorkSource(
         [_make_dataset(name, 20_000) for name in ("a", "b", "c")],
         schedule,
         chunk_size=chunk_size,
@@ -450,12 +443,12 @@ def test_allocation_tracks_a_moving_schedule_cumulatively() -> None:
         assert all(abs(drawn[n] - target[n]) <= 1.0 for n in "abc"), chunk_round
 
 
-def _pause_c(c_samples: int, resume_round: int | None) -> StaticMixtureWorkSource:
+def _pause_c(c_samples: int, resume_round: int | None) -> ScheduledMixtureWorkSource:
     # Binary fractions keep the rounding exact: round 0 owes c half a sample.
     c_weights = [(0, 0.5), (1, 0.0)]
     if resume_round is not None:
         c_weights.append((resume_round, 0.5))
-    return StaticMixtureWorkSource(
+    return ScheduledMixtureWorkSource(
         [
             _make_dataset("a", 100),
             _make_dataset("b", 100),
@@ -616,26 +609,37 @@ def _restore_into(schedule: MixtureSchedule | None, state: dict[str, Any]) -> No
     work.clone_for_lane(0, canonical_replicas=1).load_state_dict(state)
 
 
-def test_checkpoint_records_the_attached_schedule() -> None:
+def test_checkpoint_records_the_schedule_config() -> None:
     state = _scheduled_lane_state(_crossfade(10))
-    assert state["schedule_fingerprint"] == _crossfade(10)._fingerprint()
+    assert state["schedule"] == _crossfade(10).to_dict()
 
     _restore_into(_crossfade(10), state)
-    with pytest.raises(RuntimeError, match="with the same schedule"):
+    with pytest.raises(RuntimeError, match="written by a ScheduledMixtureWorkSource"):
         _restore_into(None, state)
-    with pytest.raises(RuntimeError, match="with the same schedule"):
+    # The error names the breakpoint that differs.
+    with pytest.raises(
+        RuntimeError, match=r"schedule\['schedules'\]\['alpha'\]\['breakpoints'\]"
+    ):
         _restore_into(_crossfade(20), state)
 
 
 @pytest.mark.parametrize("pre_v7", [False, True])
-def test_unscheduled_checkpoint_rejects_an_attached_schedule(pre_v7: bool) -> None:
+def test_static_checkpoint_rejects_a_scheduled_source(pre_v7: bool) -> None:
     lane = _two_dataset_work(100, chunk_size=10).clone_for_lane(0, canonical_replicas=1)
     lane.next_chunk()
     state = lane.state_dict()
-    assert state["schedule_fingerprint"] is None
+    assert state["schedule"] is None
     if pre_v7:
-        del state["schedule_fingerprint"]
+        del state["schedule"]
         state["version"] = 6
     _restore_into(None, state)
-    with pytest.raises(RuntimeError, match="written with no schedule"):
+    with pytest.raises(RuntimeError, match="written by a StaticMixtureWorkSource"):
         _restore_into(_crossfade(10), state)
+
+
+def test_static_source_points_schedules_to_the_scheduled_source() -> None:
+    with pytest.raises(TypeError, match="use ScheduledMixtureWorkSource"):
+        StaticMixtureWorkSource(
+            [_make_dataset("alpha", 10), _make_dataset("beta", 10)],
+            cast(Any, _crossfade(4)),
+        )

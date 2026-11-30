@@ -10,8 +10,6 @@ mixture however the lanes are spread over workers and ranks.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import numbers
 from bisect import bisect_right
@@ -308,11 +306,6 @@ class MixtureSchedule:
             for schedule in self._schedules.values()
         )
         return self.weights_at(last)
-
-    def _fingerprint(self) -> str:
-        """A stable digest of the configuration, for checkpoint compatibility."""
-        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
 
     def _compute_peaks(self) -> dict[str, float]:
         positions: set[int] = {0}

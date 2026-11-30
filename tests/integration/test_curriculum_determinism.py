@@ -29,7 +29,7 @@ from zephon.work import (
     MixtureSchedule,
     PhaseConstantSchedule,
     PhaseLinearSchedule,
-    StaticMixtureWorkSource,
+    ScheduledMixtureWorkSource,
     TokenEstimation,
 )
 
@@ -148,7 +148,7 @@ def _build(
         **(work_kwargs or {}),
     }
     assert api == "chunk_rounds"
-    work_source = StaticMixtureWorkSource(
+    work_source = ScheduledMixtureWorkSource(
         datasets(), _chunk_round_schedule(), chunk_size=CHUNK_SIZE, **work_kwargs
     )
     pipe = ops(Pipeline(work_source))

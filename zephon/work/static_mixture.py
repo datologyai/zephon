@@ -3,6 +3,7 @@
 
 """Mixture-aware work source with shard-respecting traversal."""
 
+import json
 import math
 import random
 import warnings
@@ -2188,78 +2189,69 @@ _STRATEGY_BY_MODE: dict[str, type[AllocationStrategy]] = {
 # ---------------------------------------------------------------------------
 
 
-class StaticMixtureWorkSource(WorkSource):
-    """Emit SampleId triples from one or more datasets according to a mixture.
+def _config_differences(expected: Any, found: Any, path: str) -> list[str]:
+    if isinstance(expected, dict) and isinstance(found, dict):
+        return [
+            difference
+            for key in sorted(set(expected) | set(found), key=str)
+            for difference in _config_differences(
+                expected.get(key, "<missing>"),
+                found.get(key, "<missing>"),
+                f"{path}[{key!r}]",
+            )
+        ]
+    if expected == found:
+        return []
+    return [f"{path}: constructor={expected!r} != checkpoint={found!r}"]
 
-    By default this source uses Bresenham-style fractional accumulators to
-    distribute samples across datasets. Over many chunks the running average
-    converges to the exact requested mixture weights with no
-    ``1/chunk_size`` granularity limitation. Individual chunks may have
-    sparse allocations (a dataset may contribute 0 samples in a given chunk).
 
-    When loading a checkpoint that was created by the legacy fixed-quota
-    allocator (pre-accumulator), the source automatically falls back to the
-    original allocation strategy for deterministic continuation.
+_LISTED_DIFFERENCES = 5
 
-    This source orchestrates ordering only. It builds per-dataset cursors from
-    the provided ``Dataset`` descriptors and applies shuffling at three levels:
-    - shard order within a dataset (``shuffle_shards``)
-    - sample order within each shard (``shuffle_within_shard``)
-    - optional block-based cross-shard shuffle (``shuffle_block_size``)
 
-    ``shuffle_block_size`` accepts:
+def _schedule_mismatch(
+    expected: dict[str, Any] | None, found: dict[str, Any] | None
+) -> str | None:
+    """Explain why a checkpoint's schedule differs from the work source's."""
+    # A JSON round trip makes tuples and lists compare equal.
+    if expected is not None:
+        expected = json.loads(json.dumps(expected))
+    if found is not None:
+        found = json.loads(json.dumps(found))
+    if expected == found:
+        return None
+    if found is None:
+        return (
+            "Checkpoint was written by a StaticMixtureWorkSource, which has no "
+            "schedule. Restore it into a StaticMixtureWorkSource."
+        )
+    if expected is None:
+        return (
+            "Checkpoint was written by a ScheduledMixtureWorkSource. Restore it "
+            "into one built with the same schedule."
+        )
+    differences = _config_differences(expected, found, "schedule")
+    if len(differences) > _LISTED_DIFFERENCES:
+        hidden = len(differences) - _LISTED_DIFFERENCES
+        differences = [*differences[:_LISTED_DIFFERENCES], f"... and {hidden} more"]
+    return (
+        "Checkpoint schedule differs from this work source's: "
+        + "; ".join(differences)
+        + ". Build the work source with the schedule the run started with."
+    )
 
-    - ``None`` (default) — cross-shard block shuffle disabled
-    - a positive ``int`` — explicit block size
-    - ``"auto"`` — ``8 * max_shard`` across all datasets in the mix
-    - ``"global"`` — that dataset's total sample count; the block buffer is
-      O(total_samples)
 
-    Resolved per-cursor values are clamped to the dataset's total.
+class _MixtureWorkSource(WorkSource):
+    """Allocation, cursors, lanes and checkpoints shared by mixture work sources.
 
-    No IO is performed here; fetching is handled by FetchOp which constructs an
-    internal shard store using the dataset descriptors exposed via
-    ``datasets_by_id``.
-
-    The emitted identifiers have the shape ``(dataset_id, shard_id, sample_idx)``
-    where ``dataset_id`` is the position of the dataset in the constructor list.
-
-    ``exhausted_policy``, ``reshuffle_on_repeat``, and ``max_repeats`` each
-    accept either a scalar (broadcast to every dataset) or a per-dataset
-    mapping, so different datasets in the mixture can use different policies
-    (e.g. one repeats forever as padding while another drives termination when
-    exhausted).
-
-    ``exhausted_policy="redistribute"`` consumes a dataset once, then removes it
-    from the mixture and renormalizes the remaining weights. Its last samples may
-    form a short chunk that keeps the pre-exhaustion target even when its contents
-    differ; later chunks use the updated target. The source stops when all datasets
-    have run out, or earlier if another dataset's stop policy or repeat cap is reached.
-    Sample mode clamps only exhausted quotas, leaving other allocations unchanged.
-    Token mode ends the chunk when a draw reaches an exhausted component.
-    ``len(source)`` is exact when all components redistribute, and an estimate when
-    mixed with stop or capped-repeat policies.
-
-    ``stop_after_passes`` is the minimum number of full passes per dataset: every
-    dataset repeats and the run stops once all have been traversed that many
-    times. The slowest dataset is seen exactly this many times and triggers the
-    stop; faster datasets loop more in the meantime to hold the mixing ratio. It
-    is the **default** (``stop_after_passes=1`` — see each dataset once, then
-    stop) when no exhaustion config is passed; giving ``exhausted_policy`` or
-    ``max_repeats`` opts into the explicit per-dataset API and turns it off. An
-    explicit ``stop_after_passes`` requires every dataset to repeat, so it rejects
-    (``ValueError``) a non-``"repeat"`` ``exhausted_policy`` or any ``max_repeats``.
-
-    ``lane_assignment`` selects chunk->lane routing. ``"permute"`` (default)
-    uses a seeded per-block permutation that breaks cadence-sharding resonance
-    (see :meth:`_lane_for_chunk`); ``"modulo"`` is plain
-    ``g % canonical_replicas`` and reproduces pre-fix routing.
+    Subclasses decide how the weights evolve: :class:`StaticMixtureWorkSource`
+    keeps them fixed, ``ScheduledMixtureWorkSource`` installs each chunk round's
+    weights from a schedule. The allocator and cursors carry across changes.
     """
 
     def __init__(
         self,
         datasets: list[Dataset],
-        mixture: MixtureSpec | Mapping[str, float] | MixtureSchedule,
+        mixture: MixtureSpec,
         chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
@@ -2309,36 +2301,7 @@ class StaticMixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        schedule = mixture if isinstance(mixture, MixtureSchedule) else None
-        if schedule is not None:
-            if set(schedule.component_names) != set(component_order):
-                raise ValueError(
-                    "MixtureSchedule components must match work source dataset "
-                    f"names. work_source={component_order}, "
-                    f"schedule={schedule.component_names}"
-                )
-            never_active = [
-                name
-                for name in schedule.component_names
-                if schedule.max_weight(name) <= 0.0
-            ]
-            if never_active:
-                raise ValueError(
-                    f"MixtureSchedule components {never_active} are never active"
-                )
-            # Peak shares only seed the config; the first chunk installs round 0.
-            mixture_spec = MixtureSpec(
-                {name: schedule.max_weight(name) for name in schedule.component_names}
-            )
-        elif isinstance(mixture, MixtureSpec):
-            mixture_spec = mixture
-        elif isinstance(mixture, Mapping):
-            mixture_spec = MixtureSpec(mixture)
-        else:
-            raise TypeError(
-                "mixture must be a MixtureSpec, a mapping of dataset weights, or a "
-                f"schedule, got {type(mixture).__name__}"
-            )
+        mixture_spec = mixture
         mixture_spec.validate_for(component_order)
 
         self._dataset_ids: dict[str, int] = {}
@@ -2512,20 +2475,7 @@ class StaticMixtureWorkSource(WorkSource):
         )
 
         self._strategy: AllocationStrategy = self._build_fresh_strategy()
-        # The repeat-policy liveness guard lives on the strategy: sample mode
-        # checks immediately; an unprimed token strategy no-ops until prime()
-        # supplies the ratios and re-runs it. A schedule is checked exactly
-        # against its peaks below instead.
-        if schedule is None:
-            self._strategy.validate_liveness(self._cursors)
-
-        self._schedule: MixtureSchedule | None = None
-        self._schedule_digest: str | None = None
-        self._last_scheduled_round: int = -1
-        if schedule is not None:
-            self._validate_schedule(schedule)
-            self._schedule = schedule
-            self._schedule_digest = schedule._fingerprint()
+        self._validate_mixture()
 
         if not any(cur._total_samples for cur in self._cursors.values()):
             raise ValueError("At least one dataset must contain samples")
@@ -2541,7 +2491,7 @@ class StaticMixtureWorkSource(WorkSource):
         """
         if _is_unbounded(self._alloc_config):
             self._total_samples: int | float | None = float("inf")
-        elif self._has_schedule() or not self._strategy.length_ready:
+        elif not self._strategy.length_ready:
             self._total_samples = None
         else:
             self._total_samples = len(self)
@@ -2550,11 +2500,6 @@ class StaticMixtureWorkSource(WorkSource):
     def total_samples(self) -> int | float:
         """Samples this source will produce (``float("inf")`` when unbounded)."""
         if self._total_samples is None:
-            if self._has_schedule():
-                raise RuntimeError(
-                    "total_samples is unavailable for a scheduled work source: "
-                    "its length depends on the schedule"
-                )
             raise RuntimeError(
                 "total_samples is unavailable before priming: the token-aware "
                 "length estimate needs the primed cost table. prime() must run "
@@ -2577,57 +2522,24 @@ class StaticMixtureWorkSource(WorkSource):
             estimation=self._token_estimation,
         )
 
-    # -- curriculum schedules ----------------------------------------------
+    # -- weight policy hooks -----------------------------------------------
 
-    def _validate_schedule(self, schedule: MixtureSchedule) -> None:
-        cfg = self._alloc_config
-        if self._strategy.mixture_unit != "samples":
-            raise ValueError(
-                "Mixture schedules require sample-denominated allocation; "
-                "token_estimation is not supported with a schedule"
-            )
-        if cfg.redistributing:
-            # The repeat and stopping guards below assume the scheduled
-            # components stay active for the whole run.
-            raise ValueError(
-                "Mixture schedules do not support exhausted_policy='redistribute'"
-            )
+    def _validate_mixture(self) -> None:
+        """Reject a configuration whose repeat datasets cannot fill their quotas.
 
-        def required(name: str) -> int:
-            return _accumulator_quota_bound(
-                schedule.max_weight(name), cfg.chunk_size, varying=True
-            )
+        The guard lives on the strategy: sample mode checks immediately; an
+        unprimed token strategy no-ops until prime() supplies the ratios and
+        re-runs it.
+        """
+        self._strategy.validate_liveness(self._cursors)
 
-        _validate_repeat_liveness(
-            cfg, self._cursors, required, schedule_peak=schedule.max_weight
-        )
+    def _apply_round_weights(self, chunk_round: int) -> None:
+        """Install the weights for ``chunk_round``; fixed weights need nothing."""
+        del chunk_round
 
-        # A dataset left at weight 0 never finishes a pass or runs dry, so a
-        # source that stops on either would run forever.
-        final = schedule._final_weights()
-        stops_on = [
-            name
-            for name in cfg.component_order
-            if cfg.stop_after_passes is not None
-            or cfg.exhausted_policy[name] == "stop"
-            or cfg.max_repeats[name] is not None
-        ]
-        idle = [name for name in stops_on if final[name] <= 0.0]
-        if idle and (cfg.stop_after_passes is not None or len(idle) == len(stops_on)):
-            raise ValueError(
-                f"Schedule ends with weight 0 for {idle}, so this work source would "
-                "never stop. Keep a positive final weight, or use "
-                "exhausted_policy='repeat' and end training by step count."
-            )
-
-    def _has_schedule(self) -> bool:
-        return self._schedule is not None
-
-    def _apply_schedule_for_round(self, chunk_round: int) -> None:
-        if self._schedule is None or chunk_round == self._last_scheduled_round:
-            return
-        self._strategy.set_weights(self._schedule.weights_at(chunk_round))
-        self._last_scheduled_round = chunk_round
+    def _schedule_config(self) -> dict[str, Any] | None:
+        """Schedule configuration a checkpoint must match, if any."""
+        return None
 
     def clone_for_lane(self, lane_id: int, canonical_replicas: int) -> WorkSource:
         """Lightweight clone that avoids deepcopying large cursor buffers.
@@ -2648,8 +2560,9 @@ class StaticMixtureWorkSource(WorkSource):
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)
         clone._datasets_by_id = dict(self._datasets_by_id)
-        # Lane-private weights: a lane prefetching a later round must not change
-        # the weights a sibling lane in the same process reads.
+        # Each lane needs its own weight dictionary (shared with its own
+        # `_alloc_config`): lanes advance at different speeds, so a scheduled
+        # lane must not change the weights a sibling lane reads.
         clone_alloc_config = replace(
             self._alloc_config,
             weights=dict(self._alloc_config.weights),
@@ -2671,10 +2584,6 @@ class StaticMixtureWorkSource(WorkSource):
         clone._cursors = {name: cur._clone() for name, cur in self._cursors.items()}
 
         clone._total_samples = self._total_samples
-
-        clone._schedule = self._schedule
-        clone._schedule_digest = self._schedule_digest
-        clone._last_scheduled_round = self._last_scheduled_round
 
         clone._cloned = True
         clone._bind_lane(lane_id, canonical_replicas)
@@ -2748,7 +2657,7 @@ class StaticMixtureWorkSource(WorkSource):
             pre_tokenize_replay=pre_tokenize_replay,
             mp_context=mp_context,
         )
-        self._strategy.validate_liveness(self._cursors)
+        self._validate_mixture()
         self._recompute_total_samples()
 
     # ------------------------------------------------------------------
@@ -2772,7 +2681,7 @@ class StaticMixtureWorkSource(WorkSource):
             "Please assign lane for WorkSource before requesting chunk."
         )
         while True:
-            self._apply_schedule_for_round(self._global_chunk_index // self._canon)
+            self._apply_round_weights(self._global_chunk_index // self._canon)
             g = self._global_chunk_index
             owned = self._lane_for_chunk(g) == (self._lane % self._canon)
             # A boundary chunk keeps the target it was allocated against. EOD
@@ -2866,11 +2775,6 @@ class StaticMixtureWorkSource(WorkSource):
                     "(at least one dataset has exhausted_policy='repeat' "
                     "with max_repeats=None)"
                 )
-            if self._has_schedule():
-                raise TypeError(
-                    "len() is not defined for a scheduled work source: its "
-                    "length depends on the schedule"
-                )
 
         return self._strategy.estimate_remaining_samples(self._cursors)
 
@@ -2879,7 +2783,7 @@ class StaticMixtureWorkSource(WorkSource):
     # ------------------------------------------------------------------
 
     def sample_id_at(self, index: int) -> SampleId:
-        raise NotImplementedError("StaticMixtureWorkSource is not yet indexable")
+        raise NotImplementedError(f"{type(self).__name__} is not yet indexable")
 
     def supports_indexing(self) -> bool:
         return False
@@ -2938,7 +2842,7 @@ class StaticMixtureWorkSource(WorkSource):
             token_deficits=strategy_state.get("token_deficits"),
             token_ratios=strategy_state.get("token_ratios"),
             _legacy_repeat_skip_tail=cfg._legacy_repeat_skip_tail,
-            schedule_fingerprint=self._schedule_digest,
+            schedule=self._schedule_config(),
         )
         return state.to_dict()
 
@@ -2989,17 +2893,9 @@ class StaticMixtureWorkSource(WorkSource):
                 f"Unknown allocation_mode {ckpt.allocation_mode!r} in checkpoint"
             )
         # The schedule is configuration, so a resume must bring the same one.
-        fingerprint = self._schedule_digest
-        if ckpt.schedule_fingerprint != fingerprint:
-
-            def describe(value: str | None) -> str:
-                return "no schedule" if value is None else f"schedule {value[:12]}"
-
-            raise RuntimeError(
-                f"Checkpoint was written with {describe(ckpt.schedule_fingerprint)}, "
-                f"but this work source has {describe(fingerprint)}. Build the work "
-                "source with the same schedule before restoring."
-            )
+        mismatch = _schedule_mismatch(self._schedule_config(), ckpt.schedule)
+        if mismatch is not None:
+            raise RuntimeError(mismatch)
         if strategy_cls.mixture_unit != self._strategy.mixture_unit:
             raise RuntimeError(
                 f"Checkpoint allocation_mode={ckpt.allocation_mode!r} "
@@ -3089,8 +2985,6 @@ class StaticMixtureWorkSource(WorkSource):
             self._cursors[ds.name] = cur
 
         self._global_chunk_index = int(ckpt.global_chunk_index)
-        # Re-evaluate the schedule for the restored round.
-        self._last_scheduled_round = -1
 
         self._alloc_config = _AllocationConfig(
             component_order=tuple(ckpt.component_order),
@@ -3114,12 +3008,116 @@ class StaticMixtureWorkSource(WorkSource):
             dataset_ids=dict(self._dataset_ids),
             estimation=self._token_estimation,
         )
-        # Re-run the repeat-policy liveness guard now the strategy is rebuilt: a
-        # primed token restore and a sample restore both check; an unprimed
-        # token template no-ops until prime() supplies the ratios.
-        self._strategy.validate_liveness(self._cursors)
+        # Re-run the liveness guard now the strategy is rebuilt.
+        self._validate_mixture()
 
         self._recompute_total_samples()
+
+
+class StaticMixtureWorkSource(_MixtureWorkSource):
+    """Emit SampleId triples from one or more datasets according to a mixture.
+
+    By default this source uses Bresenham-style fractional accumulators to
+    distribute samples across datasets. Over many chunks the running average
+    converges to the exact requested mixture weights with no
+    ``1/chunk_size`` granularity limitation. Individual chunks may have
+    sparse allocations (a dataset may contribute 0 samples in a given chunk).
+
+    When loading a checkpoint that was created by the legacy fixed-quota
+    allocator (pre-accumulator), the source automatically falls back to the
+    original allocation strategy for deterministic continuation.
+
+    This source orchestrates ordering only. It builds per-dataset cursors from
+    the provided ``Dataset`` descriptors and applies shuffling at three levels:
+    - shard order within a dataset (``shuffle_shards``)
+    - sample order within each shard (``shuffle_within_shard``)
+    - optional block-based cross-shard shuffle (``shuffle_block_size``)
+
+    ``shuffle_block_size`` accepts:
+
+    - ``None`` (default) — cross-shard block shuffle disabled
+    - a positive ``int`` — explicit block size
+    - ``"auto"`` — ``8 * max_shard`` across all datasets in the mix
+    - ``"global"`` — that dataset's total sample count; the block buffer is
+      O(total_samples)
+
+    Resolved per-cursor values are clamped to the dataset's total.
+
+    No IO is performed here; fetching is handled by FetchOp which constructs an
+    internal shard store using the dataset descriptors exposed via
+    ``datasets_by_id``.
+
+    The emitted identifiers have the shape ``(dataset_id, shard_id, sample_idx)``
+    where ``dataset_id`` is the position of the dataset in the constructor list.
+
+    ``exhausted_policy``, ``reshuffle_on_repeat``, and ``max_repeats`` each
+    accept either a scalar (broadcast to every dataset) or a per-dataset
+    mapping, so different datasets in the mixture can use different policies
+    (e.g. one repeats forever as padding while another drives termination when
+    exhausted).
+
+    ``exhausted_policy="redistribute"`` consumes a dataset once, then removes it
+    from the mixture and renormalizes the remaining weights. Its last samples may
+    form a short chunk that keeps the pre-exhaustion target even when its contents
+    differ; later chunks use the updated target. The source stops when all datasets
+    have run out, or earlier if another dataset's stop policy or repeat cap is reached.
+    Sample mode clamps only exhausted quotas, leaving other allocations unchanged.
+    Token mode ends the chunk when a draw reaches an exhausted component.
+    ``len(source)`` is exact when all components redistribute, and an estimate when
+    mixed with stop or capped-repeat policies.
+
+    ``stop_after_passes`` is the minimum number of full passes per dataset: every
+    dataset repeats and the run stops once all have been traversed that many
+    times. The slowest dataset is seen exactly this many times and triggers the
+    stop; faster datasets loop more in the meantime to hold the mixing ratio. It
+    is the **default** (``stop_after_passes=1`` — see each dataset once, then
+    stop) when no exhaustion config is passed; giving ``exhausted_policy`` or
+    ``max_repeats`` opts into the explicit per-dataset API and turns it off. An
+    explicit ``stop_after_passes`` requires every dataset to repeat, so it rejects
+    (``ValueError``) a non-``"repeat"`` ``exhausted_policy`` or any ``max_repeats``.
+
+    ``lane_assignment`` selects chunk->lane routing. ``"permute"`` (default)
+    uses a seeded per-block permutation that breaks cadence-sharding resonance
+    (see :meth:`_lane_for_chunk`); ``"modulo"`` is plain
+    ``g % canonical_replicas`` and reproduces pre-fix routing.
+    """
+
+    def __init__(
+        self,
+        datasets: list[Dataset],
+        mixture: MixtureSpec | Mapping[str, float],
+        chunk_size: int = 16384,
+        seed: int = 0,
+        shuffle_shards: bool = True,
+        shuffle_within_shard: bool = False,
+        shuffle_block_size: ShuffleBlockSpec = None,
+        exhausted_policy: str | Mapping[str, str] | None = None,
+        reshuffle_on_repeat: bool | Mapping[str, bool] | _Sentinel = _Sentinel.UNSET,
+        max_repeats: int | None | Mapping[str, int | None] = None,
+        stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
+        lane_assignment: Literal["modulo", "permute"] = "permute",
+        token_estimation: TokenEstimation | None = None,
+    ) -> None:
+        if isinstance(mixture, MixtureSchedule):
+            raise TypeError(
+                "StaticMixtureWorkSource takes fixed weights; use "
+                "ScheduledMixtureWorkSource for a MixtureSchedule"
+            )
+        super().__init__(
+            datasets,
+            MixtureSpec(mixture) if isinstance(mixture, Mapping) else mixture,
+            chunk_size=chunk_size,
+            seed=seed,
+            shuffle_shards=shuffle_shards,
+            shuffle_within_shard=shuffle_within_shard,
+            shuffle_block_size=shuffle_block_size,
+            exhausted_policy=exhausted_policy,
+            reshuffle_on_repeat=reshuffle_on_repeat,
+            max_repeats=max_repeats,
+            stop_after_passes=stop_after_passes,
+            lane_assignment=lane_assignment,
+            token_estimation=token_estimation,
+        )
 
 
 __all__ = ["ShuffleBlockSpec", "StaticMixtureWorkSource"]

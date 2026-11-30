@@ -187,7 +187,7 @@ def _static_mixture_v5_to_v6(v5: StaticMixtureStateV5) -> dict[str, Any]:
 def _static_mixture_v6_to_v7(v6: StaticMixtureStateV6) -> dict[str, Any]:
     """No schedule: pre-v7 sources could not have one."""
     d = v6.to_dict()
-    d["schedule_fingerprint"] = None
+    d["schedule"] = None
     return d
 
 

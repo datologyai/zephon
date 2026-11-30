@@ -1,0 +1,183 @@
+# Copyright 2025 DatologyAI
+# SPDX-License-Identifier: Apache-2.0
+
+"""Mixture work source whose weights follow a curriculum schedule."""
+
+from collections.abc import Mapping
+from typing import Any, Literal
+
+from zephon.io.dataset import Dataset
+from zephon.work.base import WorkSource
+from zephon.work.curriculum import MixtureSchedule
+from zephon.work.mixture import MixtureSpec
+from zephon.work.static_mixture import (
+    _STOP_AFTER_PASSES_UNSET,
+    ShuffleBlockSpec,
+    _accumulator_quota_bound,
+    _is_unbounded,
+    _MixtureWorkSource,
+    _Sentinel,
+    _validate_repeat_liveness,
+)
+
+
+class ScheduledMixtureWorkSource(_MixtureWorkSource):
+    """Mix datasets with weights that change over training along a schedule.
+
+    The weights come from a :class:`~zephon.work.MixtureSchedule`, evaluated
+    once per chunk round: global chunk ``g`` uses round
+    ``g // canonical_replicas``, so every canonical lane draws its ``r``-th chunk
+    from the same mixture however lanes are spread over workers and ranks. The
+    allocator and dataset cursors carry across weight changes, and a dataset
+    whose weight is 0 takes no draws until its weight rises again.
+
+    Datasets, shuffling, exhaustion policies and lane assignment work as in
+    :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
+    ``exhausted_policy="redistribute"`` and token-denominated mixtures are not
+    supported. ``len()`` and ``total_samples`` are undefined, because the
+    length depends on the schedule.
+
+    Checkpoints store the schedule's configuration; restoring one requires a
+    work source built with the same schedule.
+    """
+
+    def __init__(
+        self,
+        datasets: list[Dataset],
+        schedule: MixtureSchedule,
+        chunk_size: int = 16384,
+        seed: int = 0,
+        shuffle_shards: bool = True,
+        shuffle_within_shard: bool = False,
+        shuffle_block_size: ShuffleBlockSpec = None,
+        exhausted_policy: str | Mapping[str, str] | None = None,
+        reshuffle_on_repeat: bool | Mapping[str, bool] | _Sentinel = _Sentinel.UNSET,
+        max_repeats: int | None | Mapping[str, int | None] = None,
+        stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
+        lane_assignment: Literal["modulo", "permute"] = "permute",
+    ) -> None:
+        if not isinstance(schedule, MixtureSchedule):
+            raise TypeError(
+                f"schedule must be a MixtureSchedule, got {type(schedule).__name__}"
+            )
+        names = tuple(ds.name for ds in datasets)
+        if set(schedule.component_names) != set(names):
+            raise ValueError(
+                "MixtureSchedule components must match work source dataset "
+                f"names. work_source={names}, schedule={schedule.component_names}"
+            )
+        never_active = [
+            name
+            for name in schedule.component_names
+            if schedule.max_weight(name) <= 0.0
+        ]
+        if never_active:
+            raise ValueError(
+                f"MixtureSchedule components {never_active} are never active"
+            )
+        # Set before the base constructor, which validates through the hooks.
+        self._schedule = schedule
+        self._last_scheduled_round = -1
+        # Peak shares only seed the config; the first chunk installs round 0.
+        super().__init__(
+            datasets,
+            MixtureSpec({name: schedule.max_weight(name) for name in names}),
+            chunk_size=chunk_size,
+            seed=seed,
+            shuffle_shards=shuffle_shards,
+            shuffle_within_shard=shuffle_within_shard,
+            shuffle_block_size=shuffle_block_size,
+            exhausted_policy=exhausted_policy,
+            reshuffle_on_repeat=reshuffle_on_repeat,
+            max_repeats=max_repeats,
+            stop_after_passes=stop_after_passes,
+            lane_assignment=lane_assignment,
+        )
+
+    def _has_schedule(self) -> bool:
+        return True
+
+    def _validate_mixture(self) -> None:
+        cfg = self._alloc_config
+        schedule = self._schedule
+        if cfg.redistributing:
+            # The repeat and stopping guards below assume the scheduled
+            # components stay active for the whole run.
+            raise ValueError(
+                "ScheduledMixtureWorkSource does not support "
+                "exhausted_policy='redistribute'"
+            )
+
+        def required(name: str) -> int:
+            return _accumulator_quota_bound(
+                schedule.max_weight(name), cfg.chunk_size, varying=True
+            )
+
+        _validate_repeat_liveness(
+            cfg, self._cursors, required, schedule_peak=schedule.max_weight
+        )
+
+        # A dataset left at weight 0 never finishes a pass or runs dry, so a
+        # source that stops on either would run forever.
+        final = schedule._final_weights()
+        stops_on = [
+            name
+            for name in cfg.component_order
+            if cfg.stop_after_passes is not None
+            or cfg.exhausted_policy[name] == "stop"
+            or cfg.max_repeats[name] is not None
+        ]
+        idle = [name for name in stops_on if final[name] <= 0.0]
+        if idle and (cfg.stop_after_passes is not None or len(idle) == len(stops_on)):
+            raise ValueError(
+                f"Schedule ends with weight 0 for {idle}, so this work source would "
+                "never stop. Keep a positive final weight, or use "
+                "exhausted_policy='repeat' and end training by step count."
+            )
+
+    def _apply_round_weights(self, chunk_round: int) -> None:
+        if chunk_round == self._last_scheduled_round:
+            return
+        self._strategy.set_weights(self._schedule.weights_at(chunk_round))
+        self._last_scheduled_round = chunk_round
+
+    def _schedule_config(self) -> dict[str, Any]:
+        return self._schedule.to_dict()
+
+    def _recompute_total_samples(self) -> None:
+        self._total_samples = (
+            float("inf") if _is_unbounded(self._alloc_config) else None
+        )
+
+    @property
+    def total_samples(self) -> int | float:
+        """``float("inf")`` when unbounded; otherwise undefined for a schedule."""
+        if self._total_samples is None:
+            raise RuntimeError(
+                "total_samples is unavailable for a scheduled work source: its "
+                "length depends on the schedule"
+            )
+        return self._total_samples
+
+    def __len__(self) -> int:
+        raise TypeError(
+            "len() is not defined for a scheduled work source: its length "
+            "depends on the schedule"
+        )
+
+    def clone_for_lane(self, lane_id: int, canonical_replicas: int) -> WorkSource:
+        """Lane clone that keeps the schedule and its last installed round."""
+        clone = super().clone_for_lane(lane_id, canonical_replicas)
+        assert isinstance(clone, ScheduledMixtureWorkSource)
+        clone._schedule = self._schedule
+        clone._last_scheduled_round = self._last_scheduled_round
+        return clone
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore a checkpoint written with the same schedule."""
+        super().load_state_dict(state)
+        # Re-evaluate the schedule for the restored round.
+        self._last_scheduled_round = -1
+
+
+__all__ = ["ScheduledMixtureWorkSource"]

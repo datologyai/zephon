@@ -638,7 +638,7 @@ def test_v5_migrates_to_unscheduled_tail_skipping_v7():
     )
     assert sm.version == 7
     assert sm._legacy_repeat_skip_tail is True
-    assert sm.schedule_fingerprint is None
+    assert sm.schedule is None
 
 
 @pytest.mark.parametrize("version", [1, 2])

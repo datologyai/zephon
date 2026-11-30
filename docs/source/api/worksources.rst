@@ -6,6 +6,7 @@ The guide covers these in :doc:`../worksources/index`.
 
 .. automodule:: zephon.work
    :members:
+   :inherited-members: WorkSource, str
    :show-inheritance:
 
 Shuffle block size

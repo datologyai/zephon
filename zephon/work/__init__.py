@@ -17,6 +17,7 @@ from zephon.work.curriculum import (
     PhaseLinearSchedule,
 )
 from zephon.work.mixture import MixtureSpec
+from zephon.work.scheduled_mixture import ScheduledMixtureWorkSource
 from zephon.work.static_mixture import StaticMixtureWorkSource
 from zephon.work.token_estimation import TokenEstimation
 
@@ -29,6 +30,7 @@ __all__ = [
     "MixtureSpec",
     "PhaseConstantSchedule",
     "PhaseLinearSchedule",
+    "ScheduledMixtureWorkSource",
     "StaticMixtureWorkSource",
     "TokenEstimation",
     "WorkChunk",

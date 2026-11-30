@@ -837,13 +837,15 @@ class StaticMixtureStateV6(StaticMixtureStateV5):
 
 @dataclass(frozen=True, kw_only=True)
 class StaticMixtureStateV7(StaticMixtureStateV6):
-    """StaticMixture checkpoint schema that records the attached mixture schedule.
+    """Mixture checkpoint schema that records the schedule driving the weights.
 
-    ``schedule_fingerprint`` identifies the schedule that drove the weights, or
-    is ``None`` without one.
+    ``schedule`` is the schedule's ``to_dict()`` for a
+    ``ScheduledMixtureWorkSource`` and ``None`` for a
+    ``StaticMixtureWorkSource``. Like the other configuration fields it is
+    stored verbatim; a restore rejects a work source built differently.
     """
 
-    schedule_fingerprint: str | None
+    schedule: dict[str, Any] | None
     version: int = 7
 
 
