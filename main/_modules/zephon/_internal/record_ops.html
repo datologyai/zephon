@@ -1,0 +1,1023 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="../../../">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><link rel="index" title="Index" href="../../../genindex.html"><link rel="search" title="Search" href="../../../search.html">
+        <link rel="prefetch" href="../../../_static/zephon-wordmark-teal.png" as="image">
+        <link rel="prefetch" href="../../../_static/zephon-wordmark-mint.png" as="image">
+
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
+        <title>zephon._internal.record_ops - Zephon</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/theme.css?v=52d7d2fd" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/figures.css?v=88debe3c" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  --color-brand-primary: #096361;
+  --color-brand-content: #096361;
+  --color-brand-visited: #526e6b;
+  --color-foreground-primary: #112a2b;
+  --color-foreground-secondary: #526e6b;
+  --color-background-secondary: #f0f9f6;
+  --color-background-border: #cee2dd;
+  --color-background-hover: #e6f4f0;
+  --color-table-border: #cee2dd;
+  --color-table-header-background: #f0f9f6;
+  --color-inline-code-background: #f0f9f6;
+  --color-highlight-on-target: #d8f8f3;
+  --color-api-name: #096361;
+  --color-api-pre-name: #526e6b;
+  --color-code-background: #f0f9f6;
+  --color-admonition-title--note: #096361;
+  --color-admonition-title-background--note: #d8f8f3;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+      }
+    }
+  }
+</style><script data-zephon-versions="1" defer src="../../../../_versions/switcher.js" data-version="main" data-page="_modules/zephon/_internal/record_ops.html"></script>
+</head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../../../index.html"><div class="brand">Zephon</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon no-toc" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo only-light" src="../../../_static/zephon-wordmark-teal.png" alt="Light Logo"/>
+    <img class="sidebar-logo only-dark" src="../../../_static/zephon-wordmark-mint.png" alt="Dark Logo"/>
+  </div>
+  
+  
+</a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">User guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../basic_concepts.html">Basic concepts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../why_zephon.html">Why Zephon?</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../datasets/index.html">Working with datasets</a><input aria-label="Toggle navigation of Working with datasets" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/jsonl.html">JSONL</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/parquet.html">Parquet</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../../datasets/binary_shard_formats/index.html">Binary shard formats</a><input aria-label="Toggle navigation of Binary shard formats" class="toctree-checkbox" id="toctree-checkbox-2" name="toctree-checkbox-2" role="switch" type="checkbox"/><label for="toctree-checkbox-2"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/litdata.html">litData</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/lance.html">Lance</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/storage_backends_and_shard_cache.html">Storage backends and shard cache</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../pipelines/index.html">Pipelines: from a curriculum to training batches</a><input aria-label="Toggle navigation of Pipelines: from a curriculum to training batches" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/how_pipelines_run.html">How pipelines run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/preparing_samples.html">Preparing samples</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/shuffling_and_maintaining_mixtures.html">Shuffling and maintaining mixtures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/building_training_batches.html">Building training batches</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/inspecting_and_tuning_pipelines.html">Inspecting and tuning pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/distributed_training.html">Distributed training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/checkpointing_and_resuming.html">Checkpointing and resuming pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/user_defined_operators.html">User-defined operators</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Internals</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/index.html">Internals overview</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/worksources_and_work_chunks.html">WorkSources and work chunks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/elastic_determinism.html">Elastic determinism</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/operators_and_runners.html">Operators and runners</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/records_and_sample_lifecycles.html">Records and sample lifecycles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/checkpoint_replay.html">Checkpoint replay and bounded recovery</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/datasets.html">Datasets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/worksources.html">WorkSources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/pipeline.html">Pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/operators.html">Operators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/records.html">Records and batches</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/runtime.html">Runtime and tuning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/tools.html">Tools</a></li>
+</ul>
+
+</div>
+</div>
+
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon no-toc" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <h1>Source code for zephon._internal.record_ops</h1><div class="highlight"><pre>
+<span></span><span class="c1"># Copyright 2026 DatologyAI</span>
+<span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
+
+<span class="sd">"""Record-level builder methods shared by `Pipeline` and `Branch`.</span>
+
+<span class="sd">``Pipeline`` appends each op these methods build to its graph. ``Branch``</span>
+<span class="sd">holds one of them until ``Pipeline.branch()`` wires it after the op before the</span>
+<span class="sd">branches.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">TypeVar</span><span class="p">,</span> <span class="n">Union</span><span class="p">,</span> <span class="n">overload</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.functional_op</span><span class="w"> </span><span class="kn">import</span> <span class="n">_FunctionalOp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.decode_text</span><span class="w"> </span><span class="kn">import</span> <span class="n">DecodeText</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.expand_chat</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExpandChat</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.map_transform</span><span class="w"> </span><span class="kn">import</span> <span class="n">MapTransform</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.tokenize_chat</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenizeChat</span><span class="p">,</span> <span class="n">_resolve_loss_scope</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.tokenize_text</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenizeText</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.accumulators</span><span class="w"> </span><span class="kn">import</span> <span class="n">Accumulator</span><span class="p">,</span> <span class="n">PassthroughAccumulator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseOp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ChatSpecialTokensMode</span><span class="p">,</span>
+    <span class="n">LossScope</span><span class="p">,</span>
+    <span class="n">MissingFieldMode</span><span class="p">,</span>
+    <span class="n">SpanSource</span><span class="p">,</span>
+    <span class="n">SpecialTokensMode</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.traits</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpTraits</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SamplePayload</span><span class="p">,</span> <span class="n">SampleRecord</span>
+
+<span class="c1"># Self type for builder methods shared by Pipeline and Branch</span>
+<span class="n">_RecordOpsT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_RecordOpsT"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="s2">"_RecordOps"</span><span class="p">)</span>
+
+<span class="c1"># TypeVar for Pipeline methods that mutate the graph or cached plan state</span>
+<span class="n">_PipelineMethod</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_PipelineMethod"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_mutates_graph</span><span class="p">(</span><span class="n">method</span><span class="p">:</span> <span class="n">_PipelineMethod</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_PipelineMethod</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Decorator for Pipeline methods that mutate the graph or cached plan state.</span>
+
+<span class="sd">    Automatically calls ``_invalidate_plan()`` before the method body so that</span>
+<span class="sd">    the plan/engine cache is always cleared when the graph changes.  Applying</span>
+<span class="sd">    this decorator makes the intent explicit and is enforced by the structural</span>
+<span class="sd">    test ``test_all_graph_mutating_methods_invalidate_plan``.</span>
+<span class="sd">    """</span>
+
+    <span class="nd">@functools</span><span class="o">.</span><span class="n">wraps</span><span class="p">(</span><span class="n">method</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">wrapper</span><span class="p">(</span><span class="bp">self</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_invalidate_plan</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">method</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+    <span class="n">wrapper</span><span class="o">.</span><span class="n">_mutates_graph</span> <span class="o">=</span> <span class="kc">True</span>  <span class="c1"># type: ignore[attr-defined]</span>
+    <span class="k">return</span> <span class="n">wrapper</span>  <span class="c1"># type: ignore[return-value]</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_RecordOps</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Record-level builder methods shared by `Pipeline` and `Branch`.</span>
+
+<span class="sd">    Each method builds one stateless, record-local op and hands it to</span>
+<span class="sd">    ``_attach``: `Pipeline` appends it to the graph, while `Branch` holds it</span>
+<span class="sd">    until ``Pipeline.branch()`` wires it after U.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_invalidate_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_attach</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">decode_text</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
+            <span class="s2">"decode_text"</span><span class="p">,</span>
+            <span class="n">DecodeText</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">),</span>
+            <span class="n">placement</span><span class="o">=</span><span class="s2">"local"</span><span class="p">,</span>
+            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">map_transform</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">transform_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">SamplePayload</span><span class="p">],</span> <span class="n">SamplePayload</span> <span class="o">|</span> <span class="kc">None</span><span class="p">],</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">drop_none</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Add a map-style transformation operator.</span>
+
+<span class="sd">        Applies a user-provided transformation function to each sample's payload.</span>
+<span class="sd">        Supports lambda functions, closures, and nested functions seamlessly with</span>
+<span class="sd">        multiprocessing-based runners (uses cloudpickle for serialization).</span>
+
+<span class="sd">        Args:</span>
+<span class="sd">            transform_fn: Callable that transforms the payload.</span>
+<span class="sd">                If it returns None and drop_none=True, the sample is filtered out.</span>
+<span class="sd">                Supports lambdas, closures, and nested functions.</span>
+<span class="sd">            drop_none: If True, drop samples where transform_fn returns None.</span>
+<span class="sd">            placement: Placement hint for this operator.</span>
+<span class="sd">            parallelism: Override default parallelism for this operator.</span>
+
+<span class="sd">        Returns:</span>
+<span class="sd">            Self for method chaining.</span>
+
+<span class="sd">        Example:</span>
+<span class="sd">            &gt;&gt;&gt; pipeline.map_transform(lambda x: {"value": x["value"] * 2})</span>
+<span class="sd">        """</span>
+        <span class="n">op</span> <span class="o">=</span> <span class="n">MapTransform</span><span class="p">(</span><span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
+            <span class="s2">"map_transform"</span><span class="p">,</span>
+            <span class="n">op</span><span class="p">,</span>
+            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
+            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
+        <span class="o">/</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="o">/</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">process_many</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span>
+        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">calibration_replayable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">accumulator</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="s2">"Accumulator[Any]"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">process_one</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">validation_samples</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[],</span> <span class="nb">list</span><span class="p">[</span><span class="n">SampleRecord</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">name_or_op</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BaseOp</span><span class="p">],</span>
+        <span class="o">/</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">process_many</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">calibration_replayable</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">accumulator</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="s2">"Accumulator[Any]"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">process_one</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">validation_samples</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[],</span> <span class="nb">list</span><span class="p">[</span><span class="n">SampleRecord</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">indexable</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">requires_serial_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Append a custom operator — two forms.</span>
+
+<span class="sd">        **Instance form**: ``pipe.add_op(op, name=..., placement=...)``.</span>
+<span class="sd">        Pass a prebuilt :class:`BaseOp` subclass instance.  Use this when</span>
+<span class="sd">        the op needs full lifecycle control — ``__init__`` for</span>
+<span class="sd">        configuration, ``setup`` for per-worker resource construction</span>
+<span class="sd">        (tokenizers, model handles) and :class:`OpContext` services,</span>
+<span class="sd">        ``traits`` for any combination of `OpTraits` fields.  The</span>
+<span class="sd">        framework deep-copies the instance per parallel worker, so</span>
+<span class="sd">        ``self.*`` attributes set in ``setup`` are isolated per worker</span>
+<span class="sd">        on every runner (including the thread runner).  This matches</span>
+<span class="sd">        the lifecycle built-in operators use.  Traits come from</span>
+<span class="sd">        ``op.traits()`` rather than kwargs.</span>
+
+<span class="sd">        **Kwargs form**: ``pipe.add_op(name, *, process_many=..., ...)``.</span>
+<span class="sd">        ``preserves_cursor_order`` is required.</span>
+<span class="sd">        Convenience for stateless transforms.  The framework builds an</span>
+<span class="sd">        internal `BaseOp` subclass from the supplied callables +</span>
+<span class="sd">        accumulator factory + traits.  ``process_many`` must not carry</span>
+<span class="sd">        state between calls; any per-lane or cross-invocation state</span>
+<span class="sd">        belongs in the accumulator.  Read-only shared resources (codec</span>
+<span class="sd">        tables, thresholds) can be captured in a closure over the</span>
+<span class="sd">        callables.  See the "Accumulators and Operators" page in the</span>
+<span class="sd">        documentation for the operator/accumulator split.</span>
+
+<span class="sd">        Args:</span>
+<span class="sd">            op: Instance form. The :class:`BaseOp` instance to attach.</span>
+<span class="sd">            name: Operator name used in plan graphs, metrics, and logs.</span>
+<span class="sd">                The instance form defaults to the class name of ``op``.</span>
+<span class="sd">            placement: Placement hint passed to the planner (``"auto"``,</span>
+<span class="sd">                ``"local"``, or a runner-specific tag).</span>
+<span class="sd">            process_many: Kwargs form, required. Callable applied to each ready batch</span>
+<span class="sd">                from the accumulator. Receives a list of upstream items,</span>
+<span class="sd">                returns the list of downstream items. Runs in parallel</span>
+<span class="sd">                workers when ``parallelism &gt; 1``.</span>
+<span class="sd">            accumulator: Kwargs form. Optional factory returning a fresh `Accumulator`</span>
+<span class="sd">                instance. The framework calls the factory once at runner</span>
+<span class="sd">                setup and again on ``reset_buffers`` between runs, so a</span>
+<span class="sd">                factory (rather than an instance) is required for</span>
+<span class="sd">                correctness. Two signatures are supported and auto-detected:</span>
+
+<span class="sd">                - ``Callable[[], Accumulator]`` — simplest form. Use</span>
+<span class="sd">                  ``lambda: CountingAccumulator(max_batch=N)`` for</span>
+<span class="sd">                  size-based per-lane batching (it always groups by lane).</span>
+<span class="sd">                - ``Callable[*, deterministic, ctx], Accumulator]`` —</span>
+<span class="sd">                  for accumulators whose construction depends on the</span>
+<span class="sd">                  deterministic mode or runtime context. Example::</span>
+
+<span class="sd">                      accumulator=lambda *, deterministic, ctx: (</span>
+<span class="sd">                          MyAccumulator(timed_flush=not deterministic)</span>
+<span class="sd">                      )</span>
+
+<span class="sd">                In deterministic mode the runner drops ``max_latency_ms``</span>
+<span class="sd">                from any `CountingAccumulator` either form returns, so</span>
+<span class="sd">                ``CountingAccumulator(max_batch=N, max_latency_ms=3)`` is</span>
+<span class="sd">                safe to return unconditionally.</span>
+
+<span class="sd">                Defaults to a `PassthroughAccumulator` factory — each</span>
+<span class="sd">                upstream micro-batch becomes one ready batch as-is.</span>
+<span class="sd">            process_one: Kwargs form. Optional fast path for single-element</span>
+<span class="sd">                processing.</span>
+<span class="sd">                If omitted, the framework wraps each element in a list and</span>
+<span class="sd">                routes it through ``process_many``.</span>
+<span class="sd">            validation_samples: Kwargs form. Optional factory returning a list of</span>
+<span class="sd">                :class:`~zephon.types.SampleRecord` instances for the</span>
+<span class="sd">                validation harness.  Override when ``process_many``</span>
+<span class="sd">                requires payload fields beyond the validator's synthetic</span>
+<span class="sd">                ``{'text': str, 'value': int}`` — letting the harness</span>
+<span class="sd">                run the full op-level + state-diff suite instead of</span>
+<span class="sd">                degrading to ``OP_REJECTS_GENERIC_PAYLOAD``.  Buggy</span>
+<span class="sd">                factories surface ``OP_VALIDATION_SAMPLES_FACTORY_FAILED``</span>
+<span class="sd">                and the validator falls back to synthetic records.</span>
+<span class="sd">                Include at least two distinct ``lane_id`` values so the</span>
+<span class="sd">                cross-call-state probe stays meaningful.</span>
+<span class="sd">            parallelism: Kwargs form. Number of worker invocations to run in</span>
+<span class="sd">                parallel for this op.  Default 1 (serial).  Increase when</span>
+<span class="sd">                ``process_many`` is CPU/GPU-bound.</span>
+<span class="sd">            preserves_cursor_order: Kwargs form, required. True when ``process_many``</span>
+<span class="sd">                emits records whose ``chunk_id`` order matches their</span>
+<span class="sd">                inputs (1:1 maps, payload transforms, non-reordering</span>
+<span class="sd">                filters). False when the op reorders, shuffles, or</span>
+<span class="sd">                packs. The planner picks a different eviction strategy</span>
+<span class="sd">                based on this trait — getting it wrong corrupts</span>
+<span class="sd">                checkpoint semantics silently. See the Checkpointing</span>
+<span class="sd">                page in the documentation.</span>
+<span class="sd">            indexable: Kwargs form. Whether the op preserves indexability through the</span>
+<span class="sd">                plan.  Default False; set True only if the transform is</span>
+<span class="sd">                1:1 and deterministic.</span>
+<span class="sd">            calibration_replayable: Kwargs form. Whether token calibration may replay</span>
+<span class="sd">                the op before tokenization. Default False; see :class:`OpTraits`.</span>
+<span class="sd">            batch_shape_sensitive: Kwargs form. Set True when ``process_many``'s output</span>
+<span class="sd">                can depend on how inputs are grouped into micro-batches</span>
+<span class="sd">                (per-batch RNG, statistics, etc.). Descriptive only: batch</span>
+<span class="sd">                boundaries come from the accumulator, and in deterministic</span>
+<span class="sd">                mode the runner already drops latency-based flushing from</span>
+<span class="sd">                `CountingAccumulator`. A custom `Accumulator` that flushes</span>
+<span class="sd">                on time must disable that itself when ``deterministic`` is</span>
+<span class="sd">                True.</span>
+<span class="sd">            requires_serial_state: Kwargs form. Set True when the op's accumulator</span>
+<span class="sd">                holds cross-invocation state that cannot be sharded</span>
+<span class="sd">                across parallel worker instances. In deterministic mode</span>
+<span class="sd">                the planner pins ``parallelism=1`` for ops with this</span>
+<span class="sd">                trait.</span>
+
+<span class="sd">        Returns:</span>
+<span class="sd">            Self for method chaining.</span>
+
+<span class="sd">        Examples::</span>
+
+<span class="sd">            # Instance form — class with setup/traits/accumulator overrides.</span>
+<span class="sd">            class Tokenize(BaseOp):</span>
+<span class="sd">                def __init__(self, name):</span>
+<span class="sd">                    super().__init__()</span>
+<span class="sd">                    self._name = name</span>
+<span class="sd">                    self._tokenizer = None</span>
+<span class="sd">                def traits(self):</span>
+<span class="sd">                    return OpTraits(</span>
+<span class="sd">                        preserves_cursor_order=True,</span>
+<span class="sd">                        calibration_replayable=True,</span>
+<span class="sd">                        parallelism=4,</span>
+<span class="sd">                    )</span>
+<span class="sd">                def setup(self, ctx):</span>
+<span class="sd">                    super().setup(ctx)</span>
+<span class="sd">                    self._tokenizer = load_tokenizer(self._name)</span>
+<span class="sd">                def process_many(self, elems):</span>
+<span class="sd">                    for e in elems:</span>
+<span class="sd">                        e.payload = {"ids": self._tokenizer.encode(e.payload["text"])}</span>
+<span class="sd">                    return elems</span>
+
+<span class="sd">            pipeline.add_op(Tokenize("gpt2"))</span>
+
+<span class="sd">            # Kwargs form — stateless windowed transform.</span>
+<span class="sd">            from zephon.ops import CountingAccumulator</span>
+<span class="sd">            pipeline.add_op(</span>
+<span class="sd">                "windowed_transform",</span>
+<span class="sd">                process_many=lambda elems: [...],</span>
+<span class="sd">                accumulator=lambda: CountingAccumulator(max_batch=64),</span>
+<span class="sd">                parallelism=4,</span>
+<span class="sd">                preserves_cursor_order=True,</span>
+<span class="sd">            )</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">name_or_op</span><span class="p">,</span> <span class="n">BaseOp</span><span class="p">):</span>
+            <span class="n">mismatched</span> <span class="o">=</span> <span class="p">[</span>
+                <span class="n">kw</span>
+                <span class="k">for</span> <span class="n">kw</span><span class="p">,</span> <span class="n">val</span> <span class="ow">in</span> <span class="p">(</span>
+                    <span class="p">(</span><span class="s2">"process_many"</span><span class="p">,</span> <span class="n">process_many</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"preserves_cursor_order"</span><span class="p">,</span> <span class="n">preserves_cursor_order</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"calibration_replayable"</span><span class="p">,</span> <span class="n">calibration_replayable</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"accumulator"</span><span class="p">,</span> <span class="n">accumulator</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"process_one"</span><span class="p">,</span> <span class="n">process_one</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"validation_samples"</span><span class="p">,</span> <span class="n">validation_samples</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"parallelism"</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"indexable"</span><span class="p">,</span> <span class="n">indexable</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"batch_shape_sensitive"</span><span class="p">,</span> <span class="n">batch_shape_sensitive</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"requires_serial_state"</span><span class="p">,</span> <span class="n">requires_serial_state</span><span class="p">),</span>
+                <span class="p">)</span>
+                <span class="k">if</span> <span class="n">val</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="p">]</span>
+            <span class="k">if</span> <span class="n">mismatched</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"add_op(op) with a BaseOp instance does not accept "</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">mismatched</span><span class="p">)</span><span class="si">}</span><span class="s2">; traits, callables, and "</span>
+                    <span class="s2">"validation_samples come from the op itself "</span>
+                    <span class="s2">"(override `traits()` / `validation_samples()` on "</span>
+                    <span class="s2">"your subclass).  Use the kwargs form add_op(name, "</span>
+                    <span class="s2">"...) instead if you want to supply callables."</span>
+                <span class="p">)</span>
+            <span class="n">instance_op</span> <span class="o">=</span> <span class="n">name_or_op</span>
+            <span class="n">node_name</span> <span class="o">=</span> <span class="n">name</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">type</span><span class="p">(</span><span class="n">instance_op</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">node_name</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op() requires a non-empty name"</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span><span class="n">node_name</span><span class="p">,</span> <span class="n">instance_op</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+            <span class="k">return</span> <span class="bp">self</span>
+
+        <span class="n">op_name</span> <span class="o">=</span> <span class="n">name_or_op</span>
+        <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"add_op(name, ...) takes the op name positionally; the "</span>
+                <span class="sa">f</span><span class="s2">"`name=` keyword is only for the instance form. Got positional "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">op_name</span><span class="si">!r}</span><span class="s2"> and name=</span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> — drop the `name=` kwarg."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">op_name</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op() requires a non-empty name"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">process_many</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op(name, ...) requires `process_many`"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">preserves_cursor_order</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"add_op(name, ...) requires `preserves_cursor_order` "</span>
+                <span class="s2">"(True for 1:1 maps and non-reordering filters; False for "</span>
+                <span class="s2">"reorder/shuffle/pack ops)"</span>
+            <span class="p">)</span>
+
+        <span class="n">functional_op</span> <span class="o">=</span> <span class="n">_FunctionalOp</span><span class="p">(</span>
+            <span class="n">process_many_fn</span><span class="o">=</span><span class="n">process_many</span><span class="p">,</span>
+            <span class="n">accumulator_factory</span><span class="o">=</span><span class="p">(</span>
+                <span class="n">accumulator</span> <span class="k">if</span> <span class="n">accumulator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">PassthroughAccumulator</span>
+            <span class="p">),</span>
+            <span class="n">process_one_fn</span><span class="o">=</span><span class="n">process_one</span><span class="p">,</span>
+            <span class="n">validation_samples_factory</span><span class="o">=</span><span class="n">validation_samples</span><span class="p">,</span>
+            <span class="n">op_traits</span><span class="o">=</span><span class="n">OpTraits</span><span class="p">(</span>
+                <span class="n">preserves_cursor_order</span><span class="o">=</span><span class="n">preserves_cursor_order</span><span class="p">,</span>
+                <span class="n">calibration_replayable</span><span class="o">=</span><span class="p">(</span>
+                    <span class="kc">False</span> <span class="k">if</span> <span class="n">calibration_replayable</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">calibration_replayable</span>
+                <span class="p">),</span>
+                <span class="n">parallelism</span><span class="o">=</span><span class="mi">1</span> <span class="k">if</span> <span class="n">parallelism</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">parallelism</span><span class="p">,</span>
+                <span class="n">indexable</span><span class="o">=</span><span class="kc">False</span> <span class="k">if</span> <span class="n">indexable</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">indexable</span><span class="p">,</span>
+                <span class="n">batch_shape_sensitive</span><span class="o">=</span><span class="p">(</span>
+                    <span class="kc">False</span> <span class="k">if</span> <span class="n">batch_shape_sensitive</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">batch_shape_sensitive</span>
+                <span class="p">),</span>
+                <span class="n">requires_serial_state</span><span class="o">=</span><span class="p">(</span>
+                    <span class="kc">False</span> <span class="k">if</span> <span class="n">requires_serial_state</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">requires_serial_state</span>
+                <span class="p">),</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
+            <span class="n">op_name</span><span class="p">,</span>
+            <span class="n">functional_op</span><span class="p">,</span>
+            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
+            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">tokenize</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">eos_token</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">missing_field</span><span class="p">:</span> <span class="n">MissingFieldMode</span> <span class="o">=</span> <span class="s2">"error"</span><span class="p">,</span>
+        <span class="n">add_attention_mask</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">max_length</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">padding</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">truncation</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">return_tensors</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">split_long_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">use_fast</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">preserve_upstream_payload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">special_tokens</span><span class="p">:</span> <span class="n">SpecialTokensMode</span> <span class="o">=</span> <span class="s2">"bos_eos"</span><span class="p">,</span>
+        <span class="n">bos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">eos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Tokenize a text field.</span>
+
+<span class="sd">        Array outputs preserve the dtype supplied by the tokenizer, which may be</span>
+<span class="sd">        unsigned; Python lists use the requested framework's dtype inference.</span>
+<span class="sd">        Dtype conversion for training should normally happen in ``to_training()``</span>
+<span class="sd">        or a custom map op.</span>
+<span class="sd">        """</span>
+        <span class="n">op</span> <span class="o">=</span> <span class="n">TokenizeText</span><span class="p">(</span>
+            <span class="n">tokenizer</span><span class="p">,</span>
+            <span class="n">tokenizer_id</span><span class="p">,</span>
+            <span class="n">eos_token</span><span class="o">=</span><span class="n">eos_token</span><span class="p">,</span>
+            <span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">,</span>
+            <span class="n">missing_field</span><span class="o">=</span><span class="n">missing_field</span><span class="p">,</span>
+            <span class="n">add_attention_mask</span><span class="o">=</span><span class="n">add_attention_mask</span><span class="p">,</span>
+            <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
+            <span class="n">padding</span><span class="o">=</span><span class="n">padding</span><span class="p">,</span>
+            <span class="n">truncation</span><span class="o">=</span><span class="n">truncation</span><span class="p">,</span>
+            <span class="n">return_tensors</span><span class="o">=</span><span class="n">return_tensors</span><span class="p">,</span>
+            <span class="n">split_long_samples</span><span class="o">=</span><span class="n">split_long_samples</span><span class="p">,</span>
+            <span class="n">use_fast</span><span class="o">=</span><span class="n">use_fast</span><span class="p">,</span>
+            <span class="n">preserve_upstream_payload</span><span class="o">=</span><span class="n">preserve_upstream_payload</span><span class="p">,</span>
+            <span class="n">special_tokens</span><span class="o">=</span><span class="n">special_tokens</span><span class="p">,</span>
+            <span class="n">bos_token_id</span><span class="o">=</span><span class="n">bos_token_id</span><span class="p">,</span>
+            <span class="n">eos_token_id</span><span class="o">=</span><span class="n">eos_token_id</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span><span class="s2">"tokenize"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">expand_chat</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"messages"</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Emit one conversation prefix per user query containing an assistant.</span>
+
+<span class="sd">        Each prefix ends before the next user, or at the end of the input.</span>
+<span class="sd">        Earlier history and other payload fields are retained. Empty assistant</span>
+<span class="sd">        content is allowed. Queries without an assistant emit nothing.</span>
+<span class="sd">        Prefixes own independent nested payloads; the sole or final prefix may</span>
+<span class="sd">        reuse input objects.</span>
+
+<span class="sd">        Expansion repeats context and does not select loss targets. Normalize</span>
+<span class="sd">        roles before expansion; do not expand data already stored as prefixes.</span>
+<span class="sd">        Packed prefixes require document-isolated attention in the model.</span>
+<span class="sd">        Keep expansion and tokenization in one stage to avoid serializing repeated</span>
+<span class="sd">        history between processes. Changing expansion settings before checkpoint</span>
+<span class="sd">        resume is unsupported and is not detected.</span>
+
+<span class="sd">        Args:</span>
+<span class="sd">            field: Dot-separated payload path of the messages list.</span>
+<span class="sd">            placement: Execution placement, usually shared with tokenization.</span>
+<span class="sd">            parallelism: Worker count override.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
+            <span class="s2">"expand_chat"</span><span class="p">,</span>
+            <span class="n">ExpandChat</span><span class="p">(</span><span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">),</span>
+            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
+            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+    <span class="nd">@_mutates_graph</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">tokenize_chat</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">eos_token</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">special_tokens</span><span class="p">:</span> <span class="n">ChatSpecialTokensMode</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">bos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">eos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"messages"</span><span class="p">,</span>
+        <span class="n">max_length</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">chat_template</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">apply_chat_template</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">span_source</span><span class="p">:</span> <span class="n">SpanSource</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">supervise_assistant_header</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">loss_scope</span><span class="p">:</span> <span class="n">LossScope</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">loss_on_last_turn_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">chat_template_kwargs</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">tools_field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"tools"</span><span class="p">,</span>
+        <span class="n">enable_thinking_field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"enable_thinking"</span><span class="p">,</span>
+        <span class="n">mask_field_out</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"loss_mask"</span><span class="p">,</span>
+        <span class="n">preserve_upstream_payload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Tokenize each conversation into token IDs and a loss mask.</span>
+
+<span class="sd">        Reads role/content messages from ``field`` (default: ``messages``).</span>
+<span class="sd">        Provide a fast Hugging Face ``tokenizer`` or ``tokenizer_id``.</span>
+<span class="sd">        Uses the tokenizer's own chat template unless ``chat_template`` supplies</span>
+<span class="sd">        a template name, Jinja text or a file path. Without an override, a</span>
+<span class="sd">        non-None value at ``tools_field`` selects ``tool_use`` when that template</span>
+<span class="sd">        exists, otherwise ``default``. ``chat_template_kwargs`` supplies static arguments;</span>
+<span class="sd">        ``tools_field`` and ``enable_thinking_field`` select per-record values.</span>
+
+<span class="sd">        Output replaces the payload with aligned, unshifted NumPy arrays:</span>
+<span class="sd">        ``input_ids`` (int64) and ``loss_mask`` (uint8; rename via ``mask_field_out``).</span>
+<span class="sd">        Ones mark target tokens. ``preserve_upstream_payload=True`` retains other</span>
+<span class="sd">        fields; ``max_length`` truncates the output.</span>
+<span class="sd">        Samples with fewer than two tokens or no supervised tokens are dropped.</span>
+
+<span class="sd">        Targets come from ``{% generation %}`` blocks. Untagged templates infer</span>
+<span class="sd">        assistant ranges by rendering successive conversation prefixes. Set</span>
+<span class="sd">        ``supervise_assistant_header=True`` to include assistant headers in those ranges.</span>
+<span class="sd">        ``loss_scope`` selects all assistant spans (``all_assistant``, default),</span>
+<span class="sd">        the final contiguous supervised run (``last_span``), all assistant messages</span>
+<span class="sd">        after the final user (``after_last_user``), or every token except the first</span>
+<span class="sd">        (``all_tokens``). Untagged templates require explicit</span>
+<span class="sd">        ``span_source="prefix_diff"`` with ``after_last_user``.</span>
+
+<span class="sd">        ``special_tokens="bos"``, ``"eos"`` or ``"bos_eos"`` adds the requested</span>
+<span class="sd">        tokens around the complete conversation, reserving room under ``max_length``.</span>
+<span class="sd">        ``"none"`` adds no tokens beyond those in the input or template.</span>
+<span class="sd">        ``bos_token_id`` and ``eos_token_id`` choose IDs for explicit outer insertion.</span>
+<span class="sd">        ``eos_token`` overrides the EOS string when loading ``tokenizer_id``.</span>
+
+<span class="sd">        ``apply_chat_template=False`` concatenates message contents without role</span>
+<span class="sd">        headers. In this mode, ``special_tokens="tokenizer_default"`` uses the</span>
+<span class="sd">        tokenizer's configured special-token processing, and ``"assistant_eos"``</span>
+<span class="sd">        appends EOS after each assistant message. With ``special_tokens`` omitted,</span>
+<span class="sd">        plain conversations use per-assistant EOS; templated conversations get a</span>
+<span class="sd">        final EOS if missing and space remains.</span>
+
+<span class="sd">        With generation tags, ``after_last_user`` verifies templates automatically.</span>
+<span class="sd">        Each selected assistant's generation blocks must cover its reasoning,</span>
+<span class="sd">        calls, answer and end-of-turn token within its message loop, excluding</span>
+<span class="sd">        user/tool-result content. Verification adds rendering and tokenization at</span>
+<span class="sd">        setup and for new message/tool formats or non-object tool argument values;</span>
+<span class="sd">        successful checks are reused. ``preflight_tokenizers()`` runs setup checks</span>
+<span class="sd">        before iteration. Samples with omitted selected content are dropped and</span>
+<span class="sd">        logged; other verification failures raise. Inspect outputs and masks:</span>
+<span class="sd">        checks cannot cover every content-dependent template branch.</span>
+
+<span class="sd">        ``loss_on_last_turn_only`` is deprecated: True selects ``last_span`` and</span>
+<span class="sd">        False selects ``all_assistant``. Cannot accompany ``loss_scope``.</span>
+<span class="sd">        """</span>
+        <span class="c1"># warn -&gt; resolver -&gt; tokenize_chat -&gt; @_mutates_graph -&gt; caller</span>
+        <span class="n">loss_scope</span> <span class="o">=</span> <span class="n">_resolve_loss_scope</span><span class="p">(</span>
+            <span class="n">loss_scope</span><span class="p">,</span> <span class="n">loss_on_last_turn_only</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">4</span>
+        <span class="p">)</span>
+        <span class="n">op</span> <span class="o">=</span> <span class="n">TokenizeChat</span><span class="p">(</span>
+            <span class="n">tokenizer</span><span class="p">,</span>
+            <span class="n">tokenizer_id</span><span class="p">,</span>
+            <span class="n">eos_token</span><span class="o">=</span><span class="n">eos_token</span><span class="p">,</span>
+            <span class="n">special_tokens</span><span class="o">=</span><span class="n">special_tokens</span><span class="p">,</span>
+            <span class="n">bos_token_id</span><span class="o">=</span><span class="n">bos_token_id</span><span class="p">,</span>
+            <span class="n">eos_token_id</span><span class="o">=</span><span class="n">eos_token_id</span><span class="p">,</span>
+            <span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">,</span>
+            <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
+            <span class="n">chat_template</span><span class="o">=</span><span class="n">chat_template</span><span class="p">,</span>
+            <span class="n">apply_chat_template</span><span class="o">=</span><span class="n">apply_chat_template</span><span class="p">,</span>
+            <span class="n">span_source</span><span class="o">=</span><span class="n">span_source</span><span class="p">,</span>
+            <span class="n">supervise_assistant_header</span><span class="o">=</span><span class="n">supervise_assistant_header</span><span class="p">,</span>
+            <span class="n">loss_scope</span><span class="o">=</span><span class="n">loss_scope</span><span class="p">,</span>
+            <span class="n">chat_template_kwargs</span><span class="o">=</span><span class="n">chat_template_kwargs</span><span class="p">,</span>
+            <span class="n">tools_field</span><span class="o">=</span><span class="n">tools_field</span><span class="p">,</span>
+            <span class="n">enable_thinking_field</span><span class="o">=</span><span class="n">enable_thinking_field</span><span class="p">,</span>
+            <span class="n">mask_field_out</span><span class="o">=</span><span class="n">mask_field_out</span><span class="p">,</span>
+            <span class="n">preserve_upstream_payload</span><span class="o">=</span><span class="n">preserve_upstream_payload</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
+            <span class="s2">"tokenize_chat"</span><span class="p">,</span>
+            <span class="n">op</span><span class="p">,</span>
+            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
+            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span>
+
+
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_BranchOp</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""The op a `Branch` holds until ``Pipeline.branch()`` adds it."""</span>
+
+    <span class="n">name</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span>
+    <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Branch</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Builds one branch of ``Pipeline.branch()``.</span>
+
+<span class="sd">    A branch function receives an empty ``Branch`` and returns it. Call one</span>
+<span class="sd">    record-level method on it to add that branch's op, or none to pass records</span>
+<span class="sd">    through. A branch holds at most one op for now; steps that follow go on</span>
+<span class="sd">    the pipeline after the ``branch()`` call.</span>
+<span class="sd">    """</span>
+
+<div class="viewcode-block" id="Branch.__init__">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Branch.__init__">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Start an empty branch called ``name``."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_name</span> <span class="o">=</span> <span class="n">name</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="p">:</span> <span class="n">_BranchOp</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__repr__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Describe the branch and the op it holds."""</span>
+        <span class="n">held</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="o">.</span><span class="n">name</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"passthrough"</span>
+        <span class="k">return</span> <span class="sa">f</span><span class="s2">"Branch(</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_name</span><span class="si">!r}</span><span class="s2">, </span><span class="si">{</span><span class="n">held</span><span class="si">}</span><span class="s2">)"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_invalidate_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Do nothing: a branch caches no plan; ``Pipeline.branch()`` does."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_attach</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"branch </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_name</span><span class="si">!r}</span><span class="s2"> already holds </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2">; a "</span>
+                <span class="s2">"branch holds at most one op for now, so add later steps after "</span>
+                <span class="s2">"the branch() call"</span>
+            <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="o">=</span> <span class="n">_BranchOp</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">)</span>
+</pre></div>
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          
+          
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2026, DatologyAI
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer no-toc">
+      
+      
+      
+    </aside>
+  </div>
+</div><script src="../../../_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>
+    <script src="../../../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../../../_static/copybutton.js?v=f281be69"></script>
+    <script src="../../../_static/embeds.js?v=7adf7591"></script>
+    </body>
+</html>
