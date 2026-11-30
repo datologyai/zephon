@@ -273,7 +273,7 @@ class MixtureSchedule:
                     f"got {type(raw).__name__}"
                 )
         self._schedules = parsed
-        self._peaks = self._compute_peaks()
+        self._peaks, self._varies = self._scan()
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -306,7 +306,8 @@ class MixtureSchedule:
             for schedule in self._schedules.values()
         )
 
-    def _compute_peaks(self) -> dict[str, float]:
+    def _scan(self) -> tuple[dict[str, float], bool]:
+        """Each component's peak normalized weight, and whether any weight changes."""
         positions: set[int] = {0}
         for schedule in self._schedules.values():
             breakpoints = _breakpoint_positions(schedule)
@@ -315,12 +316,19 @@ class MixtureSchedule:
         # Between breakpoints every raw weight is affine, so each normalized
         # weight is monotone and peaks at an interval end; ``p - 1`` is the
         # last position before a jump. The total is affine there too, so a
-        # positive total at every scanned position holds at every position.
+        # positive total at every scanned position holds at every position, and
+        # equal mixtures at both ends of an interval hold across it.
         peaks = dict.fromkeys(self._schedules, 0.0)
+        first: tuple[float, ...] | None = None
+        varies = False
         for position in sorted(positions):
-            for name, weight in zip(self._schedules, self._normalized_at(position)):
+            normalized = self._normalized_at(position)
+            if first is None:
+                first = normalized
+            varies = varies or normalized != first
+            for name, weight in zip(self._schedules, normalized):
                 peaks[name] = max(peaks[name], weight)
-        return peaks
+        return peaks, varies
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""

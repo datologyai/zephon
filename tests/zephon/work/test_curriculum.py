@@ -433,6 +433,33 @@ def _jump_to_half(chunk_size: int, c_samples: int) -> ScheduledMixtureWorkSource
     )
 
 
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        MixtureSchedule({"a": 1.0, "b": 1.0}),
+        # Proportional ramps keep the normalized mixture fixed.
+        MixtureSchedule(
+            {
+                "a": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]),
+                "b": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]),
+            }
+        ),
+    ],
+    ids=["constant", "proportional-ramps"],
+)
+def test_constant_mixture_schedule_uses_the_fixed_weight_bound(
+    schedule: MixtureSchedule,
+) -> None:
+    datasets = [_make_dataset("a", 1), _make_dataset("b", 1)]
+    kwargs: dict[str, Any] = {"chunk_size": 2, "seed": 0, "exhausted_policy": "repeat"}
+    fixed = StaticMixtureWorkSource(datasets, {"a": 1, "b": 1}, **kwargs)
+    scheduled = ScheduledMixtureWorkSource(datasets, schedule, **kwargs)
+    fixed_lane = fixed.clone_for_lane(0, canonical_replicas=1)
+    scheduled_lane = scheduled.clone_for_lane(0, canonical_replicas=1)
+    for _ in range(4):
+        assert _counts(scheduled_lane.next_chunk()) == _counts(fixed_lane.next_chunk())
+
+
 def test_repeat_guard_covers_integral_peak_share_after_weight_change() -> None:
     # c jumps from 0.2 to exactly 0.5: the remainder carried from the 0.2
     # rounds lets round 3 draw 513 of c, one more than its 512 share.

@@ -109,8 +109,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             )
 
         def required(name: str) -> int:
+            # A schedule whose mixture never changes allocates like fixed weights.
             return _accumulator_quota_bound(
-                schedule.max_weight(name), cfg.chunk_size, varying=True
+                schedule.max_weight(name), cfg.chunk_size, varying=schedule._varies
             )
 
         _validate_repeat_liveness(
