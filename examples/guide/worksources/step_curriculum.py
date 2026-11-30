@@ -2,16 +2,16 @@
 
 from zephon import Pipeline
 from zephon.io import Dataset
-from zephon.work import MixturePhase, ScheduledMixtureWorkSource, StepMixturePlan
+from zephon.work import ScheduledMixtureWorkSource, StepMixturePlan
 
 code = Dataset.from_path("code", "s3://my-bucket/corpora/code")
 web = Dataset.from_path("web", "s3://my-bucket/corpora/web")
 
-# Mostly web for the first 8,192 steps, then mostly code.
+# Mostly web for the first 8,192 steps, then mostly code. Weights are relative.
 plan = StepMixturePlan(
     phases=[
-        MixturePhase(step=0, proportions={"code": 0.2, "web": 0.8}),
-        MixturePhase(step=8_192, proportions={"code": 0.8, "web": 0.2}),
+        (0, {"code": 2, "web": 8}),
+        (8_192, {"code": 8, "web": 2}),
     ],
     total_steps=80_000,
 )
