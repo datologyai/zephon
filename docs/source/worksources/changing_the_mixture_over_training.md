@@ -6,12 +6,25 @@ the whole schedule is fixed before training starts. It takes the same datasets a
 as `StaticMixtureWorkSource`, except that `exhausted_policy="redistribute"` and
 `TokenEstimation` are not supported.
 
-## Phases in optimizer steps
+## Two ways to write a curriculum
 
-Write the curriculum as a `StepMixturePlan` of `phases`: `(step, mixture)` pairs, each a
-complete mixture that holds from its step until the next phase. Pass the plan as the
-`schedule`, and set `Pipeline.options(global_batch_size=...)` to the trainer's global batch
-size.
+A `StepMixturePlan` describes the mixture at every optimizer step, in one of two forms:
+
+- **`phases`: hard switches.** A list of `(step, mixture)` pairs. Each mixture holds from
+  its step until the next phase, then the mixture changes all at once.
+- **`schedules`: interpolation.** One schedule per dataset, giving its weight at chosen
+  breakpoints. A `PhaseLinearSchedule` interpolates linearly between them, so the mixture
+  changes gradually.
+
+The two forms request different mixtures between breakpoints. With 80/20 at step 0 and
+20/80 at step 1000, phases still request 80/20 at step 500, while linear schedules through
+the same points request 50/50 there.
+
+Both forms take relative weights, and both are checked and serialized the same way. Pass
+the plan as the work source's `schedule`, and set `Pipeline.options(global_batch_size=...)`
+to the trainer's global batch size.
+
+## Hard switches with phases
 
 ```{literalinclude} ../../../examples/guide/worksources/step_curriculum.py
 :language: python
@@ -24,19 +37,15 @@ A weight may be 0, but every dataset must be active in some phase. The first pha
 mixture also holds before its step. `total_steps` only bounds the plan: training can run
 longer, and the last mixture keeps holding.
 
-## Ramps
+## Interpolation with schedules
 
-Phases switch abruptly. For gradual transitions, pass `schedules` instead: one per
-dataset. `PhaseLinearSchedule` interpolates between `(step, weight)` breakpoints;
-`PhaseConstantSchedule` holds each weight until the next breakpoint; a `ConstantSchedule`
-or a plain number keeps one weight. Weights are relative and normalized at every step.
-Before its first breakpoint a schedule holds its first weight, and after its last
-breakpoint its last weight. A linear schedule's last breakpoint may equal `total_steps` to
-mark the end of a ramp. Every other breakpoint must be below it.
-
-The two forms request different mixtures between breakpoints. With phases 80/20 at step 0
-and 20/80 at step 1000, step 500 still requests 80/20; linear schedules through the same
-points request 50/50 there.
+Pass `schedules`, one per dataset, to change the mixture gradually. `PhaseLinearSchedule`
+interpolates between `(step, weight)` breakpoints; `PhaseConstantSchedule` holds each
+weight until the next breakpoint; a `ConstantSchedule` or a plain number keeps one weight.
+Weights are relative and normalized at every step. Datasets can mix schedule types. Before
+its first breakpoint a schedule holds its first weight, and after its last breakpoint its
+last weight. A linear schedule's last breakpoint may equal `total_steps` to mark the end
+of an interpolation. Every other breakpoint must be below it.
 
 ```{literalinclude} ../../../examples/guide/worksources/linear_step_curriculum.py
 :language: python
@@ -87,9 +96,9 @@ A switch from 100% `a` to 100% `b` at step 1000 lands like this:
 | 256 (8 × 8 × 4) | 16384 | 8 | 512 | round 1 ends after step 999, with 15616 records per lane | steps 512–1023: 95% a / 5% b |
 
 Splitting puts breakpoints where you wrote them; round size still decides how closely the
-mixture follows a linear ramp between them. Every round trains on the ramp's average over
-its steps, so a ramp becomes a staircase `steps_per_round` steps wide, even when all its
-breakpoints are aligned. Changing `chunk_size` changes the record order, and under `"warn"`
+mixture follows a linear interpolation between them. Every round trains on the average of
+its steps, so an interpolation becomes a staircase `steps_per_round` steps wide, even when
+all its breakpoints are aligned. Changing `chunk_size` changes the record order, and under `"warn"`
 also where blends fall.
 
 `describe()` shows where every breakpoint lands, so you can check a plan before launching:
@@ -103,7 +112,7 @@ print(plan.describe(global_batch_size=512, chunk_size=16384, canonical_replicas=
 - `"split"` handles a breakpoint at any step. If every chunk must be full size, use
   `"warn"` or `"error"` and put breakpoints on aligned steps (with 256 steps per round,
   768 or 1024 rather than 1000).
-- For finer ramps, lower `chunk_size` or `canonical_replicas`. Lowering
+- To follow interpolation more closely, lower `chunk_size` or `canonical_replicas`. Lowering
   `canonical_replicas` caps how far you can scale out on resume; see
   [Distributed training](../pipelines/distributed_training.md).
 - Set `canonical_replicas` explicitly. If unset, it equals the first run's `dp_degree`, so
