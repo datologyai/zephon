@@ -91,7 +91,6 @@ EXPECTED_ALL = {
     "zephon.work": [
         "ComponentOrder",
         "ConstantSchedule",
-        "MixturePhase",
         "MixtureReadConfig",
         "MixtureReadMode",
         "MixtureSchedule",
@@ -282,7 +281,6 @@ EXPECTED_ALL = {
     ],
     "zephon.work.curriculum": [
         "ConstantSchedule",
-        "MixturePhase",
         "MixtureSchedule",
         "PhaseConstantSchedule",
         "PhaseLinearSchedule",

@@ -12,7 +12,6 @@ from zephon.work.base import (
 )
 from zephon.work.curriculum import (
     ConstantSchedule,
-    MixturePhase,
     MixtureSchedule,
     PhaseConstantSchedule,
     PhaseLinearSchedule,
@@ -26,7 +25,6 @@ from zephon.work.token_estimation import TokenEstimation
 __all__ = [
     "ComponentOrder",
     "ConstantSchedule",
-    "MixturePhase",
     "MixtureReadConfig",
     "MixtureReadMode",
     "MixtureSchedule",

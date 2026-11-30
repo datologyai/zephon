@@ -13,8 +13,8 @@ import pytest
 from zephon.io import Dataset, InMemoryShard
 from zephon.work import (
     ConstantSchedule,
-    MixturePhase,
     MixtureSchedule,
+    MixtureSpec,
     PhaseConstantSchedule,
     PhaseLinearSchedule,
     ScheduledMixtureWorkSource,
@@ -23,7 +23,7 @@ from zephon.work import (
     WorkChunk,
     static_mixture,
 )
-from zephon.work.curriculum import _RoundTable
+from zephon.work.curriculum import CompiledStepPlan
 from zephon.work.static_mixture import LegacyFixedStrategy, _AllocationConfig
 
 
@@ -733,88 +733,186 @@ def test_static_source_points_schedules_to_the_scheduled_source() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "phases,total_steps,message",
-    [
-        (
-            [MixturePhase(step=1, proportions={"a": 1.0})],
-            10,
-            "start at step 0",
-        ),
-        (
-            [
-                MixturePhase(step=0, proportions={"a": 1.0}),
-                MixturePhase(step=0, proportions={"a": 1.0}),
-            ],
-            10,
-            "strictly increasing",
-        ),
-        (
-            [
-                MixturePhase(step=0, proportions={"a": 1.0}),
-                MixturePhase(step=5, proportions={"b": 1.0}),
-            ],
-            10,
-            "component mismatch",
-        ),
-        (
-            [MixturePhase(step=0, proportions={"a": 0.7, "b": 0.2})],
-            10,
-            "not 1.0",
-        ),
-        (
-            [MixturePhase(step=0, proportions={"a": 1.0})],
-            0,
-            "positive integer",
-        ),
-        (
-            [
-                MixturePhase(step=0, proportions={"a": 1.0}),
-                MixturePhase(step=10, proportions={"a": 1.0}),
-            ],
-            10,
-            "smaller than total_steps",
-        ),
-        (
-            [MixturePhase(step=0, proportions={"a": 1.0, "b": 0.0})],
-            10,
-            "never active",
-        ),
-    ],
-)
-def test_invalid_step_mixture_plan_is_rejected(
-    phases: list[MixturePhase], total_steps: int, message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        StepMixturePlan(phases=phases, total_steps=total_steps)
+# Both units share one input model: these run against each class.
+_CURRICULA = [
+    pytest.param(lambda **kw: MixtureSchedule(**kw), id="rounds"),
+    pytest.param(lambda **kw: StepMixturePlan(**kw, total_steps=100), id="steps"),
+]
 
 
+@pytest.mark.parametrize("build", _CURRICULA)
+def test_phases_and_schedules_request_the_same_held_mixture(build: Any) -> None:
+    phases = build(phases=[(0, {"a": 8, "b": 2}), (10, {"a": 1, "b": 3})])
+    schedules = build(
+        schedules={
+            "a": PhaseConstantSchedule([(0, 8), (10, 1)]),
+            "b": PhaseConstantSchedule([(0, 2), (10, 3)]),
+        }
+    )
+    for curriculum in (phases, schedules):
+        values = curriculum._curriculum
+        assert values.normalized_at(9) == pytest.approx((0.8, 0.2))
+        assert values.normalized_at(10) == pytest.approx((0.25, 0.75))
+
+
+@pytest.mark.parametrize("build", _CURRICULA)
+def test_curricula_accept_shorthands_and_late_first_breakpoints(build: Any) -> None:
+    curriculum = build(
+        schedules={
+            "a": 1.0,
+            "b": ConstantSchedule(1.0),
+            "c": PhaseLinearSchedule([(10, 2.0), (20, 0.0)]),
+        }
+    )._curriculum
+    # The first weight holds before the first breakpoint.
+    assert curriculum.normalized_at(0) == pytest.approx((0.25, 0.25, 0.5))
+    assert curriculum.normalized_at(15) == pytest.approx((1 / 3, 1 / 3, 1 / 3))
+    late = build(phases=[(5, {"a": 1.0, "b": 3.0}), (8, {"a": 1.0, "b": 1.0})])
+    assert late._curriculum.normalized_at(0) == pytest.approx((0.25, 0.75))
+
+
+@pytest.mark.parametrize("build", _CURRICULA)
 @pytest.mark.parametrize(
-    "phase,error,message",
+    "kwargs,error,message",
     [
-        ({"proportions": {"a": 1.0}}, ValueError, "missing 'step'"),
-        ({"step": 0}, ValueError, "missing 'proportions'"),
-        ({"step": 1.5, "proportions": {"a": 1.0}}, TypeError, "must be an integer"),
-        ({"step": 0, "proportions": {"a": True}}, TypeError, "must be a number"),
+        ({}, ValueError, "exactly one"),
+        ({"phases": [(0, {"a": 1})], "schedules": {"a": 1}}, ValueError, "exactly one"),
+        ({"phases": []}, ValueError, "at least one phase"),
+        ({"phases": {"a": 1}}, TypeError, "must be a sequence"),
+        ({"phases": [(0, {"a": 1}, "x")]}, TypeError, "pairs"),
+        ({"phases": [(0.5, {"a": 1})]}, TypeError, "must be integers"),
+        ({"phases": [(0, {"a": 1}), (0, {"a": 1})]}, ValueError, "strictly increasing"),
+        ({"phases": [(0, {"a": 1}), (5, {"b": 1})]}, ValueError, "component mismatch"),
+        ({"phases": [(0, {"a": True})]}, TypeError, "must be a number"),
+        ({"phases": [(0, {"a": -1.0})]}, ValueError, "non-negative"),
+        ({"phases": [(0, {"a": math.inf})]}, ValueError, "finite"),
+        ({"phases": [(0, {"a": 0.0, "b": 0.0})]}, ValueError, "more than zero"),
+        ({"schedules": {"a": _Eased([(0, 0.0), (4, 1.0)])}}, TypeError, "_Eased"),
         (
-            {"step": 0, "proportions": {"a": 1.0}, "name": "phase-a"},
+            {
+                "schedules": {
+                    "a": PhaseLinearSchedule([(0, 1), (2, 0), (3, 1)]),
+                    "b": PhaseConstantSchedule([(0, 0)]),
+                }
+            },
             ValueError,
-            "unknown MixturePhase fields",
+            "position 2 must have a positive",
         ),
     ],
 )
-def test_mixture_phase_rejects_malformed_payloads(
-    phase: dict, error: type[Exception], message: str
+def test_curricula_reject_invalid_inputs(
+    build: Any, kwargs: dict[str, Any], error: type[Exception], message: str
 ) -> None:
     with pytest.raises(error, match=message):
-        MixturePhase.from_dict(phase)
+        build(**kwargs)
+
+
+@pytest.mark.parametrize("build", _CURRICULA)
+def test_phase_mixtures_reuse_mixture_spec(build: Any) -> None:
+    spec = build(phases=[(0, MixtureSpec({"a": 8, "b": 2}))])
+    plain = build(phases=[(0, {"a": 8, "b": 2})])
+    assert spec == plain
+    assert spec._curriculum.normalized_at(0) == pytest.approx((0.8, 0.2))
+
+
+@pytest.mark.parametrize("build", _CURRICULA)
+def test_curricula_do_not_follow_later_edits_to_their_inputs(build: Any) -> None:
+    mixture = {"a": 0.25, "b": 0.75}
+    schedules: dict[str, Any] = {"a": 0.25, "b": 0.75}
+    by_phase = build(phases=[(0, mixture)])
+    by_schedule = build(schedules=schedules)
+    mixture["a"] = 0.75
+    schedules["a"] = 5.0
+    for curriculum in (by_phase, by_schedule):
+        assert curriculum._curriculum.normalized_at(0) == (0.25, 0.75)
+        restored = type(curriculum).from_dict(curriculum.to_dict())
+        assert restored == curriculum
+
+
+@pytest.mark.parametrize("form", ["phases", "schedules"])
+@pytest.mark.parametrize("build", _CURRICULA)
+def test_curricula_round_trip_both_forms_at_version_1(build: Any, form: str) -> None:
+    if form == "phases":
+        curriculum = build(phases=[(0, {"a": 0.3, "b": 0.7}), (8, {"a": 6, "b": 4})])
+    else:
+        curriculum = build(
+            schedules={"a": PhaseLinearSchedule([(0, 0.2), (40, 0.6)]), "b": 0.5}
+        )
+    payload = curriculum.to_dict()
+    assert payload["version"] == 1
+    assert form in payload
+    assert type(curriculum).from_dict(payload) == curriculum
+
+
+@pytest.mark.parametrize("cls", [MixtureSchedule, StepMixturePlan])
+def test_curriculum_from_dict_is_strict(cls: Any) -> None:
+    if cls is MixtureSchedule:
+        payload = MixtureSchedule(phases=[(0, {"a": 1.0})]).to_dict()
+    else:
+        payload = _two_phase_plan(8_000).to_dict()
+    for version in (True, 1.0, "1", 2):
+        with pytest.raises(ValueError, match="schema version"):
+            cls.from_dict({**payload, "version": version})
+    with pytest.raises(ValueError, match="unknown"):
+        cls.from_dict({**payload, "extra": True})
+    with pytest.raises(ValueError, match="exactly one of"):
+        cls.from_dict({**payload, "schedules": {"a": {"type": "ConstantSchedule"}}})
+
+
+def test_mixture_schedule_keeps_its_schedules_payload() -> None:
+    # Checkpoints store this payload: the schedules form must not change.
+    schedule = MixtureSchedule({"a": PhaseConstantSchedule([(0, 1.0)]), "b": 1.0})
+    assert schedule.to_dict() == {
+        "type": "MixtureSchedule",
+        "version": 1,
+        "schedules": {
+            "a": {"type": "PhaseConstantSchedule", "breakpoints": [[0, 1.0]]},
+            "b": {"type": "ConstantSchedule", "weight": 1.0},
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "kwargs,message",
+    [
+        ({"phases": [(0, {"a": 1.0})], "total_steps": 0}, "positive integer"),
+        (
+            {"phases": [(0, {"a": 1.0}), (10, {"a": 1.0})], "total_steps": 10},
+            "outside total_steps",
+        ),
+        (
+            {
+                "schedules": {"a": PhaseLinearSchedule([(0, 1), (9, 2)])},
+                "total_steps": 8,
+            },
+            "outside total_steps",
+        ),
+        (
+            {
+                "phases": [(0, {"a": 1.0})],
+                "total_steps": 8,
+                "on_misaligned_breakpoint": "exact",
+            },
+            "on_misaligned_breakpoint must be one of",
+        ),
+    ],
+)
+def test_invalid_step_plan_is_rejected(kwargs: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        StepMixturePlan(**kwargs)
+
+
+def test_linear_step_schedule_may_end_at_total_steps() -> None:
+    StepMixturePlan(
+        schedules={"a": PhaseLinearSchedule([(0, 1), (8, 2)]), "b": 1.0}, total_steps=8
+    )
 
 
 def _two_phase_plan(boundary_step: int, **kwargs: Any) -> StepMixturePlan:
     return StepMixturePlan(
         phases=[
-            MixturePhase(0, {"alpha": 0.8, "beta": 0.2}),
-            MixturePhase(boundary_step, {"alpha": 0.2, "beta": 0.8}),
+            (0, {"alpha": 0.8, "beta": 0.2}),
+            (boundary_step, {"alpha": 0.2, "beta": 0.8}),
         ],
         total_steps=80_000,
         **kwargs,
@@ -827,104 +925,175 @@ def _public(layout: dict[str, int]) -> dict[str, int]:
     return public
 
 
+_DOCS_LAYOUT = {"samples_per_step": 512, "chunk_size": 16384, "canonical_replicas": 8}
+
+
+def test_split_ends_the_round_at_a_misaligned_breakpoint() -> None:
+    # 256 steps per round, 64 records per lane per step.
+    plan = StepMixturePlan(
+        phases=[
+            (0, {"a": 1.0, "b": 0.0}),
+            (1000, {"a": 0.0, "b": 1.0}),
+            (8192, {"a": 1.0, "b": 1.0}),
+        ],
+        total_steps=80_000,
+    )
+    assert plan.on_misaligned_breakpoint == "split"
+    compiled = plan._compile(**_DOCS_LAYOUT)
+    # Steps 768-999 end round 3; 1000-1255 start round 4 on a full chunk.
+    assert compiled._chunk_size_at(2) == 16384
+    assert compiled._chunk_size_at(3) == (1000 - 768) * 64
+    assert compiled._chunk_size_at(4) == 16384
+    assert compiled.weights_at(3) == {"a": 1.0, "b": 0.0}
+    assert compiled.weights_at(4) == {"a": 0.0, "b": 1.0}
+    # 8192 - 1000 = 28 rounds and 24 steps: round 32 holds steps 8168-8191.
+    assert compiled._chunk_size_at(32) == 24 * 64
+    assert compiled.weights_at(32) == {"a": 0.0, "b": 1.0}
+    assert compiled.weights_at(33) == {"a": 0.5, "b": 0.5}
+    assert compiled._chunk_size_at(33) == 16384
+    assert compiled._varies
+    assert plan.describe(**_public(_DOCS_LAYOUT)).splitlines()[1:] == [
+        "  step 1000: splits chunk round 3, which ends early with 14848 records "
+        "per lane; round 4 starts here",
+        "  step 8192: splits chunk round 32, which ends early with 1536 records "
+        "per lane; round 33 starts here",
+    ]
+
+
+def test_split_leaves_aligned_plans_unchanged() -> None:
+    split = _two_phase_plan(8_192)._compile(**_DOCS_LAYOUT)
+    warn = _two_phase_plan(8_192, on_misaligned_breakpoint="warn")._compile(
+        **_DOCS_LAYOUT
+    )
+    assert not split.layout.has_short_rounds
+    assert split.mixtures.change_rounds() == warn.mixtures.change_rounds() == [0, 32]
+    assert split.mixtures._rows.tolist() == warn.mixtures._rows.tolist()
+
+
+def test_split_requires_lanes_to_share_each_cut_evenly() -> None:
+    with pytest.raises(ValueError, match="split evenly over 4 lanes"):
+        _two_phase_plan(3)._compile(
+            samples_per_step=3, chunk_size=8, canonical_replicas=4
+        )
+
+
 def test_describe_reports_resolution_and_blended_boundaries() -> None:
     layout = {"samples_per_step": 32, "chunk_size": 128, "canonical_replicas": 8}
-    assert _two_phase_plan(8_000).describe(**_public(layout)).splitlines() == [
+    plan = _two_phase_plan(8_000, on_misaligned_breakpoint="warn")
+    assert plan.describe(**_public(layout)).splitlines() == [
         "One chunk round is chunk_size=128 x canonical_replicas=8 = 1024 records "
         "= 32 optimizer steps of 32 records; the mixture changes once per round.",
-        "  step 8000: exact (starts chunk round 250)",
+        "  step 8000: aligned (starts chunk round 250)",
     ]
-    (blended,) = _two_phase_plan(1_000)._blended_boundaries(**layout)
-    assert (blended.first_step, blended.last_step) == (992, 1023)
-    assert blended.exact_steps == (992, 1024)
+    blended = _two_phase_plan(1_000, on_misaligned_breakpoint="warn")
+    (boundary,) = blended._blended_boundaries(**layout)
+    assert (boundary.first_step, boundary.last_step) == (992, 1023)
+    assert boundary.aligned_steps == (992, 1024)
 
 
 def test_describe_reports_fractional_steps_per_round() -> None:
     layout = {"samples_per_step": 3, "chunk_size": 2, "canonical_replicas": 2}
-    assert _two_phase_plan(7).describe(**_public(layout)).splitlines() == [
+    plan = _two_phase_plan(7, on_misaligned_breakpoint="warn")
+    assert plan.describe(**_public(layout)).splitlines() == [
         "One chunk round is chunk_size=2 x canonical_replicas=2 = 4 records "
         "= 1.33333 optimizer steps of 3 records; the mixture changes once per round.",
-        "  step 7: averaged over steps 6-7; the nearest exact steps are 4 and 8",
+        "  step 7: averaged over steps 6-7; the nearest aligned steps are 4 and 8",
     ]
 
 
-def test_nearest_exact_steps_stay_between_neighbouring_breakpoints() -> None:
+def test_describe_explains_ramp_averaging_even_when_aligned() -> None:
+    plan = StepMixturePlan(
+        schedules={"a": PhaseLinearSchedule([(0, 1.0), (64, 0.0)]), "b": 1.0},
+        total_steps=64,
+    )
+    layout = {"global_batch_size": 32, "chunk_size": 128, "canonical_replicas": 8}
+    lines = plan.describe(**layout).splitlines()
+    assert lines[1] == "  step 64: aligned (starts chunk round 2)"
+    assert "averaged over each round" in lines[-1]
+
+
+def test_aligned_step_hints_stay_between_the_components_own_breakpoints() -> None:
     plan = StepMixturePlan(
         phases=[
-            MixturePhase(0, {"a": 1.0, "b": 0.0}),
-            MixturePhase(3, {"a": 0.0, "b": 1.0}),
-            MixturePhase(5, {"a": 1.0, "b": 0.0}),
+            (0, {"a": 1.0, "b": 0.0}),
+            (3, {"a": 0.0, "b": 1.0}),
+            (5, {"a": 1.0, "b": 0.0}),
         ],
         total_steps=6,
+        on_misaligned_breakpoint="warn",
     )
     layout = {"samples_per_step": 1, "chunk_size": 4, "canonical_replicas": 1}
-    assert [b.exact_steps for b in plan._blended_boundaries(**layout)] == [(4,), (4,)]
+    assert [b.aligned_steps for b in plan._blended_boundaries(**layout)] == [(4,), (4,)]
     crowded = StepMixturePlan(
         phases=[
-            MixturePhase(0, {"a": 1.0, "b": 0.0}),
-            MixturePhase(1, {"a": 0.0, "b": 1.0}),
-            MixturePhase(2, {"a": 1.0, "b": 0.0}),
+            (0, {"a": 1.0, "b": 0.0}),
+            (1, {"a": 0.0, "b": 1.0}),
+            (2, {"a": 1.0, "b": 0.0}),
         ],
         total_steps=3,
+        on_misaligned_breakpoint="warn",
     )
     blended = crowded._blended_boundaries(**layout)
-    assert [b.exact_steps for b in blended] == [(), ()]
-    assert "no nearby step is exact" in blended[0].describe()
+    assert [b.aligned_steps for b in blended] == [(), ()]
+    assert "no nearby step is aligned" in blended[0].describe()
+    # Different components may switch together: A's hint may land on B's step.
+    separate = StepMixturePlan(
+        schedules={
+            "a": PhaseConstantSchedule([(0, 1.0), (1020, 0.0)]),
+            "b": PhaseConstantSchedule([(0, 0.5), (1024, 1.0)]),
+        },
+        total_steps=2048,
+        on_misaligned_breakpoint="warn",
+    )
+    layout = {"samples_per_step": 1, "chunk_size": 32, "canonical_replicas": 1}
+    (boundary,) = separate._blended_boundaries(**layout)
+    assert boundary.aligned_steps == (992, 1024)
 
 
-def test_exact_boundary_mode_rejects_blended_breakpoints() -> None:
+def test_error_policy_rejects_blended_breakpoints() -> None:
     layout = {"samples_per_step": 32, "chunk_size": 128, "canonical_replicas": 8}
-    _two_phase_plan(8_000, boundary="exact")._compile(**layout)
-    with pytest.raises(ValueError, match="nearest exact steps are 992 and 1024"):
-        _two_phase_plan(1_000, boundary="exact")._compile(**layout)
-    with pytest.raises(ValueError, match="pass boundary='warn'"):
-        _two_phase_plan(1_000)._compile(**layout)
+    _two_phase_plan(8_000, on_misaligned_breakpoint="error")._compile(**layout)
+    with pytest.raises(ValueError, match="nearest aligned steps are 992 and 1024"):
+        _two_phase_plan(1_000, on_misaligned_breakpoint="error")._compile(**layout)
 
 
-def test_unknown_boundary_mode_is_rejected() -> None:
-    with pytest.raises(ValueError, match="boundary must be one of"):
-        _two_phase_plan(8, boundary="average")
-
-
-def test_step_plan_boundary_round_trips() -> None:
-    plan = _two_phase_plan(1_000, boundary="warn")
-    payload = plan.to_dict()
-    assert payload["boundary"] == "warn"
-    assert StepMixturePlan.from_dict(payload).boundary == "warn"
-    assert "boundary" not in _two_phase_plan(1_000).to_dict()
-    assert _two_phase_plan(1_000).boundary == "exact"
+def test_step_plan_always_serializes_its_policy() -> None:
+    assert _two_phase_plan(1_000).to_dict()["on_misaligned_breakpoint"] == "split"
+    plan = _two_phase_plan(1_000, on_misaligned_breakpoint="warn")
+    assert StepMixturePlan.from_dict(plan.to_dict()).on_misaligned_breakpoint == "warn"
 
 
 def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
-    # Proportional ramps whose normalized sums round differently by order.
-    def plan(order: list[tuple[str, float]]) -> StepMixturePlan:
+    # Ramps whose normalized sums round differently by mapping order.
+    weights = [("c", 0.6, 1.1), ("b", 0.3, 0.7), ("a", 0.1, 0.9)]
+
+    def plan(order: list[tuple[str, float, float]]) -> StepMixturePlan:
         return StepMixturePlan(
             schedules={
-                name: PhaseLinearSchedule([(0, w), (200, w), (207, 3 * w)])
-                for name, w in order
+                name: PhaseLinearSchedule([(0, w), (200, w), (207, end)])
+                for name, w, end in order
             },
             total_steps=208,
-            boundary="warn",
+            on_misaligned_breakpoint="warn",
         )
 
     layout = {"samples_per_step": 1, "chunk_size": 5, "canonical_replicas": 1}
-    forward = plan([("c", 0.6), ("b", 0.3), ("a", 0.1)])
-    reverse = plan([("a", 0.1), ("b", 0.3), ("c", 0.6)])
+    forward, reverse = plan(weights), plan(weights[::-1])
     # A restore compares configs as dicts, so mapping order does not count.
     assert forward._checkpoint_config(**layout) == reverse._checkpoint_config(**layout)
     first, second = forward._compile(**layout), reverse._compile(**layout)
-    assert first._starts.tolist() == second._starts.tolist()
-    assert first._rows.tolist() == second._rows.tolist()
+    assert first.mixtures.change_rounds() == second.mixtures.change_rounds()
+    assert first.mixtures._rows.tolist() == second.mixtures._rows.tolist()
 
 
 # Step plans: compiled round weights against a logical-sample reference.
 
 
-def _compile(plan: StepMixturePlan) -> _RoundTable:
+def _compile(plan: StepMixturePlan) -> CompiledStepPlan:
     return plan._compile(samples_per_step=32, chunk_size=128, canonical_replicas=8)
 
 
-# Readable examples; test_matches_independent_sample_oracle covers the rest.
+# Readable examples; the sample-oracle tests cover the rest.
 @pytest.mark.parametrize(
     "schedule_type,points,expected",
     [
@@ -945,7 +1114,7 @@ def test_round_weights_average_the_steps_they_cover(
             "b": schedule_type([(step, 1 - weight) for step, weight in points]),
         },
         total_steps=64,
-        boundary="warn",
+        on_misaligned_breakpoint="warn",
     )
     result = _compile(plan)
     assert [result.weights_at(r)["a"] for r in range(len(expected))] == pytest.approx(
@@ -953,95 +1122,89 @@ def test_round_weights_average_the_steps_they_cover(
     )
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_plan_serialization_preserves_compiled_weights(version: int) -> None:
-    if version == 1:
-        plan = StepMixturePlan(
-            [
-                MixturePhase(0, {"a": 0.3, "b": 0.7}),
-                MixturePhase(8, {"a": 0.6, "b": 0.4}),
-            ],
-            total_steps=64,
-            boundary="warn",
-        )
-    else:
-        plan = StepMixturePlan(
-            schedules={
-                "a": PhaseLinearSchedule([(0, 0.2), (40, 0.6)]),
-                "b": PhaseLinearSchedule([(0, 0.8), (40, 0.4)]),
-            },
-            total_steps=64,
-            boundary="warn",
-        )
-    payload = plan.to_dict()
-    assert payload["version"] == version
-    restored = StepMixturePlan.from_dict(payload)
+def test_split_averages_only_the_shortened_interval() -> None:
+    # Ten steps per round, cut at step 15: round 1 averages steps 10-14 only.
+    plan = StepMixturePlan(
+        schedules={
+            "a": PhaseLinearSchedule([(0, 0.0), (15, 15.0), (25, 15.0)]),
+            "b": PhaseConstantSchedule([(0, 15.0), (15, 0.0)]),
+        },
+        total_steps=40,
+    )
+    compiled = plan._compile(samples_per_step=1, chunk_size=10, canonical_replicas=1)
+    # Step k requests a = k / (k + 15) of the mixture.
+    expected = sum(k / (k + 15) for k in range(10, 15)) / 5
+    assert compiled.weights_at(1)["a"] == pytest.approx(expected)
+    assert compiled._chunk_size_at(1) == 5
+    assert compiled.weights_at(2) == {"a": 1.0, "b": 0.0}
+    assert compiled._chunk_size_at(2) == 10
+
+
+def test_plan_serialization_preserves_compiled_weights() -> None:
+    plan = StepMixturePlan(
+        schedules={
+            "a": PhaseLinearSchedule([(0, 0.2), (40, 0.6)]),
+            "b": PhaseLinearSchedule([(0, 0.8), (40, 0.4)]),
+        },
+        total_steps=64,
+    )
+    restored = StepMixturePlan.from_dict(plan.to_dict())
     assert restored == plan
     restored_table, table = _compile(restored), _compile(plan)
-    assert restored_table._starts.tolist() == table._starts.tolist()
-    assert restored_table._rows.tolist() == table._rows.tolist()
+    assert restored_table.mixtures.change_rounds() == table.mixtures.change_rounds()
+    assert restored_table.mixtures._rows.tolist() == table.mixtures._rows.tolist()
 
 
 def test_large_constant_ranges_stay_sparse() -> None:
     plan = StepMixturePlan(
-        [
-            MixturePhase(0, {"a": 0.3, "b": 0.7}),
-            MixturePhase(100_000_001, {"a": 0.6, "b": 0.4}),
-        ],
+        [(0, {"a": 0.3, "b": 0.7}), (100_000_001, {"a": 0.6, "b": 0.4})],
         total_steps=200_000_000,
-        boundary="warn",
+        on_misaligned_breakpoint="warn",
     )
-    table = _compile(plan)
-    assert table._starts.tolist() == [0, 3_125_000, 3_125_001]
+    assert _compile(plan).mixtures.change_rounds() == [0, 3_125_000, 3_125_001]
 
 
-@pytest.mark.parametrize(
-    "kwargs,message",
-    [
-        (
-            {
-                "phases": [MixturePhase(0, {"a": 1})],
-                "schedules": {"a": PhaseConstantSchedule([(0, 1)])},
-            },
-            "exactly one",
-        ),
-        ({"schedules": {"a": PhaseLinearSchedule([(0, 1), (9, 2)])}}, "outside"),
-        ({"schedules": {"a": PhaseLinearSchedule([(1, 1)])}}, "start at step 0"),
-        (
-            {
-                "schedules": {
-                    "a": PhaseLinearSchedule([(0, 1), (2, 0), (3, 1)]),
-                    "b": PhaseConstantSchedule([(0, 0)]),
-                }
-            },
-            "positive finite total",
-        ),
-    ],
-    ids=["both-inputs", "past-total-steps", "late-start", "zero-total"],
-)
-def test_invalid_schedule_plans_are_rejected(
-    kwargs: dict[str, Any], message: str
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        StepMixturePlan(**kwargs, total_steps=8)
+def test_proportional_ramps_compile_to_one_mixture() -> None:
+    plan = StepMixturePlan(
+        schedules={
+            "a": PhaseLinearSchedule([(0, 1.0), (4096, 3.0)]),
+            "b": PhaseLinearSchedule([(0, 2.0), (4096, 6.0)]),
+        },
+        total_steps=4096,
+    )
+    compiled = plan._compile(samples_per_step=1024, chunk_size=16, canonical_replicas=1)
+    assert len(compiled.mixtures) == 1
+    assert compiled.weights_at(10**6) == pytest.approx({"a": 1 / 3, "b": 2 / 3})
 
 
-def test_step_plans_reject_schedule_subclasses() -> None:
-    with pytest.raises(TypeError, match="got _Eased"):
-        StepMixturePlan(
-            schedules={
-                "a": _Eased([(0, 0.0), (4, 1.0)]),
-                "b": PhaseConstantSchedule([(0, 1.0)]),
-            },
-            total_steps=8,
-        )
+def test_flat_linear_segment_compiles_as_a_hold() -> None:
+    flat = PhaseLinearSchedule([(0, 0.9), (1000, 0.9), (1001, 0.1)])
+    plan = StepMixturePlan(
+        schedules={"a": flat, "b": 0.1},
+        total_steps=2000,
+        on_misaligned_breakpoint="warn",
+    )
+    compiled = plan._compile(samples_per_step=1, chunk_size=10, canonical_replicas=1)
+    assert compiled.mixtures.change_rounds()[:2] == [0, 100]
 
 
-@pytest.mark.parametrize("version", [True, 1.0, 2.0, "2", 3])
-def test_step_plan_from_dict_requires_an_int_schema_version(version: Any) -> None:
-    payload = _two_phase_plan(8_000).to_dict()
-    with pytest.raises(ValueError, match="schema version"):
-        StepMixturePlan.from_dict({**payload, "version": version})
+def test_rounds_inside_one_step_are_compiled_in_bulk() -> None:
+    # 65536 records per step and 128 per round: 512 rounds per step. A
+    # 40,000-step ramp covers 20 million rounds but stores two rows per step.
+    plan = StepMixturePlan(
+        schedules={
+            name: PhaseLinearSchedule([(0, 1.0 + i), (40_000, 8.0 - i)])
+            for i, name in enumerate("abcdefgh")
+        },
+        total_steps=40_000,
+    )
+    compiled = plan._compile(
+        samples_per_step=65_536, chunk_size=128, canonical_replicas=1
+    )
+    assert len(compiled.mixtures) <= 40_001
+    assert compiled.weights_at(512 * 7 + 3) == pytest.approx(
+        dict(zip("abcdefgh", plan._curriculum.normalized_at(7)))
+    )
 
 
 def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
@@ -1051,33 +1214,70 @@ def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
             "b": PhaseConstantSchedule([(0, 1), (5, 100)]),
         },
         total_steps=20,
-        boundary="warn",
     )
     assert plan.peak_proportions == pytest.approx({"a": 1.4 / 2.4, "b": 100 / 101.5})
 
 
-@pytest.mark.parametrize("seed", range(200))
-def test_matches_independent_sample_oracle(seed: int) -> None:
-    rng = random.Random(seed)
-    schedules = {}
+def _random_plan(rng: random.Random, policy: str) -> StepMixturePlan:
+    schedules: dict[str, Any] = {}
     for name in ("a", "b", "c"):
-        positions = [0] + sorted(rng.sample(range(1, 15), rng.randint(1, 5)))
+        positions = sorted(rng.sample(range(0, 15), rng.randint(1, 5)))
         points = [(position, rng.randint(1, 20) / 10) for position in positions]
         schedule_type = rng.choice([PhaseConstantSchedule, PhaseLinearSchedule])
         schedules[name] = schedule_type(points)
-    samples_per_step = rng.randint(1, 13)
-    chunk_size = rng.randint(1, 9)
+    return StepMixturePlan(
+        schedules=schedules, total_steps=20, on_misaligned_breakpoint=policy
+    )
+
+
+def _reference_rounds(
+    plan: StepMixturePlan, samples_per_step: int, round_size: int, cuts: bool
+) -> list[tuple[int, int]]:
+    # Round boundaries by direct tiling: a cut ends the round in progress.
+    anchors = sorted(
+        {
+            position * samples_per_step
+            for schedule in plan._curriculum.schedules
+            for position, _ in getattr(schedule, "breakpoints", ())
+            if position > 0
+        }
+        if cuts
+        else set()
+    )
+    rounds = []
+    start = 0
+    end_of_plan = 22 * samples_per_step + 2 * round_size
+    while start < end_of_plan:
+        end = start + round_size
+        end = min([end, *(a for a in anchors if start < a < end)])
+        rounds.append((start, end))
+        start = end
+    return rounds
+
+
+@pytest.mark.parametrize("policy", ["warn", "split"])
+@pytest.mark.parametrize("seed", range(100))
+def test_matches_independent_sample_oracle(policy: str, seed: int) -> None:
+    rng = random.Random(seed)
+    plan = _random_plan(rng, policy)
     canon = rng.randint(1, 4)
-    plan = StepMixturePlan(schedules=schedules, total_steps=20, boundary="warn")
+    # Split cuts at step boundaries, which the engine keeps lane-aligned.
+    samples_per_step = (
+        canon * rng.randint(1, 4) if policy == "split" else rng.randint(1, 13)
+    )
+    chunk_size = rng.randint(1, 9)
     result = plan._compile(
         samples_per_step=samples_per_step,
         chunk_size=chunk_size,
         canonical_replicas=canon,
     )
-    length = chunk_size * canon
-    for round_index in range(math.ceil(20 * samples_per_step / length) + 2):
+    schedules = dict(zip(plan.component_names, plan._curriculum.schedules))
+    rounds = _reference_rounds(
+        plan, samples_per_step, chunk_size * canon, cuts=policy == "split"
+    )
+    for round_index, (start, end) in enumerate(rounds):
         expected = {name: [] for name in schedules}
-        for source_sample in range(round_index * length, (round_index + 1) * length):
+        for source_sample in range(start, end):
             step = source_sample // samples_per_step
             # Enumerate source-sample slots, independently of compiler splitting.
             values = {
@@ -1088,9 +1288,10 @@ def test_matches_independent_sample_oracle(seed: int) -> None:
                 expected[name].append(values[name] / denominator)
         actual = result.weights_at(round_index)
         assert actual == pytest.approx(
-            {name: math.fsum(values) / length for name, values in expected.items()},
+            {name: math.fsum(v) / (end - start) for name, v in expected.items()},
             abs=1e-12,
         )
+        assert result._chunk_size_at(round_index) * canon == end - start
         assert all(
             actual[name] <= plan.peak_proportions[name] + 1e-12 for name in schedules
         )

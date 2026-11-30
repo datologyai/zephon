@@ -1,13 +1,13 @@
 # Copyright 2025 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Curriculum schedules that change mixture weights over training.
+"""Curriculum mixtures that change over training.
 
-Schedules are evaluated per chunk round (``global_chunk_index //
-canonical_replicas``): the chunks of one round, one per canonical lane, share a
-mixture however the lanes are spread over workers and ranks. A
-:class:`StepMixturePlan` is written in optimizer steps and compiled to chunk
-rounds when the engine starts.
+A :class:`MixtureSchedule` is positioned in chunk rounds (``global_chunk_index
+// canonical_replicas``): the chunks of one round, one per canonical lane, share
+a mixture however the lanes are spread over workers and ranks. A
+:class:`StepMixturePlan` takes the same inputs positioned in optimizer steps and
+is compiled to chunk rounds when the engine starts.
 """
 
 from __future__ import annotations
@@ -15,24 +15,29 @@ from __future__ import annotations
 import math
 import numbers
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Literal, cast, final
+from typing import Any, Literal, final
 
 import numpy as np
 
+from zephon._internal.curriculum_rounds import (
+    CompiledStepPlan,
+    Pieces,
+    RoundLayout,
+    average_rounds,
+    round_records,
+)
+from zephon.work.mixture import MixtureSpec, _validate_weights
+
 __all__ = [
     "ConstantSchedule",
-    "MixturePhase",
     "MixtureSchedule",
     "PhaseConstantSchedule",
     "PhaseLinearSchedule",
     "StepMixturePlan",
 ]
-
-
-_MIXTURE_WEIGHT_SUM_TOLERANCE = 1e-8
 
 
 def _validate_finite_nonnegative(value: float, *, name: str) -> float:
@@ -246,82 +251,98 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
-class MixtureSchedule:
-    """Per-dataset weight schedules normalized together into a mixture.
+def _breakpoint_value_after(schedule: _Schedule, left: int, right: int) -> float:
+    """Raw weight just before ``right`` when no breakpoint lies in ``(left, right)``.
 
-    Each component is a :class:`ConstantSchedule`, :class:`PhaseConstantSchedule`
-    or :class:`PhaseLinearSchedule`; plain numbers are wrapped in
-    :class:`ConstantSchedule`. Positions are chunk rounds. Every position must
-    have a positive total weight; this is checked on construction.
+    The affine continuation of the segment that starts at ``left``: a linear
+    schedule reaches its value at ``right``; the others hold their value.
+    """
+    if isinstance(schedule, PhaseLinearSchedule):
+        return schedule.value(right)
+    return schedule.value(left)
+
+
+def _normalize(raw: Sequence[float], *, position: int, unit: str) -> tuple[float, ...]:
+    # fsum: plain float sum() rounds differently from Python 3.12 on.
+    total = math.fsum(raw)
+    if not math.isfinite(total) or total <= 0.0:
+        raise ValueError(
+            f"mixture weights at {unit} position {position} must have a positive "
+            f"finite total, got {total}"
+        )
+    return tuple(weight / total for weight in raw)
+
+
+# Relative tolerance for treating a segment's mixture as constant. Proportional
+# interpolations (1 -> 3 and 2 -> 6) normalize to the same mixture up to rounding.
+_SAME_MIXTURE_REL_TOL = 1e-12
+
+
+def _same_mixture(left: Sequence[float], right: Sequence[float]) -> bool:
+    return all(
+        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL, abs_tol=1e-15)
+        for a, b in zip(left, right)
+    )
+
+
+@dataclass(frozen=True)
+class _Curriculum:
+    """Validated curriculum input, shared by both position units.
+
+    ``schedules`` holds one schedule per component in ``names`` order; a phase
+    input is stored both as its phases (for serialization) and as the
+    equivalent :class:`PhaseConstantSchedule` per component.
     """
 
-    def __init__(self, schedules: Mapping[str, _Schedule | float]) -> None:
-        if not schedules:
-            raise ValueError("MixtureSchedule requires at least one component")
-        parsed: dict[str, _Schedule] = {}
-        for name, raw in schedules.items():
-            if not isinstance(name, str):
-                raise TypeError(
-                    f"MixtureSchedule component names must be strings, got {name!r}"
-                )
-            if not name:
-                raise ValueError("MixtureSchedule component names must be non-empty")
-            if isinstance(raw, _SCHEDULE_TYPES):
-                # Peak bounds, serialization and step-plan compilation all rely
-                # on these exact piecewise-constant and piecewise-linear shapes.
-                if type(raw) not in _SCHEDULE_TYPES:
-                    raise TypeError(
-                        f"MixtureSchedule component {name!r} is a "
-                        + f"{type(raw).__name__}; subclasses of the built-in "
-                        + "schedules are not supported"
-                    )
-                parsed[name] = raw
-            elif isinstance(raw, numbers.Real) and not isinstance(raw, bool):
-                parsed[name] = ConstantSchedule(raw)
-            else:
-                raise TypeError(
-                    f"MixtureSchedule component {name!r} must be a number, "
-                    "ConstantSchedule, PhaseConstantSchedule or PhaseLinearSchedule, "
-                    f"got {type(raw).__name__}"
-                )
-        self._schedules = parsed
-        self._peaks, self._varies = self._scan()
+    unit: str
+    names: tuple[str, ...]
+    schedules: tuple[_Schedule, ...]
+    phases: tuple[tuple[int, tuple[float, ...]], ...] | None
+    peaks: tuple[float, ...] = field(init=False, compare=False)
+    varies: bool = field(init=False, compare=False)
 
-    @property
-    def component_names(self) -> tuple[str, ...]:
-        """Component names in insertion order."""
-        return tuple(self._schedules)
+    def __post_init__(self) -> None:
+        peaks, varies = self._scan()
+        object.__setattr__(self, "peaks", peaks)
+        object.__setattr__(self, "varies", varies)
 
-    def weights_at(self, chunk_round: int) -> dict[str, float]:
-        """Return the normalized mixture at ``chunk_round``."""
-        return dict(zip(self._schedules, self._normalized_at(chunk_round)))
-
-    def _normalized_at(self, position: int) -> tuple[float, ...]:
-        raw = tuple(schedule.value(position) for schedule in self._schedules.values())
-        # fsum: plain float sum() rounds differently from Python 3.12 on.
-        total = math.fsum(raw)
-        if not math.isfinite(total) or total <= 0.0:
-            raise ValueError(
-                f"MixtureSchedule weights at position {position} must have a "
-                f"positive finite total, got {total}"
-            )
-        return tuple(weight / total for weight in raw)
-
-    def max_weight(self, name: str) -> float:
-        """Return the largest normalized weight ``name`` reaches."""
-        return self._peaks[name]
-
-    def _final_round(self) -> int:
-        """The position from which the mixture no longer changes."""
-        return max(
-            max(_breakpoint_positions(schedule))
-            for schedule in self._schedules.values()
+    def normalized_at(self, position: int) -> tuple[float, ...]:
+        return _normalize(
+            [schedule.value(position) for schedule in self.schedules],
+            position=position,
+            unit=self.unit,
         )
 
-    def _scan(self) -> tuple[dict[str, float], bool]:
+    def breakpoints(self) -> tuple[int, ...]:
+        """Every component's breakpoint positions, merged, with 0."""
+        return tuple(
+            sorted(
+                {0}.union(
+                    *(_breakpoint_positions(schedule) for schedule in self.schedules)
+                )
+            )
+        )
+
+    def is_constant_between(self, left: int, right: int) -> bool:
+        """Whether the mixture stays the same from ``left`` up to ``right``.
+
+        Decided from the segment's end weights, not by evaluating every
+        position: between merged breakpoints every raw weight is affine, so
+        the mixture is constant exactly when it matches at both ends.
+        """
+        start = [schedule.value(left) for schedule in self.schedules]
+        end = [_breakpoint_value_after(s, left, right) for s in self.schedules]
+        if start == end:
+            return True
+        return _same_mixture(
+            _normalize(start, position=left, unit=self.unit),
+            _normalize(end, position=right, unit=self.unit),
+        )
+
+    def _scan(self) -> tuple[tuple[float, ...], bool]:
         """Each component's peak normalized weight, and whether any weight changes."""
         positions: set[int] = {0}
-        for schedule in self._schedules.values():
+        for schedule in self.schedules:
             breakpoints = _breakpoint_positions(schedule)
             positions.update(breakpoints)
             positions.update(p - 1 for p in breakpoints if p > 0)
@@ -330,100 +351,278 @@ class MixtureSchedule:
         # last position before a jump. The total is affine there too, so a
         # positive total at every scanned position holds at every position, and
         # equal mixtures at both ends of an interval hold across it.
-        peaks = dict.fromkeys(self._schedules, 0.0)
+        peaks = [0.0] * len(self.names)
         first: tuple[float, ...] | None = None
         varies = False
         for position in sorted(positions):
-            normalized = self._normalized_at(position)
+            normalized = self.normalized_at(position)
             if first is None:
                 first = normalized
             varies = varies or normalized != first
-            for name, weight in zip(self._schedules, normalized):
-                peaks[name] = max(peaks[name], weight)
-        return peaks, varies
+            peaks = [max(peak, weight) for peak, weight in zip(peaks, normalized)]
+        return tuple(peaks), varies
+
+    def to_payload(self) -> dict[str, Any]:
+        if self.phases is not None:
+            return {
+                "phases": [
+                    [position, dict(zip(self.names, weights))]
+                    for position, weights in self.phases
+                ]
+            }
+        return {
+            "schedules": {
+                name: schedule.to_dict()
+                for name, schedule in zip(self.names, self.schedules)
+            }
+        }
+
+
+def _parse_position(position: Any, *, owner: str, unit: str) -> int:
+    if isinstance(position, bool) or not isinstance(position, int):
+        raise TypeError(f"{owner} {unit} positions must be integers, got {position!r}")
+    if position < 0:
+        raise ValueError(
+            f"{owner} {unit} positions must be non-negative, got {position}"
+        )
+    return position
+
+
+def _parse_phases(
+    phases: Any, *, owner: str, unit: str
+) -> tuple[tuple[str, ...], tuple[tuple[int, tuple[float, ...]], ...]]:
+    if isinstance(phases, (str, bytes, Mapping)) or not isinstance(phases, Sequence):
+        raise TypeError(f"{owner} phases must be a sequence, got {phases!r}")
+    if not phases:
+        raise ValueError(f"{owner} requires at least one phase")
+    parsed: list[tuple[int, dict[str, float]]] = []
+    for entry in phases:
+        if (
+            isinstance(entry, (str, bytes))
+            or not isinstance(entry, Sequence)
+            or len(entry) != 2
+        ):
+            raise TypeError(
+                f"{owner} phases must be ({unit}, mixture) pairs, got {entry!r}"
+            )
+        raw_position, mixture = entry
+        position = _parse_position(raw_position, owner=owner, unit=unit)
+        if isinstance(mixture, MixtureSpec):
+            mixture = mixture.weights
+        weights = _validate_weights(
+            mixture, owner=f"{owner} phase at {unit} {position}", allow_zero=True
+        )
+        if parsed and position <= parsed[-1][0]:
+            raise ValueError(f"{owner} phase {unit}s must be strictly increasing")
+        if parsed and set(weights) != set(parsed[0][1]):
+            expected = set(parsed[0][1])
+            raise ValueError(
+                f"{owner} phase at {unit} {position} has component mismatch: "
+                f"missing={sorted(expected - set(weights))}, "
+                f"extra={sorted(set(weights) - expected)}"
+            )
+        parsed.append((position, weights))
+    names = tuple(parsed[0][1])
+    return names, tuple(
+        (position, tuple(weights[name] for name in names))
+        for position, weights in parsed
+    )
+
+
+def _parse_schedules(schedules: Any, *, owner: str) -> dict[str, _Schedule]:
+    if not isinstance(schedules, Mapping):
+        raise TypeError(f"{owner} schedules must be a mapping, got {schedules!r}")
+    if not schedules:
+        raise ValueError(f"{owner} requires at least one component")
+    parsed: dict[str, _Schedule] = {}
+    for name, raw in schedules.items():
+        if not isinstance(name, str):
+            raise TypeError(f"{owner} component names must be strings, got {name!r}")
+        if not name:
+            raise ValueError(f"{owner} component names must be non-empty")
+        if isinstance(raw, _SCHEDULE_TYPES):
+            # Peak bounds, serialization and step-plan compilation all rely
+            # on these exact piecewise-constant and piecewise-linear shapes.
+            if type(raw) not in _SCHEDULE_TYPES:
+                raise TypeError(
+                    f"{owner} component {name!r} is a {type(raw).__name__}; "
+                    "subclasses of the built-in schedules are not supported"
+                )
+            parsed[name] = raw
+        elif isinstance(raw, numbers.Real) and not isinstance(raw, bool):
+            parsed[name] = ConstantSchedule(raw)
+        else:
+            raise TypeError(
+                f"{owner} component {name!r} must be a number, ConstantSchedule, "
+                f"PhaseConstantSchedule or PhaseLinearSchedule, got {type(raw).__name__}"
+            )
+    return parsed
+
+
+def _build_curriculum(
+    *, owner: str, unit: str, schedules: Any, phases: Any
+) -> _Curriculum:
+    if (schedules is None) == (phases is None):
+        raise ValueError(f"{owner}: supply exactly one of schedules and phases")
+    if phases is not None:
+        names, parsed_phases = _parse_phases(phases, owner=owner, unit=unit)
+        curriculum = _Curriculum(
+            unit=unit,
+            names=names,
+            schedules=tuple(
+                PhaseConstantSchedule(
+                    [(position, weights[i]) for position, weights in parsed_phases]
+                )
+                for i in range(len(names))
+            ),
+            phases=parsed_phases,
+        )
+    else:
+        parsed = _parse_schedules(schedules, owner=owner)
+        curriculum = _Curriculum(
+            unit=unit,
+            names=tuple(parsed),
+            schedules=tuple(parsed.values()),
+            phases=None,
+        )
+    return curriculum
+
+
+def _curriculum_from_payload(
+    payload: Mapping[str, Any], *, owner: str, unit: str
+) -> _Curriculum:
+    if "schedules" in payload:
+        serialized = payload["schedules"]
+        if not isinstance(serialized, Mapping):
+            raise TypeError(f"{owner} schedules must be a mapping, got {serialized!r}")
+        return _build_curriculum(
+            owner=owner,
+            unit=unit,
+            schedules={
+                name: _schedule_from_dict(sub) for name, sub in serialized.items()
+            },
+            phases=None,
+        )
+    return _build_curriculum(
+        owner=owner, unit=unit, schedules=None, phases=payload["phases"]
+    )
+
+
+def _check_payload_fields(
+    state: Any, type_name: str, *, required: Iterable[str], optional: Iterable[str]
+) -> Mapping[str, Any]:
+    """Check a versioned curriculum payload holding exactly one input form."""
+    if not isinstance(state, Mapping):
+        raise TypeError(f"{type_name} payload must be a mapping, got {state!r}")
+    if state.get("type") != type_name:
+        raise ValueError(
+            f"expected a {type_name} payload, got type={state.get('type')!r}"
+        )
+    version = state.get("version")
+    # Exact type: True and 1.0 compare equal to 1.
+    if type(version) is not int or version != 1:
+        raise ValueError(f"Unsupported {type_name} schema version {version!r}")
+    forms = [key for key in ("schedules", "phases") if key in state]
+    if len(forms) != 1:
+        raise ValueError(f"{type_name} payload needs exactly one of schedules, phases")
+    required = {"type", "version", *required, *forms}
+    unknown = sorted(set(state) - required - set(optional))
+    if unknown:
+        raise ValueError(f"unknown {type_name} fields: {unknown}")
+    missing = sorted(required - set(state))
+    if missing:
+        raise ValueError(f"{type_name} payload is missing {missing}")
+    return state
+
+
+_Phases = Sequence[tuple[int, Mapping[str, float] | MixtureSpec]]
+
+
+class MixtureSchedule:
+    """A mixture that changes over chunk rounds.
+
+    Give either ``schedules``, one :class:`ConstantSchedule`,
+    :class:`PhaseConstantSchedule` or :class:`PhaseLinearSchedule` per dataset
+    (plain numbers are wrapped in :class:`ConstantSchedule`) normalized
+    together at every round, or ``phases``, ``(round, mixture)`` pairs that each
+    hold a complete mixture until the next phase. Weights are relative: they
+    are normalized at every round. Before the first breakpoint the first
+    weights hold, and after the last the last ones do.
+
+    Every round must have a positive total weight; this is checked on
+    construction.
+    """
+
+    def __init__(
+        self,
+        schedules: Mapping[str, _Schedule | float] | None = None,
+        *,
+        phases: _Phases | None = None,
+    ) -> None:
+        self._curriculum = _build_curriculum(
+            owner="MixtureSchedule",
+            unit="chunk round",
+            schedules=schedules,
+            phases=phases,
+        )
+
+    @property
+    def component_names(self) -> tuple[str, ...]:
+        """Component names in insertion order."""
+        return self._curriculum.names
+
+    def weights_at(self, chunk_round: int) -> dict[str, float]:
+        """Return the normalized mixture at ``chunk_round``."""
+        curriculum = self._curriculum
+        return dict(zip(curriculum.names, curriculum.normalized_at(chunk_round)))
+
+    def max_weight(self, name: str) -> float:
+        """Return the largest normalized weight ``name`` reaches."""
+        return self._curriculum.peaks[self._curriculum.names.index(name)]
+
+    @property
+    def _varies(self) -> bool:
+        return self._curriculum.varies
+
+    def _final_round(self) -> int:
+        """The position from which the mixture no longer changes."""
+        return self._curriculum.breakpoints()[-1]
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
             "type": "MixtureSchedule",
             "version": 1,
-            "schedules": {
-                name: schedule.to_dict() for name, schedule in self._schedules.items()
-            },
+            **self._curriculum.to_payload(),
         }
 
     @classmethod
     def from_dict(cls, state: Mapping[str, Any]) -> MixtureSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _payload(state, "MixtureSchedule", required=("version", "schedules"))
-        version = payload["version"]
-        # Exact type: True and 1.0 compare equal to 1.
-        if type(version) is not int or version != 1:
-            raise ValueError(
-                f"Unsupported MixtureSchedule schema version {payload['version']!r}"
-            )
-        schedules = payload["schedules"]
-        if not isinstance(schedules, Mapping):
-            raise TypeError(
-                f"MixtureSchedule schedules must be a mapping, got {schedules!r}"
-            )
-        return cls({name: _schedule_from_dict(sub) for name, sub in schedules.items()})
+        payload = _check_payload_fields(
+            state, "MixtureSchedule", required=(), optional=()
+        )
+        schedule = cls.__new__(cls)
+        schedule._curriculum = _curriculum_from_payload(
+            payload, owner="MixtureSchedule", unit="chunk round"
+        )
+        return schedule
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MixtureSchedule):
+            return NotImplemented
+        return self._curriculum == other._curriculum
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"MixtureSchedule.from_dict({self.to_dict()!r})"
 
 
-@dataclass(frozen=True)
-class MixturePhase:
-    """A complete mixture and the optimizer step where it becomes active."""
-
-    step: int
-    proportions: Mapping[str, float]
-
-    def __post_init__(self) -> None:
-        if isinstance(self.step, bool) or not isinstance(self.step, int):
-            raise TypeError(f"phase step must be an integer, got {self.step!r}")
-        if self.step < 0:
-            raise ValueError(f"phase step must be non-negative, got {self.step}")
-        if not isinstance(self.proportions, Mapping):
-            raise TypeError(
-                f"phase proportions must be a mapping, got {self.proportions!r}"
-            )
-        if not self.proportions:
-            raise ValueError("phase proportions must be non-empty")
-        parsed: dict[str, float] = {}
-        for name, raw_weight in self.proportions.items():
-            if not isinstance(name, str):
-                raise TypeError(f"phase component names must be strings, got {name!r}")
-            if not name:
-                raise ValueError("phase component names must be non-empty")
-            parsed[name] = _validate_finite_nonnegative(
-                raw_weight, name=f"phase weight for component '{name}'"
-            )
-        object.__setattr__(self, "proportions", parsed)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"step": self.step, "proportions": dict(self.proportions)}
-
-    @classmethod
-    def from_dict(cls, state: Mapping[str, Any]) -> MixturePhase:
-        if not isinstance(state, Mapping):
-            raise TypeError(f"MixturePhase payload must be a mapping, got {state!r}")
-        unknown = sorted(set(state) - {"step", "proportions"})
-        if unknown:
-            raise ValueError(
-                f"unknown MixturePhase fields {unknown}; expected 'step' and "
-                "'proportions'"
-            )
-        if "step" not in state:
-            raise ValueError("MixturePhase is missing 'step'")
-        if "proportions" not in state:
-            raise ValueError("MixturePhase is missing 'proportions'")
-        return cls(step=state["step"], proportions=state["proportions"])
-
-
-_StepSchedule = PhaseConstantSchedule | PhaseLinearSchedule
-_STEP_SCHEDULE_TYPES = (PhaseConstantSchedule, PhaseLinearSchedule)
-_BoundaryMode = Literal["warn", "exact"]
-_BOUNDARY_MODES = ("warn", "exact")
+_MisalignedPolicy = Literal["split", "warn", "error"]
+_MISALIGNED_POLICIES = ("split", "warn", "error")
 _LISTED_BOUNDARIES = 10
+_STEP_BLOCK = 1 << 15
 
 
 def _list_blended(blended: Sequence[_BlendedBoundary]) -> str:
@@ -433,90 +632,82 @@ def _list_blended(blended: Sequence[_BlendedBoundary]) -> str:
     return "".join(f"\n  {line}" for line in shown)
 
 
-@dataclass(frozen=True, init=False)
 class StepMixturePlan:
     """A predetermined curriculum in optimizer steps.
 
-    Supply exactly one of ``phases`` (complete mixtures, each held until the
-    next) or ``schedules`` (one :class:`PhaseConstantSchedule` or
-    :class:`PhaseLinearSchedule` per dataset, positioned in optimizer steps and
-    normalized together at every step). Pass it as
-    ``StaticMixtureWorkSource(mixture=plan)`` and give the pipeline the
-    trainer's ``global_batch_size``. ``total_steps`` bounds the plan; it does
-    not stop iteration.
+    Takes the same inputs as :class:`MixtureSchedule`, positioned in optimizer
+    steps: either per-dataset ``schedules`` or complete-mixture ``phases``.
+    The two forms request different mixtures between breakpoints: phases
+    ``[(0, {"a": 0.8, "b": 0.2}), (1000, {"a": 0.2, "b": 0.8})]`` request 80/20
+    at step 500, while linear schedules through the same points request 50/50.
+    ``total_steps`` bounds the plan; it does not stop iteration.
 
-    The mixture changes once per chunk round. With ``boundary="exact"`` (the
-    default) a breakpoint that falls inside a round stops the pipeline from
-    starting, and the error names the nearest exact steps. ``"warn"`` averages
-    such a breakpoint over its round and logs a warning instead.
-    :meth:`describe` shows where every breakpoint lands.
+    Pass it as ``ScheduledMixtureWorkSource(schedule=plan)`` and give the
+    pipeline the trainer's ``global_batch_size``. At start the plan is compiled
+    to chunk rounds of ``chunk_size * canonical_replicas`` records, and each
+    round mixes the average of the mixtures its steps request. Constant
+    stretches therefore come out exactly, while a linear interpolation advances
+    once per round, in a staircase.
+
+    ``on_misaligned_breakpoint`` decides what happens to a breakpoint that falls
+    inside a round. ``"split"`` (the default) ends that round early at the
+    breakpoint, giving every lane a shorter chunk, and starts full rounds again
+    from there, so no round mixes steps from both sides of a breakpoint.
+    ``"warn"`` keeps every round full and averages the breakpoint over its
+    round, logging a warning. ``"error"`` refuses to start and names the
+    nearest aligned steps. :meth:`describe` shows where every breakpoint lands.
     """
-
-    phases: tuple[MixturePhase, ...]
-    total_steps: int
-    schedules: Mapping[str, _StepSchedule] | None
-    boundary: _BoundaryMode
-    _step_schedule: MixtureSchedule = field(repr=False, compare=False)
 
     def __init__(
         self,
-        phases: Sequence[MixturePhase | Mapping[str, Any]] | None = None,
+        phases: _Phases | None = None,
         *,
+        schedules: Mapping[str, _Schedule | float] | None = None,
         total_steps: int,
-        schedules: Mapping[str, _StepSchedule] | None = None,
-        boundary: _BoundaryMode = "exact",
+        on_misaligned_breakpoint: _MisalignedPolicy = "split",
     ) -> None:
-        if boundary not in _BOUNDARY_MODES:
+        if on_misaligned_breakpoint not in _MISALIGNED_POLICIES:
             raise ValueError(
-                f"boundary must be one of {_BOUNDARY_MODES}, got {boundary!r}"
+                f"on_misaligned_breakpoint must be one of {_MISALIGNED_POLICIES}, "
+                f"got {on_misaligned_breakpoint!r}"
             )
         _validate_positive_int(total_steps, name="total_steps")
-        if (phases is None) == (schedules is None):
-            raise ValueError("supply exactly one of phases and schedules")
-        if schedules is not None:
-            parsed_schedules = _validate_step_schedules(schedules, total_steps)
-            parsed_phases: tuple[MixturePhase, ...] = ()
-        else:
-            assert phases is not None
-            parsed_phases = _validate_phases(phases, total_steps)
-            parsed_schedules = None
-        step_schedule = MixtureSchedule(
-            parsed_schedules
-            if parsed_schedules is not None
-            else {
-                name: PhaseConstantSchedule(
-                    [(phase.step, phase.proportions[name]) for phase in parsed_phases]
+        curriculum = _build_curriculum(
+            owner="StepMixturePlan", unit="step", schedules=schedules, phases=phases
+        )
+        for name, schedule in zip(curriculum.names, curriculum.schedules):
+            last = _breakpoint_positions(schedule)[-1]
+            # An interpolation may end exactly at total_steps; a phase cannot start there.
+            if last > total_steps or (
+                not isinstance(schedule, PhaseLinearSchedule) and last == total_steps
+            ):
+                raise ValueError(
+                    f"StepMixturePlan breakpoint at step {last} for {name!r} is "
+                    f"outside total_steps={total_steps}"
                 )
-                for name in parsed_phases[0].proportions
-            }
-        )
-        never_active = sorted(
-            name
-            for name in step_schedule.component_names
-            if step_schedule.max_weight(name) <= 0.0
-        )
-        if never_active:
-            raise ValueError(
-                "StepMixturePlan components must be active at some step; "
-                f"never active: {never_active}"
-            )
-        object.__setattr__(self, "phases", parsed_phases)
-        object.__setattr__(self, "total_steps", total_steps)
-        object.__setattr__(self, "schedules", parsed_schedules)
-        object.__setattr__(self, "boundary", boundary)
-        object.__setattr__(self, "_step_schedule", step_schedule)
+        self._curriculum = curriculum
+        self._total_steps = total_steps
+        self._policy: _MisalignedPolicy = on_misaligned_breakpoint
+
+    @property
+    def total_steps(self) -> int:
+        """Optimizer steps the plan covers."""
+        return self._total_steps
+
+    @property
+    def on_misaligned_breakpoint(self) -> _MisalignedPolicy:
+        """What compilation does with a breakpoint that falls inside a round."""
+        return self._policy
 
     @property
     def component_names(self) -> tuple[str, ...]:
         """Dataset names in the plan."""
-        return self._step_schedule.component_names
+        return self._curriculum.names
 
     @property
     def peak_proportions(self) -> dict[str, float]:
         """Largest normalized proportion each component reaches at any step."""
-        return {
-            name: self._step_schedule.max_weight(name) for name in self.component_names
-        }
+        return dict(zip(self._curriculum.names, self._curriculum.peaks))
 
     def validate_for(self, components: Sequence[str]) -> None:
         """Raise unless the plan names exactly ``components``."""
@@ -536,156 +727,174 @@ class StepMixturePlan:
         _validate_positive_int(global_batch_size, name="global_batch_size")
         _validate_positive_int(chunk_size, name="chunk_size")
         _validate_positive_int(canonical_replicas, name="canonical_replicas")
-        samples_per_step = global_batch_size
-        samples_per_round = chunk_size * canonical_replicas
-        steps_per_round = Fraction(samples_per_round, samples_per_step)
-        blended = {
-            b.step: b
-            for b in self._blended_boundaries(
-                samples_per_step=samples_per_step,
-                chunk_size=chunk_size,
-                canonical_replicas=canonical_replicas,
-            )
+        layout_args = {
+            "samples_per_step": global_batch_size,
+            "chunk_size": chunk_size,
+            "canonical_replicas": canonical_replicas,
         }
+        per_round = round_records(chunk_size, canonical_replicas)
+        steps_per_round = Fraction(per_round, global_batch_size)
         lines = [
             f"One chunk round is chunk_size={chunk_size} x canonical_replicas="
-            f"{canonical_replicas} = {samples_per_round} records = "
-            f"{float(steps_per_round):g} optimizer steps of {samples_per_step} "
+            f"{canonical_replicas} = {per_round} records = "
+            f"{float(steps_per_round):g} optimizer steps of {global_batch_size} "
             "records; the mixture changes once per round."
         ]
-        for step in self._breakpoint_steps():
-            if step in blended:
-                lines.append(f"  {blended[step].describe()}")
-            else:
-                chunk_round = step * samples_per_step // samples_per_round
-                lines.append(f"  step {step}: exact (starts chunk round {chunk_round})")
+        if self._policy == "split":
+            layout = self._layout(**layout_args)
+            short = dict(layout.short_rounds())
+            for step in self._breakpoint_steps():
+                (chunk_round,) = layout.round_of(
+                    np.asarray([step * global_batch_size], dtype=np.int64)
+                ).tolist()
+                if chunk_round - 1 in short:
+                    lines.append(
+                        f"  step {step}: splits chunk round {chunk_round - 1}, which "
+                        f"ends early with {short[chunk_round - 1]} records per lane; "
+                        f"round {chunk_round} starts here"
+                    )
+                else:
+                    lines.append(
+                        f"  step {step}: aligned (starts chunk round {chunk_round})"
+                    )
+        else:
+            blended = {b.step: b for b in self._blended_boundaries(**layout_args)}
+            for step in self._breakpoint_steps():
+                if step in blended:
+                    lines.append(f"  {blended[step].describe()}")
+                else:
+                    chunk_round = step * global_batch_size // per_round
+                    lines.append(
+                        f"  step {step}: aligned (starts chunk round {chunk_round})"
+                    )
+        if self._has_interpolation():
+            lines.append(
+                "Linear segments are averaged over each round they cover, so the "
+                "mixture follows them once per round."
+            )
         return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
-        if self.schedules is not None:
-            payload: dict[str, Any] = {
-                "type": "StepMixturePlan",
-                "version": 2,
-                "total_steps": self.total_steps,
-                "schedules": {
-                    name: schedule.to_dict()
-                    for name, schedule in self.schedules.items()
-                },
-            }
-        else:
-            payload = {
-                "type": "StepMixturePlan",
-                "version": 1,
-                "total_steps": self.total_steps,
-                "phases": [phase.to_dict() for phase in self.phases],
-            }
-        if self.boundary != "exact":
-            payload["boundary"] = self.boundary
-        return payload
+        return {
+            "type": "StepMixturePlan",
+            "version": 1,
+            "total_steps": self._total_steps,
+            "on_misaligned_breakpoint": self._policy,
+            **self._curriculum.to_payload(),
+        }
 
     @classmethod
     def from_dict(cls, state: Mapping[str, Any]) -> StepMixturePlan:
         """Rebuild a plan from :meth:`to_dict` output."""
-        if not isinstance(state, Mapping):
-            raise TypeError(f"StepMixturePlan payload must be a mapping, got {state!r}")
-        if state.get("type", "StepMixturePlan") != "StepMixturePlan":
-            raise ValueError(
-                f"Expected StepMixturePlan payload, got type={state.get('type')!r}"
-            )
-        version = state.get("version", 1)
-        # Exact type: True and 1.0 compare equal to 1.
-        if type(version) is not int or version not in (1, 2):
-            raise ValueError(f"Unsupported StepMixturePlan schema version {version!r}")
-        input_key = "phases" if version == 1 else "schedules"
-        known = {"type", "version", "total_steps", "boundary", input_key}
-        unknown = sorted(set(state) - known)
-        if unknown:
-            raise ValueError(f"unknown StepMixturePlan fields: {unknown}")
-        if "total_steps" not in state:
-            raise ValueError("StepMixturePlan is missing 'total_steps'")
-        if version == 2:
-            serialized = state.get("schedules")
+        payload = _check_payload_fields(
+            state,
+            "StepMixturePlan",
+            required=("total_steps", "on_misaligned_breakpoint"),
+            optional=(),
+        )
+        form = "phases" if "phases" in payload else "schedules"
+        if form == "schedules":
+            serialized = payload["schedules"]
             if not isinstance(serialized, Mapping):
                 raise TypeError(
                     f"StepMixturePlan schedules must be a mapping, got {serialized!r}"
                 )
-            schedules: dict[str, _StepSchedule] = {}
-            for name, payload in serialized.items():
-                schedule = _schedule_from_dict(payload)
-                if not isinstance(schedule, _STEP_SCHEDULE_TYPES):
-                    raise ValueError(
-                        "step plans require PhaseConstantSchedule or PhaseLinearSchedule"
-                    )
-                schedules[name] = schedule
-            return cls(
-                schedules=schedules,
-                total_steps=state["total_steps"],
-                boundary=state.get("boundary", "exact"),
-            )
-        phases = state.get("phases")
-        if not isinstance(phases, Sequence) or isinstance(phases, (str, bytes)):
-            raise TypeError(
-                f"StepMixturePlan phases must be a sequence, got {phases!r}"
-            )
+            inputs: dict[str, Any] = {
+                "schedules": {
+                    name: _schedule_from_dict(sub) for name, sub in serialized.items()
+                }
+            }
+        else:
+            inputs = {"phases": payload["phases"]}
         return cls(
-            phases=[MixturePhase.from_dict(phase) for phase in phases],
-            total_steps=state["total_steps"],
-            boundary=state.get("boundary", "exact"),
+            **inputs,
+            total_steps=payload["total_steps"],
+            on_misaligned_breakpoint=payload["on_misaligned_breakpoint"],
         )
 
-    def _breakpoint_steps(self) -> tuple[int, ...]:
-        if self.schedules is None:
-            return tuple(phase.step for phase in self.phases[1:])
-        return tuple(
-            sorted(
-                {
-                    position
-                    for schedule in self.schedules.values()
-                    for position, _ in schedule.breakpoints
-                    if position > 0
-                }
-            )
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, StepMixturePlan):
+            return NotImplemented
+        return (
+            self._curriculum == other._curriculum
+            and self._total_steps == other._total_steps
+            and self._policy == other._policy
         )
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"StepMixturePlan.from_dict({self.to_dict()!r})"
+
+    def _breakpoint_steps(self) -> tuple[int, ...]:
+        return tuple(step for step in self._curriculum.breakpoints() if step > 0)
+
+    def _has_interpolation(self) -> bool:
+        steps = self._curriculum.breakpoints()
+        return any(
+            not self._curriculum.is_constant_between(left, right)
+            for left, right in zip(steps, steps[1:])
+        )
+
+    def _neighbours(self, step: int) -> tuple[int, int]:
+        """Open bounds on moving ``step`` without passing its own components' breakpoints."""
+        lower, upper = -1, self._total_steps
+        for schedule in self._curriculum.schedules:
+            positions = _breakpoint_positions(schedule)
+            if step not in positions:
+                continue
+            index = positions.index(step)
+            if index:
+                lower = max(lower, positions[index - 1])
+            if index + 1 < len(positions):
+                upper = min(upper, positions[index + 1])
+        return lower, upper
 
     def _blended_boundaries(
         self, *, samples_per_step: int, chunk_size: int, canonical_replicas: int
     ) -> tuple[_BlendedBoundary, ...]:
-        samples_per_round = chunk_size * canonical_replicas
-        quantum = samples_per_round // math.gcd(samples_per_round, samples_per_step)
-        steps = self._breakpoint_steps()
+        """Breakpoints inside a full-size round, for ``"warn"`` and ``"error"``."""
+        per_round = round_records(chunk_size, canonical_replicas)
+        quantum = per_round // math.gcd(per_round, samples_per_step)
         blended = []
-        for index, step in enumerate(steps):
-            chunk_round, offset = divmod(step * samples_per_step, samples_per_round)
+        for step in self._breakpoint_steps():
+            chunk_round, offset = divmod(step * samples_per_step, per_round)
             if not offset:
                 continue
-            first = Fraction(chunk_round * samples_per_round, samples_per_step)
-            last = Fraction((chunk_round + 1) * samples_per_round, samples_per_step)
-            # Suggest only steps that keep the breakpoints in order and in the plan.
-            lower = steps[index - 1] if index else 0
-            upper = steps[index + 1] if index + 1 < len(steps) else self.total_steps
+            first = Fraction(chunk_round * per_round, samples_per_step)
+            last = Fraction((chunk_round + 1) * per_round, samples_per_step)
+            lower, upper = self._neighbours(step)
             before = step // quantum * quantum
-            after = before + quantum
             blended.append(
                 _BlendedBoundary(
                     step=step,
                     first_step=math.floor(first),
                     last_step=math.ceil(last) - 1,
-                    exact_steps=tuple(s for s in (before, after) if lower < s < upper),
+                    aligned_steps=tuple(
+                        s for s in (before, before + quantum) if lower < s < upper
+                    ),
                 )
             )
         return tuple(blended)
 
+    def _layout(
+        self, *, samples_per_step: int, chunk_size: int, canonical_replicas: int
+    ) -> RoundLayout:
+        anchors = (
+            [step * samples_per_step for step in self._breakpoint_steps()]
+            if self._policy == "split"
+            else []
+        )
+        return RoundLayout(
+            round_records(chunk_size, canonical_replicas), canonical_replicas, anchors
+        )
+
     def _compile(
         self, *, samples_per_step: int, chunk_size: int, canonical_replicas: int
-    ) -> _RoundTable:
-        """Average the per-step mixtures over each chunk round.
-
-        Step ``k`` covers source samples ``[k * samples_per_step, (k + 1) *
-        samples_per_step)``; each round's target is the sample-weighted mean of
-        the steps it overlaps.
-        """
-        if self.boundary == "exact":
+    ) -> CompiledStepPlan:
+        """Lay out the chunk rounds, then average the requested mixture over each."""
+        if self._policy == "error":
             blended = self._blended_boundaries(
                 samples_per_step=samples_per_step,
                 chunk_size=chunk_size,
@@ -694,13 +903,75 @@ class StepMixturePlan:
             if blended:
                 raise ValueError(
                     "StepMixturePlan: these breakpoints fall inside a chunk round. "
-                    "Move them to an exact step, or pass boundary='warn' to "
-                    "average each over its round:" + _list_blended(blended)
+                    "Move them to an aligned step, or set on_misaligned_breakpoint "
+                    "to 'split' or 'warn':" + _list_blended(blended)
                 )
-        return _compile_round_averages(
-            self._step_schedule,
+        layout = self._layout(
             samples_per_step=samples_per_step,
-            samples_per_round=chunk_size * canonical_replicas,
+            chunk_size=chunk_size,
+            canonical_replicas=canonical_replicas,
+        )
+        # Sorted, so the floating-point result depends only on the checkpoint
+        # config, not on mapping order.
+        names = tuple(sorted(self._curriculum.names))
+        mixtures = average_rounds(
+            names, layout, self._requested_pieces(names, samples_per_step, layout)
+        )
+        return CompiledStepPlan(layout, mixtures)
+
+    def _requested_pieces(
+        self, names: tuple[str, ...], samples_per_step: int, layout: RoundLayout
+    ) -> Iterator[Pieces]:
+        """The requested mixture over source records, piece by piece.
+
+        A constant segment is one piece; a varying segment has one piece per
+        step, normalized on its own because normalized ratios of independent
+        interpolations are not linear.
+        """
+        curriculum = self._curriculum
+        order = [curriculum.names.index(name) for name in names]
+        schedules = [curriculum.schedules[i] for i in order]
+
+        def normalized(step: int) -> np.ndarray:
+            return np.asarray(curriculum.normalized_at(step))[order]
+
+        def piece(start: int, length: int, row: np.ndarray) -> Pieces:
+            return Pieces(
+                np.asarray([start], dtype=np.int64),
+                np.asarray([length], dtype=np.int64),
+                row[None, :],
+            )
+
+        steps = curriculum.breakpoints()
+        for left, right in zip(steps, steps[1:]):
+            if curriculum.is_constant_between(left, right):
+                yield piece(
+                    left * samples_per_step,
+                    (right - left) * samples_per_step,
+                    normalized(left),
+                )
+                continue
+            for begin in range(left, right, _STEP_BLOCK):
+                block = np.arange(
+                    begin, min(right, begin + _STEP_BLOCK), dtype=np.int64
+                )
+                raw = np.stack([_step_values(s, block) for s in schedules], axis=1)
+                totals = raw.sum(axis=1)
+                if not np.all(np.isfinite(totals)) or np.any(totals <= 0.0):
+                    raise ValueError(
+                        f"StepMixturePlan weights between steps {begin} and "
+                        f"{begin + len(block)} must have a positive finite total"
+                    )
+                yield Pieces(
+                    block * samples_per_step,
+                    np.full(len(block), samples_per_step, dtype=np.int64),
+                    raw / totals[:, None],
+                )
+        # Hold the final mixture through the round it starts in and one more.
+        start = steps[-1] * samples_per_step
+        _, end = layout.bounds(layout.round_of(np.asarray([start], dtype=np.int64)))
+        yield piece(
+            start, int(end[0]) - start + layout.round_size, normalized(steps[-1])
         )
 
     def _checkpoint_config(
@@ -720,243 +991,30 @@ class _BlendedBoundary:
     step: int
     first_step: int
     last_step: int
-    exact_steps: tuple[int, ...]
+    aligned_steps: tuple[int, ...]
 
     def describe(self) -> str:
-        if not self.exact_steps:
-            hint = "no nearby step is exact; lower chunk_size to make one"
-        elif len(self.exact_steps) == 1:
-            hint = f"the nearest exact step is {self.exact_steps[0]}"
+        if not self.aligned_steps:
+            hint = "no nearby step is aligned; lower chunk_size to make one"
+        elif len(self.aligned_steps) == 1:
+            hint = f"the nearest aligned step is {self.aligned_steps[0]}"
         else:
-            hint = f"the nearest exact steps are {self.exact_steps[0]} and {self.exact_steps[1]}"
+            hint = (
+                f"the nearest aligned steps are {self.aligned_steps[0]} and "
+                f"{self.aligned_steps[1]}"
+            )
         return (
             f"step {self.step}: averaged over steps {self.first_step}-"
             f"{self.last_step}; {hint}"
         )
 
 
-class _RoundTable:
-    """A compiled step plan: the mixture of every chunk round.
-
-    Only rounds whose mixture differs from the previous one are stored; the
-    last row holds after them.
-    """
-
-    def __init__(
-        self, names: tuple[str, ...], starts: np.ndarray, rows: np.ndarray
-    ) -> None:
-        self._names = names
-        self._starts = starts
-        self._rows = rows
-
-    @property
-    def component_names(self) -> tuple[str, ...]:
-        return self._names
-
-    def weights_at(self, chunk_round: int) -> dict[str, float]:
-        row = self._rows[np.searchsorted(self._starts, chunk_round, side="right") - 1]
-        return dict(zip(self._names, row.tolist()))
-
-    def max_weight(self, name: str) -> float:
-        return float(self._rows[:, self._names.index(name)].max())
-
-    @property
-    def _varies(self) -> bool:
-        return len(self._rows) > 1
-
-    def _final_round(self) -> int:
-        return int(self._starts[-1])
-
-
-def _validate_phases(
-    phases: Sequence[MixturePhase | Mapping[str, Any]], total_steps: int
-) -> tuple[MixturePhase, ...]:
-    if not phases:
-        raise ValueError("StepMixturePlan requires at least one phase")
-    parsed = tuple(
-        phase if isinstance(phase, MixturePhase) else MixturePhase.from_dict(phase)
-        for phase in phases
-    )
-    if parsed[0].step != 0:
-        raise ValueError("the first mixture phase must start at step 0")
-    expected = set(parsed[0].proportions)
-    for previous, phase in zip((None, *parsed), parsed):
-        if previous is not None and phase.step <= previous.step:
-            raise ValueError("mixture phase steps must be strictly increasing")
-        if phase.step >= total_steps:
-            raise ValueError(
-                f"mixture phase step {phase.step} must be smaller than "
-                f"total_steps={total_steps}"
-            )
-        configured = set(phase.proportions)
-        if configured != expected:
-            raise ValueError(
-                f"mixture phase at step {phase.step} has component mismatch: "
-                f"missing={sorted(expected - configured)}, "
-                f"extra={sorted(configured - expected)}"
-            )
-        total = sum(phase.proportions.values())
-        if not math.isclose(
-            total, 1.0, rel_tol=0.0, abs_tol=_MIXTURE_WEIGHT_SUM_TOLERANCE
-        ):
-            raise ValueError(
-                f"mixture phase at step {phase.step} has proportions summing "
-                f"to {total}, not 1.0"
-            )
-    return parsed
-
-
-def _validate_step_schedules(
-    schedules: Mapping[str, _StepSchedule], total_steps: int
-) -> dict[str, _StepSchedule]:
-    if not isinstance(schedules, Mapping):
-        raise TypeError(f"step schedules must be a mapping, got {schedules!r}")
-    if not schedules:
-        raise ValueError("step schedules must be non-empty")
-    for name, schedule in schedules.items():
-        # Exact types: compilation reads the breakpoints, not value().
-        if type(schedule) not in _STEP_SCHEDULE_TYPES:
-            raise TypeError(
-                f"step schedule for {name!r} must be a PhaseConstantSchedule or "
-                f"PhaseLinearSchedule, got {type(schedule).__name__}"
-            )
-        if schedule.breakpoints[0][0] != 0:
-            raise ValueError(f"step schedule for {name!r} must start at step 0")
-        last = schedule.breakpoints[-1][0]
-        # A linear ramp may end exactly at total_steps; a phase cannot start there.
-        if last > total_steps or (
-            isinstance(schedule, PhaseConstantSchedule) and last == total_steps
-        ):
-            raise ValueError(
-                f"step schedule for {name!r} has a breakpoint at step {last}, "
-                f"outside total_steps={total_steps}"
-            )
-    return dict(schedules)
-
-
-_STEP_BLOCK = 1 << 15
-
-
-def _step_values(schedule: _StepSchedule, steps: np.ndarray) -> np.ndarray:
+def _step_values(schedule: _Schedule, steps: np.ndarray) -> np.ndarray:
+    if isinstance(schedule, ConstantSchedule):
+        return np.full(len(steps), schedule.weight)
     positions = np.asarray(schedule._positions, dtype=np.float64)
     weights = np.asarray([w for _, w in schedule.breakpoints], dtype=np.float64)
     if isinstance(schedule, PhaseLinearSchedule):
         return np.interp(steps, positions, weights)
     index = np.searchsorted(positions, steps, side="right") - 1
     return weights[np.maximum(index, 0)]
-
-
-def _compile_round_averages(
-    step_schedule: MixtureSchedule, *, samples_per_step: int, samples_per_round: int
-) -> _RoundTable:
-    # Sorted, so the floating-point result depends only on what the
-    # fingerprint hashes, not on mapping order.
-    names = tuple(sorted(step_schedule.component_names))
-    schedules = cast(
-        list[_StepSchedule], [step_schedule._schedules[name] for name in names]
-    )
-
-    def normalized_at(step: int) -> np.ndarray:
-        weights = step_schedule.weights_at(step)
-        return np.asarray([weights[name] for name in names])
-
-    width = len(names)
-    start_blocks: list[np.ndarray] = []
-    row_blocks: list[np.ndarray] = []
-    round_index = 0
-    used = 0
-    # Weighted samples of the round in progress, per component.
-    partial = np.zeros(width)
-
-    def emit(block: np.ndarray) -> None:
-        nonlocal round_index
-        changed = np.ones(len(block), dtype=bool)
-        changed[1:] = np.any(block[1:] != block[:-1], axis=1)
-        if row_blocks and np.array_equal(row_blocks[-1][-1], block[0]):
-            changed[0] = False
-        if changed.any():
-            start_blocks.append(round_index + np.flatnonzero(changed))
-            row_blocks.append(block[changed])
-        round_index += len(block)
-
-    def consume_constant(count: int, weights: np.ndarray) -> None:
-        nonlocal round_index, used, partial
-        if used:
-            taken = min(count, samples_per_round - used)
-            partial = partial + taken * weights
-            used += taken
-            count -= taken
-            if used == samples_per_round:
-                emit((partial / samples_per_round)[None, :])
-                used = 0
-                partial = np.zeros(width)
-        full_rounds, tail = divmod(count, samples_per_round)
-        if full_rounds:
-            emit(weights[None, :])
-            round_index += full_rounds - 1
-        if tail:
-            used = tail
-            partial = tail * weights
-
-    def consume_steps(weights: np.ndarray) -> None:
-        # Each row is one step of samples_per_step records. Cumulative weighted
-        # samples, read at the round boundaries, give each round's total.
-        nonlocal used, partial
-        total = len(weights) * samples_per_step
-        cumulative = np.vstack(
-            [np.zeros(width), np.cumsum(weights * samples_per_step, axis=0)]
-        )
-        first = samples_per_round - used
-        if first > total:
-            partial = partial + cumulative[-1]
-            used += total
-            return
-        offsets = np.arange(first, total + 1, samples_per_round)
-        step = np.minimum(offsets // samples_per_step, len(weights) - 1)
-        filled = (
-            cumulative[step]
-            + (offsets - step * samples_per_step)[:, None] * (weights[step])
-        )
-        sums = np.vstack([partial + filled[0], np.diff(filled, axis=0)])
-        emit(sums / samples_per_round)
-        used = int(total - offsets[-1])
-        partial = cumulative[-1] - filled[-1] if used else np.zeros(width)
-
-    anchors = sorted(
-        {
-            position
-            for schedule in schedules
-            for position in _breakpoint_positions(schedule)
-        }
-    )
-    for left, right in zip(anchors, anchors[1:]):
-        varies = any(
-            isinstance(schedule, PhaseLinearSchedule)
-            and schedule.value(left) != schedule.value(right - 1)
-            for schedule in schedules
-        )
-        if not varies:
-            # Constant ranges are consumed in bulk and emitted exactly.
-            consume_constant(
-                (right - left) * samples_per_step,
-                normalized_at(left),
-            )
-            continue
-        # Normalized ratios of independent ramps are not linear, so every step
-        # is normalized on its own.
-        for begin in range(left, right, _STEP_BLOCK):
-            steps = np.arange(begin, min(right, begin + _STEP_BLOCK), dtype=np.float64)
-            raw = np.stack([_step_values(s, steps) for s in schedules], axis=1)
-            totals = raw.sum(axis=1)
-            if not np.all(np.isfinite(totals)) or np.any(totals <= 0.0):
-                raise ValueError(
-                    f"StepMixturePlan weights between steps {begin} and "
-                    f"{begin + len(steps)} must have a positive finite total"
-                )
-            consume_steps(raw / totals[:, None])
-
-    final = normalized_at(anchors[-1])
-    if used:
-        consume_constant(samples_per_round - used, final)
-    emit(final[None, :])
-    return _RoundTable(names, np.concatenate(start_blocks), np.vstack(row_blocks))

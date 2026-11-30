@@ -3,9 +3,47 @@
 
 """Utilities for validating and normalising mixture specifications."""
 
+import math
+import numbers
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
+
+
+def _validate_weights(
+    weights: Any, *, owner: str, allow_zero: bool
+) -> dict[str, float]:
+    """Check a mixture's component names and raw weights.
+
+    Weights are relative and need not sum to 1. With ``allow_zero`` a weight
+    may be 0 (the component sits out); at least one must be positive.
+    """
+    if not isinstance(weights, Mapping):
+        raise TypeError(f"{owner} weights must be a mapping, got {weights!r}")
+    if not weights:
+        raise ValueError(f"{owner} must contain at least one component")
+    parsed: dict[str, float] = {}
+    for name, raw in weights.items():
+        if not isinstance(name, str):
+            raise TypeError(f"{owner} component names must be strings, got {name!r}")
+        if not name:
+            raise ValueError(f"{owner} component names must be non-empty")
+        if isinstance(raw, bool) or not isinstance(raw, numbers.Real):
+            raise TypeError(
+                f"{owner} weight for component '{name}' must be a number, got {raw!r}"
+            )
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError(f"{owner} weight for component '{name}' must be finite")
+        if value < 0.0 or (value == 0.0 and not allow_zero):
+            requirement = "non-negative" if allow_zero else "positive"
+            raise ValueError(
+                f"{owner} weight for component '{name}' must be {requirement}"
+            )
+        parsed[name] = value
+    if not any(value > 0.0 for value in parsed.values()):
+        raise ValueError(f"{owner} weights must sum to more than zero")
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -50,24 +88,14 @@ class MixtureSpec:
 
     @cached_property
     def normalized(self) -> dict[str, float]:
-        ordered = dict(self.weights)  # preserves insertion order
-        if not ordered:
-            raise ValueError("MixtureSpec must contain at least one component")
-
+        normalized = _validate_weights(
+            self.weights, owner="MixtureSpec", allow_zero=False
+        )
+        # Left to right, as fixed mixtures always have: sum() compensates from
+        # Python 3.12 on, and any other order moves existing weights by an ulp.
         total = 0.0
-        normalized: dict[str, float] = {}
-        for name, raw_value in ordered.items():
-            value = float(raw_value)
-            if value <= 0.0:
-                raise ValueError(
-                    f"MixtureSpec weight for component '{name}' must be positive"
-                )
+        for value in normalized.values():
             total += value
-            normalized[str(name)] = value
-
-        if total <= 0.0:
-            raise ValueError("MixtureSpec weights must sum to more than zero")
-
         return {name: value / total for name, value in normalized.items()}
 
 
