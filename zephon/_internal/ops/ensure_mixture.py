@@ -988,8 +988,8 @@ class EnsureMixture(BaseOp):
         mixture_override: Explicit mixture target {component_name: float}. If None,
             derived from chunk mixture via engine context. Names are converted to
             component IDs. EOD sentinel handling also applies to this override.
-            Cannot be combined with a curriculum schedule on the work source,
-            which it would silently replace.
+            Not allowed with a ``ScheduledMixtureWorkSource``, whose schedule it
+            would replace.
         parallelism: Parallelism level for this operator.
     """
 

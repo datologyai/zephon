@@ -24,12 +24,12 @@ from zephon.work.static_mixture import (
 class ScheduledMixtureWorkSource(_MixtureWorkSource):
     """Mix datasets with weights that change over training along a schedule.
 
-    The weights come from a :class:`~zephon.work.MixtureSchedule`, evaluated
-    once per chunk round: global chunk ``g`` uses round
-    ``g // canonical_replicas``, so every canonical lane draws its ``r``-th chunk
-    from the same mixture however lanes are spread over workers and ranks. The
-    allocator and dataset cursors carry across weight changes, and a dataset
-    whose weight is 0 takes no draws until its weight rises again.
+    The weights come from a :class:`~zephon.work.MixtureSchedule`, evaluated once
+    per chunk round. Global chunk ``g`` belongs to round ``g // canonical_replicas``,
+    so every canonical lane draws its ``r``-th chunk from the same mixture however
+    lanes are spread over workers and ranks. The allocator and dataset cursors
+    carry across weight changes, and a dataset whose weight is 0 takes no draws
+    until its weight rises again.
 
     Datasets, shuffling, exhaustion policies and lane assignment work as in
     :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
@@ -131,8 +131,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
         A dataset at weight 0 never draws again, so it never finishes a pass or
         runs dry. Whether it finished before its weight dropped depends on the
-        draws, so this runs once the weights stop changing rather than at
-        construction.
+        draws, so this runs once the weights stop changing, not at construction.
         """
         cfg = self._alloc_config
         idle = {name for name in cfg.component_order if cfg.weights[name] <= 0.0}

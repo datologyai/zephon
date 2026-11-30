@@ -377,11 +377,10 @@ def _accumulator_quota_bound(
 ) -> int:
     """Largest quota one accumulator chunk can draw for a component at ``weight``.
 
-    A fractional share can draw ``ceil(weight * chunk_size) + 1``: a
-    ``deficit < 0`` credit can leave its accumulator above 1. An integral share
-    draws exactly its share while weights are fixed; when they ``vary``, the
-    remainder carried from earlier rounds can add one. No quota exceeds
-    ``chunk_size``.
+    A fractional share can draw ``ceil(weight * chunk_size) + 1``: a ``deficit < 0``
+    credit can leave its accumulator above 1. An integral share draws exactly its
+    share while weights are fixed; when they ``vary``, the remainder carried from
+    earlier rounds can add one. No quota exceeds ``chunk_size``.
     """
     share = weight * chunk_size
     if share.is_integer():
@@ -2531,9 +2530,8 @@ class _MixtureWorkSource(WorkSource):
     def _validate_mixture(self) -> None:
         """Reject a configuration whose repeat datasets cannot fill their quotas.
 
-        The guard lives on the strategy: sample mode checks immediately; an
-        unprimed token strategy no-ops until prime() supplies the ratios and
-        re-runs it.
+        The guard lives on the strategy: sample mode checks immediately, and an
+        unprimed token strategy waits until prime() supplies the ratios.
         """
         self._strategy.validate_liveness(self._cursors)
 
