@@ -594,7 +594,8 @@ class StepMixturePlan:
                 f"Expected StepMixturePlan payload, got type={state.get('type')!r}"
             )
         version = state.get("version", 1)
-        if version not in (1, 2) or isinstance(version, bool):
+        # Exact type: True and 1.0 compare equal to 1.
+        if type(version) is not int or version not in (1, 2):
             raise ValueError(f"Unsupported StepMixturePlan schema version {version!r}")
         input_key = "phases" if version == 1 else "schedules"
         known = {"type", "version", "total_steps", "boundary", input_key}
@@ -814,7 +815,8 @@ def _validate_step_schedules(
     if not schedules:
         raise ValueError("step schedules must be non-empty")
     for name, schedule in schedules.items():
-        if not isinstance(schedule, _STEP_SCHEDULE_TYPES):
+        # Exact types: compilation reads the breakpoints, not value().
+        if type(schedule) not in _STEP_SCHEDULE_TYPES:
             raise TypeError(
                 f"step schedule for {name!r} must be a PhaseConstantSchedule or "
                 f"PhaseLinearSchedule, got {type(schedule).__name__}"

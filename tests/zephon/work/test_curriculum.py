@@ -1026,6 +1026,24 @@ def test_invalid_schedule_plans_are_rejected(
         StepMixturePlan(**kwargs, total_steps=8)
 
 
+def test_step_plans_reject_schedule_subclasses() -> None:
+    with pytest.raises(TypeError, match="got _Eased"):
+        StepMixturePlan(
+            schedules={
+                "a": _Eased([(0, 0.0), (4, 1.0)]),
+                "b": PhaseConstantSchedule([(0, 1.0)]),
+            },
+            total_steps=8,
+        )
+
+
+@pytest.mark.parametrize("version", [True, 1.0, 2.0, "2", 3])
+def test_step_plan_from_dict_requires_an_int_schema_version(version: Any) -> None:
+    payload = _two_phase_plan(8_000).to_dict()
+    with pytest.raises(ValueError, match="schema version"):
+        StepMixturePlan.from_dict({**payload, "version": version})
+
+
 def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
     plan = StepMixturePlan(
         schedules={
