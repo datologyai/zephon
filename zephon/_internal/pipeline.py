@@ -31,11 +31,10 @@ from zephon._internal.checkpoint._aggregation import (
 from zephon._internal.coordination import CheckpointCoordinator, make_coordinator
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
-from zephon._internal.graph import Graph, Merge, Node, Plan
+from zephon._internal.graph import Graph, Merge, Node, Plan, Split
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
-from zephon._internal.ops.identity import Identity
 from zephon._internal.ops.map_transform import MapBatchTransform
 from zephon._internal.ops.materialize import Materialize
 from zephon._internal.ops.pack_sequences import PackSequences
@@ -343,11 +342,17 @@ class Pipeline(_RecordOps):
         ``by`` picks a branch for each record from its payload. Each branch
         holds at most one stateless, record-local op (``map_transform``,
         ``add_op``, ``decode_text``, ``tokenize``, ``tokenize_chat`` or
-        ``expand_chat``); ``lambda b: b`` passes records through unchanged.
+        ``expand_chat``); ``lambda b: b`` is a passthrough branch with no op,
+        whose records go straight to the merge.
         The branches merge back in input order before the next op, so the
         output is the same as a chain whose op picks per record with an
         if/else. Branches route records, so call ``branch()`` before
-        ``batch()``.
+        ``batch()``. The branch ops run in one stage, so they all take the
+        placement any of them asks for; two different placements raise.
+
+        ``explain()`` and errors number the ``branch()`` calls from 0: call
+        ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops
+        show as ``[split{i}.<branch>] <op>``.
 
         Args:
             by: Returns a branch name for a record's payload. It must be
@@ -398,23 +403,23 @@ class Pipeline(_RecordOps):
 
         # Build every branch before touching the graph, so a failing branch
         # function leaves the pipeline as it was.
-        held: dict[str, _BranchOp] = {}
+        index = len(self._graph.splits)
+        held: dict[str, _BranchOp | None] = {}
         for name, build in branches.items():
             builder = Branch(name)
             if build(builder) is not builder:
                 raise TypeError(
-                    f"branch {name!r}: the function must return the Branch it "
-                    "received, e.g. `lambda b: b.tokenize(...)`"
+                    f"branch {name!r} of split{index}: the function must return "
+                    "the Branch it received, e.g. `lambda b: b.tokenize(...)`"
                 )
-            # A passthrough branch is an ordinary branch op that returns its
-            # input, so every branch has an op for the merge to read.
-            held[name] = builder._held or _BranchOp(
-                "passthrough", Identity(), placement="auto", parallelism=None
-            )
+            held[name] = builder._held
         router = Router(by=by, branches=tuple(held), default=default)
-        split = self._graph.add_split(f"{upstream.name}_split", upstream, router)
-        branch_ops = {
-            name: self._graph.add(
+        split = self._graph.add_split(f"split{index}", upstream, router)
+        # A passthrough branch has no op, so the merge reads the split for it.
+        branch_ops: dict[str, Node[Any] | Split] = {
+            name: split
+            if op is None
+            else self._graph.add(
                 op.name,
                 op.op,
                 split,
@@ -423,7 +428,7 @@ class Pipeline(_RecordOps):
             )
             for name, op in held.items()
         }
-        self._tail = self._graph.add_merge(f"{upstream.name}_merge", split, branch_ops)
+        self._tail = self._graph.add_merge(f"merge{index}", split, branch_ops)
         return self
 
     @_mutates_graph

@@ -17,7 +17,6 @@ from zephon._internal.branching import (
 )
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split, Stage
 from zephon._internal.ops.delay import DelayById
-from zephon._internal.ops.identity import Identity
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
 from zephon._internal.ops.tokenize_text import TokenizeText
@@ -70,11 +69,9 @@ def test_router_identity_is_stable_and_hashable() -> None:
 def test_stateless_rule_accepts_record_local_ops_and_rejects_stateful_ones() -> None:
     graph = Graph()
     mapped = graph.add("map", MapTransform(lambda p: p))
-    passthrough = graph.add("passthrough", Identity())
     shuffled = graph.add("shuffle", ShuffleBuffer(buffer_size=4))
 
     assert stateless_violation(mapped) is None
-    assert stateless_violation(passthrough) is None
     assert stateless_violation(shuffled) is not None
 
 
@@ -179,6 +176,13 @@ def _branch_not_from_its_split(graph: Graph) -> None:
     graph.add_merge("u_merge", split, {"a": upstream})
 
 
+def _passthrough_from_another_split(graph: Graph) -> None:
+    _, split, _, merge = _branched(graph)
+    joined = graph.add("j", DelayById(), merge)
+    other = graph.add_split("j_split", joined, Router(by=_by_field, branches=("b",)))
+    graph.add_merge("j_merge", other, {"b": split})
+
+
 @pytest.mark.parametrize(
     ("build", "match"),
     [
@@ -188,6 +192,10 @@ def _branch_not_from_its_split(graph: Graph) -> None:
         (_branch_op_read_past_the_merge, "reads branch op 'a' directly"),
         (_op_reading_merge_and_more, "reads 'u_merge' and other inputs"),
         (_branch_not_from_its_split, "does not lead back to split 'u_split'"),
+        (
+            _passthrough_from_another_split,
+            "reads split 'u_split', not its own split 'j_split'",
+        ),
     ],
 )
 def test_planner_checks_split_and_merge_pairing(
@@ -197,6 +205,29 @@ def test_planner_checks_split_and_merge_pairing(
     build(graph)
 
     with pytest.raises(ValueError, match=match):
+        Planner().make_plan(graph)
+
+
+def test_planner_rejects_branch_ops_that_land_in_different_stages() -> None:
+    # Pipeline.branch() adds a split's branch ops next to each other; a graph
+    # that puts a remote op between them breaks the stage there.
+    graph = Graph()
+    upstream = graph.add("u", DelayById())
+    split = graph.add_split(
+        "u_split", upstream, Router(by=_by_field, branches=("a", "b"))
+    )
+    first = graph.add("a", DelayById(), split)
+    graph.add("x", DelayById(), upstream, placement="remote")
+    second = graph.add("b", DelayById(), split)
+    graph.add(
+        "j", DelayById(), graph.add_merge("u_merge", split, {"a": first, "b": second})
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"branch ops of u_split landed in different stages "
+        r"\(\[u_split.a\] a in 'u\+', \[u_split.b\] b in 'x\+'\)",
+    ):
         Planner().make_plan(graph)
 
 
@@ -235,6 +266,29 @@ def test_branched_signature_adds_edges_splits_and_merges() -> None:
         ("u_merge", ("split", 0), (("a", ("node", names.index("a"))),)),
     )
     assert plan.plan_id != _plan(branched=False).plan_id
+
+
+def test_branched_signature_records_a_passthrough_as_the_split() -> None:
+    graph = Graph()
+    upstream = graph.add("u", DelayById())
+    split = graph.add_split(
+        "u_split", upstream, Router(by=_by_field, branches=("a", "b"))
+    )
+    op = graph.add("a", DelayById(), split)
+    graph.add(
+        "j", DelayById(), graph.add_merge("u_merge", split, {"a": op, "b": split})
+    )
+
+    (stage,) = Planner().make_plan(graph)._signature()[0]
+
+    names = [node[0] for node in stage[4]]
+    assert stage[6] == (
+        (
+            "u_merge",
+            ("split", 0),
+            (("a", ("node", names.index("a"))), ("b", ("split", 0))),
+        ),
+    )
 
 
 def test_branched_signature_rejects_edges_that_leave_the_plan() -> None:

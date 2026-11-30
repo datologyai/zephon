@@ -6,8 +6,9 @@
 A ``branch()`` call adds a ``Split`` vertex after the op before the branches
 (U) and a ``Merge`` vertex after the branches. The split holds a
 :class:`Router`. Each branch op is an ordinary graph node whose only input is
-the split; a passthrough branch gets a built-in identity op. The op added after
-the branches (J) takes the merge as its only input.
+the split. A passthrough branch has no op: the merge reads the split for it, so
+its records go straight from the split to the merge. The op added after the
+branches (J) takes the merge as its only input.
 """
 
 from collections.abc import Callable

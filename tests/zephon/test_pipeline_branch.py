@@ -61,12 +61,12 @@ def test_branch_adds_split_branch_ops_and_merge() -> None:
     ]
     (split,) = pipe._graph.splits
     (merge,) = pipe._graph.merges
-    assert split.name == "map_transform_split"
+    assert split.name == "split0"
     assert split.input is upstream
     assert split.router.branches == ("text", "chat")
     assert split.router.default is None
     assert text.inputs[0] is split and chat.inputs[0] is split
-    assert merge.name == "map_transform_merge"
+    assert merge.name == "merge0"
     assert merge.split is split
     assert list(merge.branches) == ["text", "chat"]
     assert merge.branches["text"] is text and merge.branches["chat"] is chat
@@ -75,28 +75,42 @@ def test_branch_adds_split_branch_ops_and_merge() -> None:
     assert text.placement == "local"
 
 
-def test_passthrough_branch_is_an_identity_branch_op() -> None:
+def test_passthrough_branch_has_no_op_and_merges_from_the_split() -> None:
     pipe = _pipeline().branch(
         _route,
         {"text": lambda b: b, "chat": lambda b: b.expand_chat()},
         default="text",
     )
 
-    _, text, _ = pipe._graph.nodes
+    _, chat = pipe._graph.nodes
     (split,) = pipe._graph.splits
     (merge,) = pipe._graph.merges
     assert split.router.default == "text"
-    assert text.name == "passthrough" and text.inputs[0] is split
-    assert text.op.process_many(["a", "b"]) == ["a", "b"]
-    assert merge.branches["text"] is text
+    assert split.router.branches == ("text", "chat")
+    assert chat.name == "expand_chat" and chat.inputs == [split]
+    # The merge reads "text" records straight from the split.
+    assert merge.branches == {"text": split, "chat": chat}
 
 
 def test_every_branch_may_be_a_passthrough() -> None:
     pipe = _pipeline().branch(_route, {"text": lambda b: b, "chat": lambda b: b})
 
-    _, text, chat = pipe._graph.nodes
-    assert _names([text, chat]) == ["passthrough", "passthrough"]
-    assert "'[chat] passthrough@p1'" in pipe.explain()
+    assert _names(pipe._graph.nodes) == ["fetch"]
+    (split,) = pipe._graph.splits
+    (merge,) = pipe._graph.merges
+    assert merge.branches == {"text": split, "chat": split}
+    plan = pipe.explain().splitlines()
+    marks = [
+        "'fetch@p4'",
+        "'split0(text, chat)'",
+        "'merge0'",
+        "'merge0_replay_filter@p1'",
+    ]
+    positions = [plan[0].index(mark) for mark in marks]
+    assert positions == sorted(positions)
+    assert pipe._plan is not None
+    assert pipe._plan.stages[0].splits == [split]
+    assert pipe._plan.stages[0].merges == [merge]
 
 
 def test_branch_keeps_op_arguments() -> None:
@@ -184,8 +198,12 @@ def test_branch_cannot_directly_follow_another_branch() -> None:
 
     # An op in between reads the first merge, so a second split works.
     pipe.map_transform(_identity).branch(_route, {"text": lambda b: b.decode_text()})
-    assert len(pipe._graph.splits) == len(pipe._graph.merges) == 2
-    pipe.explain()
+    assert _names(pipe._graph.splits) == ["split0", "split1"]
+    assert _names(pipe._graph.merges) == ["merge0", "merge1"]
+    # explain() tells the two "text" branches apart.
+    explain = pipe.explain()
+    assert "'[split0.text] decode_text@p" in explain
+    assert "'[split1.text] decode_text@p" in explain
 
 
 def test_branch_builder_is_public_and_offers_only_record_level_methods() -> None:
@@ -214,10 +232,10 @@ def test_explain_shows_split_branch_ops_and_merge_in_order() -> None:
     plan = pipe.explain().splitlines()[0]
     marks = [
         "'fetch@p4'",
-        "'fetch_split(text, chat)'",
-        "'[text] decode_text@p",
-        "'[chat] expand_chat@p",
-        "'fetch_merge'",
+        "'split0(text, chat)'",
+        "'[split0.text] decode_text@p",
+        "'[split0.chat] expand_chat@p",
+        "'merge0'",
     ]
     positions = [plan.index(mark) for mark in marks]
     assert positions == sorted(positions)
@@ -227,11 +245,11 @@ def test_split_and_merge_are_placed_with_their_branch_ops() -> None:
     pipe = _pipeline().branch(
         _route,
         {
-            "text": lambda b: b.map_transform(_identity, placement="remote"),
+            "text": lambda b: b,
             "chat": lambda b: b.map_transform(_identity, placement="remote"),
         },
     )
-    pipe.explain()
+    explain = pipe.explain().splitlines()
 
     assert pipe._plan is not None
     upstream_stage, branch_stage = pipe._plan.stages
@@ -239,6 +257,7 @@ def test_split_and_merge_are_placed_with_their_branch_ops() -> None:
     assert upstream_stage.splits == [] and upstream_stage.merges == []
     assert branch_stage.splits == pipe._graph.splits
     assert branch_stage.merges == pipe._graph.merges
+    assert "'split0(text, chat)', '[split0.chat] map_transform@p" in explain[1]
 
 
 def test_tail_replay_filter_reads_the_merge() -> None:
@@ -249,7 +268,7 @@ def test_tail_replay_filter_reads_the_merge() -> None:
 
     assert pipe._plan is not None
     replay_filter = pipe._plan.stages[-1].nodes[-1]
-    assert replay_filter.name == "fetch_merge_replay_filter"
+    assert replay_filter.name == "merge0_replay_filter"
     assert replay_filter.inputs == pipe._graph.merges
 
 
@@ -337,7 +356,9 @@ def test_planner_rejects_branch_ops_that_are_not_stateless(
     )
     pipe = _pipeline().branch(_route, {"text": add, "chat": lambda b: b})
 
-    with pytest.raises(ValueError, match=rf"op 'custom' in branch 'text'.*{match}"):
+    with pytest.raises(
+        ValueError, match=rf"op 'custom' in branch 'text' of split0.*{match}"
+    ):
         pipe.explain()
 
 
@@ -371,7 +392,7 @@ def test_planner_accepts_tokenize_that_pads_to_a_fixed_length() -> None:
         },
     )
 
-    assert "[text] tokenize@p" in pipe.explain()
+    assert "[split0.text] tokenize@p" in pipe.explain()
 
 
 def test_planner_accepts_counting_and_passthrough_accumulators() -> None:
@@ -392,10 +413,33 @@ def test_planner_accepts_counting_and_passthrough_accumulators() -> None:
         },
     )
 
-    assert "[text] counting" in pipe.explain()
+    assert "[split0.text] counting" in pipe.explain()
 
 
-def test_planner_requires_branch_ops_to_share_a_stage() -> None:
+@pytest.mark.parametrize("remote_first", [True, False])
+def test_branch_ops_share_a_placement_whatever_their_order(remote_first: bool) -> None:
+    remote: Callable[[Any], Any] = lambda b: b.map_transform(  # noqa: E731
+        _identity, placement="remote"
+    )
+    auto: Callable[[Any], Any] = lambda b: b.map_transform(_identity)  # noqa: E731
+    branches = (
+        {"text": remote, "chat": auto}
+        if remote_first
+        else {"chat": auto, "text": remote}
+    )
+    pipe = _pipeline().branch(_route, branches)
+    pipe.explain()
+
+    assert pipe._plan is not None
+    upstream_stage, branch_stage = pipe._plan.stages
+    assert _names(upstream_stage.nodes) == ["fetch"]
+    # The "auto" branch op joins the remote one instead of staying with fetch.
+    assert _names(branch_stage.nodes)[:2] == ["map_transform", "map_transform"]
+    assert branch_stage.placement == "remote"
+    assert branch_stage.splits == pipe._graph.splits
+
+
+def test_planner_rejects_branches_that_ask_for_different_placements() -> None:
     pipe = _pipeline().branch(
         _route,
         {
@@ -404,7 +448,11 @@ def test_planner_requires_branch_ops_to_share_a_stage() -> None:
         },
     )
 
-    with pytest.raises(ValueError, match="landed in different stages"):
+    with pytest.raises(
+        ValueError,
+        match=r"branches of split0 \(after 'fetch'\) ask for different placements: "
+        r"\[split0.text\] map_transform='local', \[split0.chat\] map_transform='remote'",
+    ):
         pipe.explain()
 
 

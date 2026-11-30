@@ -45,13 +45,15 @@ class Merge:
     """Rejoins the branches of ``split`` in input order.
 
     A merge is a graph vertex, not an op. ``branches`` maps each branch name,
-    in the router's order, to the last op of that branch. The op after the
-    branches takes the merge as its only input.
+    in the router's order, to the last op of that branch, or to ``split``
+    itself for a passthrough branch, which has no op: its records go straight
+    from the split to the merge. The op after the branches takes the merge as
+    its only input.
     """
 
     name: str
     split: Split
-    branches: dict[str, Node[Any]]
+    branches: dict[str, Node[Any] | Split]
 
 
 # Anything an op can take as input.
@@ -99,14 +101,15 @@ class Graph:
         return split
 
     def add_merge(
-        self, name: str, split: Split, branches: Mapping[str, Node[Any]]
+        self, name: str, split: Split, branches: Mapping[str, Node[Any] | Split]
     ) -> Merge:
         """Add the merge that rejoins ``split``'s branches.
 
         Args:
             name: Vertex name shown by ``explain()``.
             split: The split whose branches this merge rejoins.
-            branches: Branch name to the last op of that branch.
+            branches: Branch name to the last op of that branch, or to
+                ``split`` for a passthrough branch.
         """
         merge = Merge(name=name, split=split, branches=dict(branches))
         self.merges.append(merge)

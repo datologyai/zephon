@@ -48,6 +48,7 @@ class Planner:
         nodes = self._with_replay_filters(graph)
         self._validate_map_batch_ordering(nodes)
         self._validate_branch_ops(graph.merges, branch_ops)
+        branch_placement = self._branch_placements(graph.merges, branch_ops)
 
         stages: list[Stage] = []
         current_nodes: list[Node] = []
@@ -76,16 +77,15 @@ class Planner:
             # traits = node.op.traits()
             # Right now, we fuse everything, unless we want to have a new placement (e.g. remote -> local)
             barrier = False
+            placement = branch_placement.get(id(node), node.placement)
             placement_change = (
-                current_nodes
-                and current_placement != node.placement
-                and node.placement != "auto"
+                current_nodes and current_placement != placement and placement != "auto"
             )
             if barrier or placement_change:
                 flush("barrier" if barrier else "placement-hint")
             current_nodes.append(node)
-            if node.placement != "auto":
-                current_placement = node.placement
+            if placement != "auto":
+                current_placement = placement
         flush("end")
 
         stages = self._split_batch_stages(stages)
@@ -127,34 +127,37 @@ class Planner:
     ) -> list[str]:
         """Describe a stage's ops for ``Plan.explain``.
 
-        Branch ops carry their branch name. Each split shows up before its
-        first branch op and each merge after its last one.
+        Branch ops carry their split and branch name, as in
+        ``[split0.text]``. Each split shows up before its first branch op and
+        each merge after its last one. When every branch is a passthrough, the
+        split and merge show up right after the op they read.
         """
         position = {id(node): index for index, node in enumerate(stage.nodes)}
         branch_of: dict[int, str] = {}
-        opens: dict[int, Split] = {}
-        closes: dict[int, Merge] = {}
+        before: dict[int, list[str]] = {}
+        after: dict[int, list[str]] = {}
         for merge in stage.merges:
+            split = merge.split
+            opened = f"{split.name}({', '.join(split.router.branches)})"
             ops: list[Node] = []
             for name, chain in branch_ops[id(merge)].items():
                 for node in chain:
-                    branch_of[id(node)] = name
+                    branch_of[id(node)] = f"{split.name}.{name}"
                     ops.append(node)
+            if not ops:
+                after.setdefault(id(split.input), []).extend([opened, merge.name])
+                continue
             ops.sort(key=lambda node: position[id(node)])
-            opens[id(ops[0])] = merge.split
-            closes[id(ops[-1])] = merge
+            before.setdefault(id(ops[0]), []).append(opened)
+            after.setdefault(id(ops[-1]), []).append(merge.name)
 
         entries: list[str] = []
         for node in stage.nodes:
-            split = opens.get(id(node))
-            if split is not None:
-                entries.append(f"{split.name}({', '.join(split.router.branches)})")
+            entries.extend(before.get(id(node), []))
             text = f"{node.name}@p{node.parallelism}"
             branch = branch_of.get(id(node))
             entries.append(text if branch is None else f"[{branch}] {text}")
-            merge = closes.get(id(node))
-            if merge is not None:
-                entries.append(merge.name)
+            entries.extend(after.get(id(node), []))
         return entries
 
     def _branch_ops(self, graph: Graph) -> dict[int, dict[str, list[Node]]]:
@@ -168,7 +171,8 @@ class Planner:
 
         Returns:
             For each merge (keyed by ``id``), branch name to that branch's ops,
-            from the op that reads the split to the merge's tail.
+            from the op that reads the split to the merge's tail. A
+            passthrough branch has none.
         """
         position = {id(node): index for index, node in enumerate(graph.nodes)}
         first_batch = next(
@@ -226,7 +230,7 @@ class Planner:
                     f"but split {split.name!r} routes to {list(split.router.branches)}"
                 )
             chains = {name: self._walk_branch(merge, name) for name in merge.branches}
-            firsts = [chain[0] for chain in chains.values()]
+            firsts = [chain[0] for chain in chains.values() if chain]
             split_readers = readers.get(id(split), [])
             if len(split_readers) != len(firsts) or {id(n) for n in split_readers} != {
                 id(n) for n in firsts
@@ -253,8 +257,19 @@ class Planner:
 
     @staticmethod
     def _walk_branch(merge: Merge, name: str) -> list[Node]:
-        """Return branch ``name``'s ops, from the op that reads the split to its tail."""
-        chain = [merge.branches[name]]
+        """Return branch ``name``'s ops, from the op that reads the split to its tail.
+
+        A passthrough branch, which the merge maps to the split, has no ops.
+        """
+        tail = merge.branches[name]
+        if tail is merge.split:
+            return []
+        if not isinstance(tail, Node):
+            raise ValueError(
+                f"branch {name!r} of merge {merge.name!r} reads split "
+                f"{tail.name!r}, not its own split {merge.split.name!r}"
+            )
+        chain: list[Node] = [tail]
         while len(chain[-1].inputs) == 1:
             (inp,) = chain[-1].inputs
             if inp is merge.split:
@@ -283,10 +298,52 @@ class Planner:
                     reason = stateless_violation(node)
                     if reason is not None:
                         raise ValueError(
-                            f"op {node.name!r} in branch {branch!r} cannot run in "
-                            f"a branch: {reason}. Branches take only stateless, "
-                            "record-local ops; add this op after the branch() call."
+                            f"op {node.name!r} in branch {branch!r} of "
+                            f"{merge.split.name} cannot run in a branch: {reason}. "
+                            "Branches take only stateless, record-local ops; add "
+                            "this op after the branch() call."
                         )
+
+    @staticmethod
+    def _branch_placements(
+        merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
+    ) -> dict[int, str]:
+        """Return the placement each branch op is staged with, keyed by ``id``.
+
+        A split's branch ops run in one stage, but stage breaks follow node
+        order and an "auto" op joins the stage before it. So every branch op
+        takes the one placement its split's ops ask for; otherwise whether the
+        branches fit in one stage would depend on the order they are listed in.
+
+        Raises:
+            ValueError: If a split's branch ops ask for different placements.
+        """
+        placements: dict[int, str] = {}
+        for merge in merges:
+            chains = branch_ops[id(merge)]
+            asked = [
+                (branch, node)
+                for branch, chain in chains.items()
+                for node in chain
+                if node.placement != "auto"
+            ]
+            if len({node.placement for _, node in asked}) > 1:
+                listed = ", ".join(
+                    f"[{merge.split.name}.{branch}] {node.name}={node.placement!r}"
+                    for branch, node in asked
+                )
+                raise ValueError(
+                    f"the branches of {merge.split.name} (after "
+                    f"{merge.split.input.name!r}) ask for different placements: "
+                    f"{listed}. They run in one stage, so give their ops the "
+                    "same placement or 'auto'."
+                )
+            if asked:
+                placement = asked[0][1].placement
+                for chain in chains.values():
+                    for node in chain:
+                        placements[id(node)] = placement
+        return placements
 
     @staticmethod
     def _place_branch_points(
@@ -294,18 +351,32 @@ class Planner:
         merges: list[Merge],
         branch_ops: dict[int, dict[str, list[Node]]],
     ) -> None:
-        """Put each split and merge in the stage that runs their branch ops."""
+        """Put each split and merge in the stage that runs their branch ops.
+
+        When every branch is a passthrough, that is the stage of the op the
+        split reads.
+        """
         stage_of = {id(node): stage for stage in stages for node in stage.nodes}
         for merge in merges:
-            chains = branch_ops[id(merge)].values()
-            homes = [stage_of[id(node)] for chain in chains for node in chain]
-            if any(home is not homes[0] for home in homes):
+            homes = [
+                (f"[{merge.split.name}.{branch}] {node.name}", stage_of[id(node)])
+                for branch, chain in branch_ops[id(merge)].items()
+                for node in chain
+            ]
+            if not homes:
+                home = stage_of[id(merge.split.input)]
+                home.splits.append(merge.split)
+                home.merges.append(merge)
+                continue
+            first = homes[0][1]
+            if any(home is not first for _, home in homes):
+                listed = ", ".join(f"{label} in {home.name!r}" for label, home in homes)
                 raise ValueError(
-                    f"the branches after {merge.split.input.name!r} landed in "
-                    "different stages; give every branch op the same placement"
+                    f"the branch ops of {merge.split.name} landed in different "
+                    f"stages ({listed}); they must run in one stage"
                 )
-            homes[0].splits.append(merge.split)
-            homes[0].merges.append(merge)
+            first.splits.append(merge.split)
+            first.merges.append(merge)
 
     def _validate_map_batch_ordering(self, nodes: list[Node]) -> None:
         """Ensure map operators appear on the correct side of Batch."""
