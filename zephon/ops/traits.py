@@ -20,11 +20,11 @@ class OpTraits:
     packs) call.
 
     ``one_to_one_records`` — whether every input record leaves the operator as
-    exactly one record with the same identity, in batches or not. ``True``
-    also covers operators that raise, rather than drop, a record while a
-    ``StepMixturePlan`` is active. ``False`` means the operator
-    can drop, duplicate, split, or merge records; ``None`` (the default) means
-    the author has not said. Optimizer-step curricula accept only ``True``.
+    exactly one record with the same identity, in batches or not. ``True`` also
+    covers operators that raise, rather than drop, a record while a
+    ``StepMixturePlan`` is active. ``False`` means the operator can drop,
+    duplicate, split, or merge records; ``None`` (the default) means the author
+    has not said. Optimizer-step curricula accept only ``True``.
 
     ``calibration_replayable`` — set True if processing each fetched record
     independently produces the same output payloads and record counts as normal

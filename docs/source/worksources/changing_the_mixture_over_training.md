@@ -136,10 +136,10 @@ Zephon checks these when the pipeline starts:
 
 Some operators drop records only for certain inputs: a `map_transform` that returns
 `None`, a `map_batch` that drops or changes its batch, or a `tokenize_chat` sample it
-cannot tokenize faithfully. Under a step plan these raise an error naming the lane, chunk, and
-offset, rather than silently shifting every later breakpoint.
-`map_transform(..., drop_none=False)` keeps such records and is allowed. To filter, do it
-before loading the dataset, or use a chunk-round `MixtureSchedule`.
+cannot tokenize faithfully. Under a step plan these raise an error naming the lane, chunk,
+and offset, rather than silently shifting every later breakpoint. `map_transform(...,
+drop_none=False)` keeps such records and is allowed. To filter, do it before loading the
+dataset, or use a chunk-round `MixtureSchedule`.
 
 ## Schedules in chunk rounds
 
