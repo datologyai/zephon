@@ -101,8 +101,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         cfg = self._alloc_config
         schedule = self._schedule
         if cfg.redistributing:
-            # The repeat and stopping guards below assume the scheduled
-            # components stay active for the whole run.
+            # The repeat guard and the final-mixture stop check assume the
+            # scheduled components stay in the mix for the whole run.
             raise ValueError(
                 "ScheduledMixtureWorkSource does not support "
                 "exhausted_policy='redistribute'"
@@ -117,29 +117,54 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             cfg, self._cursors, required, schedule_peak=schedule.max_weight
         )
 
-        # A dataset left at weight 0 never finishes a pass or runs dry, so a
-        # source that stops on either would run forever.
-        final = schedule._final_weights()
-        stops_on = [
-            name
-            for name in cfg.component_order
-            if cfg.stop_after_passes is not None
-            or cfg.exhausted_policy[name] == "stop"
-            or cfg.max_repeats[name] is not None
-        ]
-        idle = [name for name in stops_on if final[name] <= 0.0]
-        if idle and (cfg.stop_after_passes is not None or len(idle) == len(stops_on)):
-            raise ValueError(
-                f"Schedule ends with weight 0 for {idle}, so this work source would "
-                "never stop. Keep a positive final weight, or use "
-                "exhausted_policy='repeat' and end training by step count."
-            )
-
     def _apply_round_weights(self, chunk_round: int) -> None:
         if chunk_round == self._last_scheduled_round:
             return
         self._strategy.set_weights(self._schedule.weights_at(chunk_round))
         self._last_scheduled_round = chunk_round
+        if chunk_round >= self._schedule._final_round():
+            self._check_final_mixture_can_stop(chunk_round)
+
+    def _check_final_mixture_can_stop(self, chunk_round: int) -> None:
+        """Raise if the final mixture leaves this source unable to stop.
+
+        A dataset at weight 0 never draws again, so it never finishes a pass or
+        runs dry. Whether it finished before its weight dropped depends on the
+        draws, so this runs once the weights stop changing rather than at
+        construction.
+        """
+        cfg = self._alloc_config
+        idle = {name for name in cfg.component_order if cfg.weights[name] <= 0.0}
+        if cfg.stop_after_passes is not None:
+            unfinished = [
+                name
+                for name in cfg.component_order
+                if name in idle
+                and self._cursors[name]._epoch
+                + (1 if self._cursors[name].remaining == 0 else 0)
+                < cfg.stop_after_passes
+            ]
+            if unfinished:
+                raise ValueError(
+                    f"From chunk round {chunk_round} on, the schedule holds "
+                    f"{unfinished} at weight 0 before they complete "
+                    f"stop_after_passes={cfg.stop_after_passes} pass(es), so this "
+                    "work source would never stop. Keep a positive final weight, "
+                    "or use exhausted_policy='repeat' and end training by step count."
+                )
+            return
+        stops_on = [
+            name
+            for name in cfg.component_order
+            if cfg.exhausted_policy[name] == "stop" or cfg.max_repeats[name] is not None
+        ]
+        if stops_on and idle.issuperset(stops_on):
+            raise ValueError(
+                f"From chunk round {chunk_round} on, the schedule holds every "
+                f"dataset that can stop this work source ({stops_on}) at weight 0, "
+                "so it would never stop. Keep a positive final weight, or end "
+                "training by step count."
+            )
 
     def _schedule_config(self) -> dict[str, Any]:
         return self._schedule.to_dict()

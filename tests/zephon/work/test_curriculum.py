@@ -268,18 +268,44 @@ def test_schedule_rejects_never_active_components() -> None:
 def test_schedule_rejects_endless_terminating_source(
     kwargs: dict[str, Any],
 ) -> None:
-    # alpha alone can end the run, and the schedule leaves it at weight 0.
-    with pytest.raises(ValueError, match="would never stop"):
-        ScheduledMixtureWorkSource(
-            [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
-            MixtureSchedule(
-                {"alpha": PhaseConstantSchedule([(0, 1.0), (5, 0.0)]), "beta": 1.0}
-            ),
-            chunk_size=10,
-            seed=0,
-            shuffle_shards=False,
-            **kwargs,
-        )
+    # alpha alone can end the run, and the schedule drops it to weight 0 from
+    # round 5 with most of its pass left.
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+        MixtureSchedule(
+            {"alpha": PhaseConstantSchedule([(0, 1.0), (5, 0.0)]), "beta": 1.0}
+        ),
+        chunk_size=10,
+        seed=0,
+        shuffle_shards=False,
+        **kwargs,
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    for _ in range(5):
+        assert lane.next_chunk() is not None
+    with pytest.raises(ValueError, match="From chunk round 5 on.*would never stop"):
+        lane.next_chunk()
+
+
+def test_dataset_that_finishes_before_its_weight_drops_to_zero_can_stop() -> None:
+    # alpha completes its only pass in round 0, so ending at weight 0 still
+    # lets stop_after_passes=1 end the run once beta has completed too.
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 4), _make_dataset("beta", 12)],
+        MixtureSchedule(
+            {
+                "alpha": PhaseConstantSchedule([(0, 1.0), (1, 0.0)]),
+                "beta": PhaseConstantSchedule([(0, 0.0), (1, 1.0)]),
+            }
+        ),
+        chunk_size=4,
+        seed=0,
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    counts = []
+    while (chunk := lane.next_chunk()) is not None:
+        counts.append(_counts(chunk))
+    assert counts == [{"alpha": 4}, {"beta": 4}, {"beta": 4}, {"beta": 4}]
 
 
 def test_schedule_accepts_zero_weight_when_another_dataset_stops() -> None:

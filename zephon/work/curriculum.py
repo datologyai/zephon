@@ -299,13 +299,12 @@ class MixtureSchedule:
         """Return the largest normalized weight ``name`` reaches."""
         return self._peaks[name]
 
-    def _final_weights(self) -> dict[str, float]:
-        """The mixture held after the last breakpoint."""
-        last = max(
+    def _final_round(self) -> int:
+        """The position from which the mixture no longer changes."""
+        return max(
             max(_breakpoint_positions(schedule))
             for schedule in self._schedules.values()
         )
-        return self.weights_at(last)
 
     def _compute_peaks(self) -> dict[str, float]:
         positions: set[int] = {0}
