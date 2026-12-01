@@ -14,6 +14,7 @@ from __future__ import annotations
 import errno
 import os
 import socket
+import struct
 import sys
 import threading
 import time
@@ -345,6 +346,9 @@ class NamedQueue(mp_queues.Queue):
     cannot be skipped safely, so wire failures abort the queue for all peers.
     """
 
+    # Spawn rebuilds queues without calling __init__.
+    _stall_timeval: bytes | None = None
+
     def __init__(
         self,
         name: str,
@@ -640,6 +644,13 @@ class NamedQueue(mp_queues.Queue):
                     try:
                         if state[_BROKEN]:
                             _check_transport(state)
+                        if self._stall_timeval is not None:
+                            self._reader.socket.setsockopt(
+                                socket.SOL_SOCKET,
+                                socket.SO_RCVTIMEO,
+                                self._stall_timeval,
+                            )
+                            self._stall_timeval = None
                         # No selector calls when a frame is already buffered.
                         # Only the first receive is nonblocking; once any bytes
                         # arrive we own the transaction and finish it normally.
@@ -690,6 +701,16 @@ class NamedQueue(mp_queues.Queue):
         if self._transport_state is not None:
             assert self._frame_writer is not None
             self._frame_writer.abort()
+
+    def fail_stalled_frames(self, timeout: float) -> None:
+        """Arm a shutdown-only receive stall timeout on the next guarded read.
+
+        Idle probes are unchanged; a started frame that stalls fails and
+        aborts the stream through the reader's existing error path.
+        """
+        if self._transport_state is not None:
+            seconds, micros = divmod(max(1, round(timeout * 1_000_000)), 1_000_000)
+            self._stall_timeval = struct.pack("@ll", seconds, micros)
 
     def _acquire_capacity(self, timeout: float) -> bool:
         if self._transport_state is None:

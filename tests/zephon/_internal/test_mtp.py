@@ -271,6 +271,35 @@ class TestMTPQueueStats:
         it.close()
 
 
+@pytest.mark.parametrize("capacity", [0, 1])
+@pytest.mark.parametrize("exitcode", [None, -9])
+def test_transport_error_survives_final_state_capture(
+    capacity: int, exitcode: int | None
+) -> None:
+    failure = mtp.QueueTransportError("partial frame")
+    sp = object.__new__(MTPPipeline)
+    sp._closed = sp._exhausted = False
+    prior_state = sp._last_state = {"prior": True}
+    sp._process = mock.Mock(pid=123, exitcode=exitcode)
+    sp._process.is_alive.return_value = exitcode is None
+    sp._main_conn = mock.Mock(**{"poll.return_value": False})
+    sp._prefetch = _Prefetcher(mock.Mock(**{"get.side_effect": failure}), capacity)
+    try:
+        with pytest.raises(
+            RuntimeError, match="MTP subprocess data transport failed"
+        ) as exc:
+            try:
+                next(iter(sp))
+            finally:
+                sp.capture_final_state(timeout=0.01, local=True)
+        assert exc.value.__cause__ is failure
+        assert f"exit code {exitcode}" in str(exc.value)
+        assert sp._exhausted
+        assert sp._last_state is prior_state
+    finally:
+        sp._prefetch.stop()
+
+
 class TestCaptureFinalStateErrors:
     """Final-state capture reports failures without raising during teardown."""
 
