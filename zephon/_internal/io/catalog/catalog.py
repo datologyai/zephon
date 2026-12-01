@@ -14,7 +14,7 @@ from __future__ import annotations
 import bisect
 import collections.abc
 import hashlib
-from typing import Iterator, Mapping
+from typing import Any, Iterator, Mapping, cast
 
 import numpy as np
 
@@ -42,7 +42,7 @@ class _LazyExtra(collections.abc.Mapping):
         if self._cached is _UNSET:
             decoded = self._decode()
             self._cached = dict(decoded) if decoded else {}
-        return self._cached  # type: ignore[return-value]
+        return cast(Mapping[Any, Any], self._cached)
 
     def __getitem__(self, key):
         return self._materialize()[key]

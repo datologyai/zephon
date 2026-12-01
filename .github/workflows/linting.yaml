@@ -46,9 +46,9 @@ jobs:
     - name: Run ruff lint
       run: |
         uv run ruff check . --exclude zephon/_version.py --exclude docs/
-    - name: Run pyright type check
+    - name: Run ty type check
       run: |
-        uv run pyright
+        uv run ty check
     - name: Type-check the public-API consumer fixture
       run: |
-        uv run pyright tests/typing
+        uv run ty check tests/typing

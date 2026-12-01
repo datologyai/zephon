@@ -128,13 +128,16 @@ def stack_sequences(
                 if sequences and isinstance(sequences[0], torch.Tensor)
                 else None
             )
-            result = torch.empty((len(sequences), length), dtype=dtype, device=device)
+            result: Any = torch.empty(
+                (len(sequences), length), dtype=dtype, device=device
+            )
         elif framework == "numpy":
             import numpy as np
 
             result = np.empty((len(sequences), length), dtype=dtype)
         else:
-            result = [None] * len(sequences)
+            rows: list[Any] = [None] * len(sequences)
+            result = rows
         for i, seq in enumerate(sequences):
             tail = tails[i] if tails is not None else None
             padded = pad_field(

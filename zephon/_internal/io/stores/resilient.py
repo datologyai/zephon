@@ -103,8 +103,8 @@ class ResilientShard(RandomAccessShard):
 
             open_start = self.timer.start()
             try:
-                # _local_ref is non-None here.
-                shard = self._opener.open_shard(self._locator, self._local_ref)  # type: ignore[arg-type]
+                assert self._local_ref is not None
+                shard = self._opener.open_shard(self._locator, self._local_ref)
             except _RESILIENT_RETRY_EXCEPTIONS:
                 stats.open_ns += self.timer.elapsed(open_start)
                 if self._resolve(stats):

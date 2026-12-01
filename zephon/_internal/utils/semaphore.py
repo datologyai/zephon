@@ -22,7 +22,7 @@ import sys
 import threading
 import traceback
 from multiprocessing import util
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
 if TYPE_CHECKING:
     from multiprocessing.context import BaseContext
@@ -36,8 +36,16 @@ from zephon.debug.semaphore_registry import (
     _register_semaphore,
 )
 
+
+class _SemLockLike(Protocol):
+    _semlock: Any
+
+    def acquire(self, block: bool = ..., timeout: float | None = ...) -> bool: ...
+    def release(self) -> None: ...
+
+
 # Type variable for the wrapped semaphore type
-T = TypeVar("T")
+T = TypeVar("T", bound=_SemLockLike)
 
 
 class SafeSemLock(Generic[T]):
@@ -125,7 +133,10 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new Semaphore.
         """
         ctx = ctx or mp.get_context("spawn")
-        return cls(ctx.Semaphore(value), source=source or "SafeSemLock.new_semaphore")
+        return SafeSemLock(
+            cast(Any, ctx.Semaphore(value)),
+            source=source or "SafeSemLock.new_semaphore",
+        )
 
     @classmethod
     def new_bounded_semaphore(
@@ -142,8 +153,8 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new BoundedSemaphore.
         """
         ctx = ctx or mp.get_context("spawn")
-        return cls(
-            ctx.BoundedSemaphore(value),
+        return SafeSemLock(
+            cast(Any, ctx.BoundedSemaphore(value)),
             source=source or "SafeSemLock.new_bounded_semaphore",
         )
 
@@ -161,7 +172,9 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new Lock.
         """
         ctx = ctx or mp.get_context("spawn")
-        return cls(ctx.Lock(), source=source or "SafeSemLock.new_lock")
+        return SafeSemLock(
+            cast(Any, ctx.Lock()), source=source or "SafeSemLock.new_lock"
+        )
 
     def _cancel_original_finalizer(self) -> None:
         """Cancel the auto-registered finalizer from the wrapped object."""
@@ -245,7 +258,7 @@ class SafeSemLock(Generic[T]):
         # Pure sem_getvalue read — no cleanup coordination to protect. 3.14's
         # qsize() calls get_value(); 3.12's uses _semlock._get_value() via the
         # _semlock property.
-        return self._sem.get_value()
+        return cast(Any, self._sem).get_value()
 
     def __enter__(self) -> "SafeSemLock[T]":
         self._sem.acquire()

@@ -9,7 +9,8 @@ them to the engine.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from collections.abc import Sequence
+from typing import Any, NamedTuple, TypeGuard
 
 from zephon.types import (
     ContributorRef,
@@ -49,7 +50,7 @@ class _ContributorNotify(NamedTuple):
     """
 
     lane_id: int
-    entries: list[ContributorRef]
+    entries: Sequence[ContributorRef]
     record_cursor: SampleCursor | None
     delivered: bool = True
 
@@ -159,7 +160,7 @@ def is_tombstone(item: StreamItem) -> bool:
     return isinstance(item, SampleRecord) and item.meta.tombstone
 
 
-def is_sentinel(item: StreamItem) -> bool:
+def is_sentinel(item: object) -> TypeGuard[SampleRecord]:
     """Whether a stream item is a control record, hidden from the consumer."""
     return isinstance(item, SampleRecord) and item.meta.is_sentinel
 
@@ -173,7 +174,7 @@ def should_notify(item: StreamItem) -> bool:
     return not is_sentinel(item) or is_tombstone(item)
 
 
-def source_exhausted_component(item: StreamItem) -> int | None:
+def source_exhausted_component(item: object) -> int | None:
     """Return an EOD sentinel's component, including zero, or None for other items."""
     if not isinstance(item, SampleRecord):
         return None
@@ -181,14 +182,14 @@ def source_exhausted_component(item: StreamItem) -> int | None:
     return int(component) if component is not None else None
 
 
-def source_exhaustion_continues(item: StreamItem) -> bool:
+def source_exhaustion_continues(item: object) -> bool:
     """Whether an EOD sentinel permits continuation without its component."""
     return isinstance(item, SampleRecord) and bool(
         item.meta.tags.get(SOURCE_EXHAUSTION_CONTINUES_TAG, False)
     )
 
 
-def source_exhaustion_is_final(item: StreamItem) -> bool:
+def source_exhaustion_is_final(item: object) -> bool:
     """Whether this EOD completes exhaustion of the source's component vocabulary."""
     return isinstance(item, SampleRecord) and bool(
         item.meta.tags.get(SOURCE_EXHAUSTION_FINAL_TAG, False)

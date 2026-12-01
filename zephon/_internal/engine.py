@@ -42,7 +42,10 @@ import warnings
 import weakref
 from collections import defaultdict, deque
 from multiprocessing.context import BaseContext
-from typing import Any, Iterable, Iterator, cast
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, cast
+
+if TYPE_CHECKING:
+    from zephon._internal.runners.ray import RemoteStageRunner
 
 from zephon._internal.branching import require_runner_support
 from zephon._internal.checkpoint import (
@@ -443,7 +446,10 @@ class Engine:
 
         # Stage runners are stored heterogeneously.
         self._runners: list[
-            ThreadStageRunner | InlineStageRunner | ProcessStageRunner
+            ThreadStageRunner
+            | InlineStageRunner
+            | ProcessStageRunner
+            | "RemoteStageRunner"
         ] = []
         self._closed = False
         try:

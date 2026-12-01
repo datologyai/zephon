@@ -154,7 +154,10 @@ def _synthesize_records(*, n_lanes: int = 3, per_lane: int = 4) -> list[SampleRe
                 chunk_id=offset // 2,
                 chunk_offset=offset,
             )
-            payload = {"text": f"sample_{lane}_{offset}", "value": offset}
+            payload: dict[str, Any] = {
+                "text": f"sample_{lane}_{offset}",
+                "value": offset,
+            }
             records.append(SampleRecord(meta=meta, payload=payload))
     return records
 

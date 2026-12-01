@@ -105,7 +105,8 @@ class CountingAccumulator(Accumulator[T]):
         """Latency-aware path -- amortises perf_counter_ns calls."""
         ready: list[ReadyBatch[T]] = []
         now_ns = time.perf_counter_ns()
-        max_latency_ns = self._max_latency_ms * 1_000_000  # type: ignore[operator]
+        assert self._max_latency_ms is not None
+        max_latency_ns = self._max_latency_ms * 1_000_000
         lane_fn = _lane_of
         for elem in elems:
             k = lane_fn(elem)

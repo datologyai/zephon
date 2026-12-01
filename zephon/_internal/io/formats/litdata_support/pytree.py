@@ -468,7 +468,7 @@ class TokensLoader(_SerializedItemLoader):
 
     @classmethod
     def encode_data(
-        cls, data: list[bytes], _: list[int], flattened: list[Any]
+        cls, data: list[bytes], sizes: list[int], flattened: list[Any]
     ) -> tuple[bytes, Optional[int]]:
         array = flattened[0]
         if hasattr(array, "shape"):

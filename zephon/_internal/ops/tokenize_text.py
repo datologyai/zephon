@@ -857,7 +857,7 @@ class TokenizeText(TokenizeBase):
                 # See: https://github.com/pytorch/pytorch/issues/171992
                 if _TENSOR_ITER_LOCK is not None and "torch" in type(batch).__module__:
                     with _TENSOR_ITER_LOCK:
-                        return cast(Sequence[TokenSeq], batch.unbind(0))  # type: ignore[union-attr]
+                        return cast(Sequence[TokenSeq], cast(Any, batch).unbind(0))
                 return cast(Sequence[TokenSeq], batch)
 
             # If shape mismatch or scalar, wrap it in a list.
@@ -866,7 +866,7 @@ class TokenizeText(TokenizeBase):
             return [cast(TokenSeq, batch)]
 
         # 4. Fallback (Unknown type, possibly just a Sequence of ints)
-        if len(batch) == batch_size:  # type: ignore
+        if len(batch) == batch_size:
             return cast(Sequence[TokenSeq], batch)
         return [cast(TokenSeq, batch)]
 

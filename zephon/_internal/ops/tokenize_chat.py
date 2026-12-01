@@ -587,6 +587,7 @@ class TokenizeChat(TokenizeBase):
                     )
                     if not report.ok:
                         raise ValidationError(report)
+                    assert verifier.setup_result is not None
                     self._template_setup_results[template] = verifier.setup_result
                 finally:
                     if truncation is None:
@@ -690,15 +691,15 @@ class TokenizeChat(TokenizeBase):
         """Encode one full render without requiring assistant-span metadata."""
         tok = cast("PreTrainedTokenizerFast", self.tok)
         text = tok.apply_chat_template(
-            messages,
+            cast(Any, messages),
             tokenize=False,
             add_generation_prompt=False,
             chat_template=template,
             **render_kwargs,
         )
-        ids = encode_rendered_text(tok, text, max_length=self._content_max_length)[
-            "input_ids"
-        ]
+        ids = encode_rendered_text(
+            tok, cast(str, text), max_length=self._content_max_length
+        )["input_ids"]
         return ids
 
     def _via_generation_tags(

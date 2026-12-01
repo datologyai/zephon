@@ -174,12 +174,12 @@ def check_cache_disk_space(
     if free - limit_bytes >= headroom_needed:
         return
 
-    if callable(existing_bytes):
-        existing = existing_bytes()
+    if existing_bytes is None:
+        existing = dir_usage_bytes(root)
+    elif isinstance(existing_bytes, int):
+        existing = existing_bytes
     else:
-        existing = (
-            existing_bytes if existing_bytes is not None else dir_usage_bytes(root)
-        )
+        existing = existing_bytes()
     usable = free + existing
     if limit_bytes > usable:
         raise InsufficientCacheSpaceError(

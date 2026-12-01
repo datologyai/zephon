@@ -108,7 +108,7 @@ except Exception:
     _RTIterableDatasetBase = object  # type: ignore[assignment]
 
 
-class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
+class _TorchPipelineIterableDataset(_RTIterableDatasetBase):  # ty: ignore[unsupported-base]
     """Adapter that just yields from the Zephon Pipeline; no sharding here."""
 
     def __init__(self, pipeline: "Pipeline", *, stateful: bool = False) -> None:

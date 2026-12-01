@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import cloudpickle
 import ray
@@ -226,7 +226,7 @@ class _RayActorGroup:
                 self.collect_stats,
                 self.measure_bytes,
             )
-            self.actors.append(actor)
+            self.actors.append(cast(Any, actor))
 
         if hard_node_affinity and preferred_node_ids is not None and self.actors:
             self._probe_hard_placement(preferred_node_ids)

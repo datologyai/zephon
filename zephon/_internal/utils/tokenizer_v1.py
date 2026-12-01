@@ -9,7 +9,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, cast
 
 _FILES = (
     "tokenizer.json",
@@ -47,7 +47,7 @@ def _load_tokenizer(source: bytes) -> tuple[Any, dict[str, Any]]:
     compile_spec = getattr(tokenizer, "compile", None)
     tokenizer = compile_spec() if compile_spec else tokenizer
     added = spec.get("added_tokens") or []
-    encodings = tokenizer.encode_batch(
+    encodings = cast(Any, tokenizer).encode_batch(
         [t["content"] for t in added],
         add_special_tokens=False,
         encode_special_tokens=False,

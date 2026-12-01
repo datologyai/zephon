@@ -26,6 +26,10 @@ from queue import Empty, Full
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, Protocol, get_args
 
+if TYPE_CHECKING:
+    from collections import deque
+    from threading import Condition
+
 from zephon._internal.utils.fd_transport import (
     EncodedMessage,
     ReceivedMessage,
@@ -349,6 +353,13 @@ class NamedQueue(mp_queues.Queue):
 
     # Spawn rebuilds queues without calling __init__.
     _stall_timeval: bytes | None = None
+
+    if TYPE_CHECKING:
+        _notempty: Condition
+        _buffer: deque[Any]
+        _closed: bool
+
+        def _reset(self, after_fork: bool = False) -> None: ...
 
     def __init__(
         self,
@@ -773,7 +784,7 @@ class NamedQueue(mp_queues.Queue):
         queues run CPython's ``_feed`` with the FD-aware codec (_FeederGlobals).
         """
         if self._transport_state is None:
-            super()._start_thread()  # type: ignore[attr-defined]
+            super()._start_thread()  # ty: ignore[missing-attribute]
         else:
             assert self._frame_writer is not None
             # Run CPython's own feeder loop, but with its `_ForkingPickler` name

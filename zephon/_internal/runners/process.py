@@ -277,7 +277,7 @@ class _WorkerCommand:
             self.kind,
             self.seq,
             # Use cached metadata field access without preparing payloads.
-            MicrobatchEnvelope(self.batch, {}),
+            MicrobatchEnvelope(cast(Any, self.batch), {}),
             self.wait_ns,
             self.consumed_elements,
             self.consumed_bytes,
@@ -454,7 +454,7 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
     try:
         # Deserialize operator using cloudpickle to support lambdas/closures
         op_proto = cloudpickle.loads(config.op_proto_bytes)
-        op_instance = copy.deepcopy(op_proto)
+        op_instance = cast(BaseOp, copy.deepcopy(op_proto))
         deser_ns = time.perf_counter_ns() - startup_t0
         rss_deser_mb = _get_rss_mb() if _STARTUP_DEBUG else 0.0
 
@@ -1413,7 +1413,7 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
         # never back up against a stuck emit.  Skip the signal.
         if state.deterministic and to_resubmit:
             try:
-                state.result_queue.put(_RelaxSignal(frozenset(to_resubmit)))
+                state.result_queue.put(cast(Any, _RelaxSignal(frozenset(to_resubmit))))
             except ValueError:
                 # Queue closed mid-shutdown.  Pipeline is tearing down;
                 # skipping the signal is the right call.
@@ -2285,7 +2285,7 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
             state.next_seq += 1
             result = RunnerResult(
                 seq=seq,
-                payload=batch,
+                payload=cast(Microbatch, batch),
                 wait_ns=0,
                 consumed_elements=0,
                 consumed_bytes=0,

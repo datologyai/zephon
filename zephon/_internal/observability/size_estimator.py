@@ -110,9 +110,11 @@ def _struct_field_names(cls: type) -> tuple[str, ...] | None:
         # init fields, so lazy and eager sizing agree.
         return tuple(f.name for f in dataclasses.fields(cls) if f.init)
     if hasattr(cls, "model_fields") and hasattr(cls, "model_construct"):
-        return tuple(cls.model_fields.keys())  # pydantic
+        model_fields: Any = getattr(cls, "model_fields")
+        return tuple(model_fields.keys())  # pydantic
     if hasattr(cls, "__attrs_attrs__"):
-        return tuple(a.name for a in cls.__attrs_attrs__)  # attrs
+        attrs_fields: Any = getattr(cls, "__attrs_attrs__")
+        return tuple(a.name for a in attrs_fields)  # attrs
     return None
 
 

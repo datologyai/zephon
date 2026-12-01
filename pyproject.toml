@@ -115,7 +115,8 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4,<8",
     "ruff>=0.1.0",
-    "pyright>=1.1.0",
+    "ty>=1.0.0",
+    "pyright>=1.1.0",  # Kept solely for tests/packaging/test_verifytypes.py (--verifytypes)
     "pre-commit>=3.0.0",
 ]
 test = [
@@ -208,57 +209,24 @@ convention = "google"
 known-first-party = ["zephon"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 
-[tool.pyright]
-typeCheckingMode = "basic"
-include = ["zephon/**"]
+[tool.ty.src]
+include = ["zephon", "tests/typing"]
 exclude = [
     "build/**",
     "node_modules/**",
     "docs/**",
     "scripts/**",
     "packaging/**",
+    "zephon/_version.py",
 ]
-pythonVersion = "3.12"
 
-reportMissingImports = "none"
-reportMissingModuleSource = "none"
-reportGeneralTypeIssues = "warning"
-reportArgumentType = "warning"
-reportAssignmentType = "warning"
-reportOptionalMemberAccess = "warning"
-reportAttributeAccessIssue = "warning"
-reportIndexIssue = "warning"
-reportCallIssue = "warning"
-reportUnnecessaryIsInstance = "warning"
-reportMissingTypeStubs = "none"
-reportIncompatibleMethodOverride = "none"
-reportIncompatibleVariableOverride = "error"
-reportUnusedImport = "error"
-reportUnusedClass = "warning"
-reportUnusedFunction = "warning"
-reportUnusedVariable = "error"
-reportDuplicateImport = "error"
-reportWildcardImportFromLibrary = "error"
-reportUntypedFunctionDecorator = "warning"
-reportPrivateImportUsage = "warning"
-reportUndefinedVariable = "error"
-strictParameterNoneValue = true
-reportPropertyTypeMismatch = "error"
-reportUntypedNamedTuple = "error"
-reportUnnecessaryCast = "error"
-reportInvalidTypeVarUse = "error"
-reportOverlappingOverload = "error"
-reportUninitializedInstanceVariable = "error"
-reportInvalidStringEscapeSequence = "error"
-reportMissingParameterType = "warning"
-reportCallInDefaultInitializer = "none"
-reportUnnecessaryComparison = "warning"
-reportSelfClsParameterName = "error"
-reportImplicitStringConcatenation = "warning"
-reportInvalidStubStatement = "error"
-reportIncompleteStub = "error"
-reportUnsupportedDunderAll = "error"
-reportUnusedCoroutine = "error"
+[tool.ty.rules]
+# Optional dependencies (lance, vortex, psutil, tensorflow, etc.) are not always installed.
+import-not-found = "ignore"
+# Matches prior pyright config (reportIncompatibleMethodOverride = "none").
+incompatible-method-override = "ignore"
+# @contextmanager functions annotated -> Iterator[...] trigger deprecation noise.
+deprecated = "ignore"
 
 # Pytest
 [tool.pytest.ini_options]

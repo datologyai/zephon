@@ -263,7 +263,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             # Sentinel batches bypass process_many — they are control signals
             # that operators should never see (unless they created them).
             if batch and is_sentinel(batch[0]):
-                outputs.extend(batch)
+                outputs.extend(cast(Microbatch, batch))
             else:
                 outputs.extend(self._process_batch(state, batch, wait_ns))
         return outputs

@@ -135,7 +135,7 @@ from zephon.types import (
 try:
     from numpy.lib.array_utils import byte_bounds as _byte_bounds
 except ImportError:
-    from numpy import byte_bounds as _byte_bounds
+    from numpy import byte_bounds as _byte_bounds  # ty: ignore[missing-module-member]
 
 
 # ---------------------------------------------------------------------------
@@ -620,9 +620,11 @@ def _struct_info(cls: type) -> tuple[str, ...]:
     if dataclasses.is_dataclass(cls):
         names = tuple(f.name for f in dataclasses.fields(cls) if f.init)
     elif hasattr(cls, "model_fields"):
-        names = tuple(cls.model_fields.keys())
+        model_fields: Any = getattr(cls, "model_fields")
+        names = tuple(model_fields.keys())
     else:
-        names = tuple(a.name for a in cls.__attrs_attrs__)
+        attrs_fields: Any = getattr(cls, "__attrs_attrs__")
+        names = tuple(a.name for a in attrs_fields)
     _struct_info_cache[cls] = names
     return names
 
@@ -719,7 +721,7 @@ class _ShmBytes312:
         if view is None:
             # Memoryview validates byte ranges and slice lengths without NumPy
             # broadcasting or integer coercion. Cache it only when used.
-            self._write_view = view = memoryview(self._np_view)
+            self._write_view = view = memoryview(cast(Any, self._np_view))
         try:
             view[key] = value
         except (TypeError, ValueError):
@@ -739,7 +741,7 @@ class _ShmBytes312:
         return bytes(self._np_view).decode(encoding, errors)
 
     def __buffer__(self, flags: int) -> memoryview:  # type: ignore[override]
-        return self._np_view.__buffer__(flags)
+        return cast(Any, self._np_view).__buffer__(flags)
 
 
 def _rebuild_shm_bytes(buffer: Any, offset: int, length: int) -> _ShmBytes312:
@@ -1546,8 +1548,9 @@ def _reconstruct_struct(slot: _StructSlot, fields_dict: dict[str, Any]) -> Any:
     """Rebuild a structured object from its ``_StructSlot`` and resolved fields."""
     cls = slot.cls
     # Pydantic: bypass validators via model_construct.
-    if hasattr(cls, "model_construct"):
-        return cls.model_construct(**fields_dict)
+    model_construct: Any = getattr(cls, "model_construct", None)
+    if model_construct is not None:
+        return model_construct(**fields_dict)
     return cls(**fields_dict)
 
 
