@@ -4,22 +4,25 @@
 """Mixture work source whose weights follow a curriculum schedule."""
 
 import logging
+import math
 from collections.abc import Mapping
 from typing import Any, Literal, Protocol
 
 from zephon.io.dataset import Dataset
-from zephon.work.base import WorkSource
+from zephon.work.base import WorkChunk, WorkSource
 from zephon.work.curriculum import MixtureSchedule, StepMixturePlan, _list_blended
 from zephon.work.mixture import MixtureSpec
 from zephon.work.static_mixture import (
     _STOP_AFTER_PASSES_UNSET,
     ShuffleBlockSpec,
+    TokenAwareStrategy,
     _accumulator_quota_bound,
     _is_unbounded,
     _MixtureWorkSource,
     _Sentinel,
     _validate_repeat_liveness,
 )
+from zephon.work.token_estimation import TokenEstimation
 
 _logger = logging.getLogger(__name__)
 
@@ -57,11 +60,18 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     Every pipeline using the source must keep records in order, end in
     ``batch()`` and set ``global_batch_size``.
 
-    Datasets, shuffling, exhaustion policies and lane assignment work as in
-    :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
-    ``exhausted_policy="redistribute"`` and token-denominated mixtures are not
-    supported. ``len()`` and ``total_samples`` are undefined, because the
-    length depends on the schedule.
+    Datasets, shuffling, exhaustion policies, token-denominated mixtures
+    (``token_estimation``) and lane assignment work as in
+    :class:`~zephon.work.StaticMixtureWorkSource`. A step plan supports neither
+    ``token_estimation`` nor ``exhausted_policy="redistribute"``: both change
+    how many records a chunk holds, which would move later optimizer steps.
+
+    With ``"redistribute"``, a dataset that runs dry leaves the mix and its
+    scheduled share goes to the datasets that still have records, so every
+    record is read once. A redistributing dataset the schedule holds at
+    weight 0 is never read while it is there; the source raises rather than
+    stop with records left in it. ``len()`` and ``total_samples`` are
+    undefined, because the length depends on the schedule.
 
     Checkpoints store the schedule's configuration (for a step plan, also the
     layout it was compiled for); restoring one requires a work source built
@@ -82,9 +92,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         max_repeats: int | None | Mapping[str, int | None] = None,
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
+        token_estimation: TokenEstimation | None = None,
     ) -> None:
         names = tuple(ds.name for ds in datasets)
         if isinstance(schedule, StepMixturePlan):
+            if token_estimation is not None:
+                raise ValueError(
+                    "A StepMixturePlan does not support token_estimation: token "
+                    "allocation changes how many records a step holds. Use a "
+                    "chunk-round MixtureSchedule."
+                )
             schedule.validate_for(names)
             # Placeholder weights: the compiled plan replaces them from the
             # first chunk and is checked for liveness when it is compiled.
@@ -129,6 +146,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             max_repeats=max_repeats,
             stop_after_passes=stop_after_passes,
             lane_assignment=lane_assignment,
+            token_estimation=token_estimation,
         )
 
     def _has_schedule(self) -> bool:
@@ -140,27 +158,95 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _validate_mixture(self) -> None:
         cfg = self._alloc_config
         rounds = self._rounds
-        if cfg.redistributing:
-            # The repeat guard and the final-mixture stop check assume the
-            # scheduled components stay in the mix for the whole run.
+        curriculum = self._curriculum
+        if cfg.redistributing and isinstance(curriculum, StepMixturePlan):
             raise ValueError(
-                "ScheduledMixtureWorkSource does not support "
-                "exhausted_policy='redistribute'"
+                "A StepMixturePlan does not support exhausted_policy='redistribute': "
+                "a dataset that runs dry ends its chunk early, which would move "
+                "every later optimizer step. Use a chunk-round MixtureSchedule."
             )
         if rounds is None:
             # A step plan is checked once the engine compiles it.
             return
+        strategy = self._strategy
+        tokens = isinstance(strategy, TokenAwareStrategy)
+        if tokens:
+            if not strategy.is_primed:
+                # prime() validates again once the token costs are known.
+                return
+            costs = strategy._ensure_cost_table()
+            peak = self._peak_shares(
+                {name: 1.0 / costs.mean_cost(name) for name in cfg.component_order}
+            )
+        elif cfg.redistributing:
+            # A repeat dataset also takes the share of datasets that ran dry.
+            peak = self._peak_shares(None)
+        else:
+            peak = {name: rounds.max_weight(name) for name in cfg.component_order}
+        # Rounds that never change allocate like fixed weights; a shorter split
+        # chunk needs no more than a full one.
+        varying = rounds._varies or bool(cfg.redistributing)
 
         def required(name: str) -> int:
-            # Rounds that never change allocate like fixed weights; a shorter
-            # split chunk needs no more than a full one.
-            return _accumulator_quota_bound(
-                rounds.max_weight(name), cfg.chunk_size, varying=rounds._varies
-            )
+            if tokens:
+                bound = peak[name] * cfg.chunk_size
+                safety = TokenAwareStrategy._TOKEN_LIVENESS_SAFETY
+                return min(cfg.chunk_size, math.ceil(bound * safety))
+            return _accumulator_quota_bound(peak[name], cfg.chunk_size, varying=varying)
 
         _validate_repeat_liveness(
-            cfg, self._cursors, required, schedule_peak=rounds.max_weight
+            cfg, self._cursors, required, schedule_peak=peak.__getitem__
         )
+
+    def _peak_shares(self, scale: Mapping[str, float] | None) -> dict[str, float]:
+        """Each dataset's largest share once redistributing datasets ran dry.
+
+        ``scale`` converts weights to draw rates (records per token in token
+        mode). Shares are ratios of piecewise-linear weights, so each extreme
+        lies on a breakpoint.
+        """
+        curriculum = self._curriculum
+        assert isinstance(curriculum, MixtureSchedule)
+        cfg = self._alloc_config
+        survivors = [n for n in cfg.component_order if n not in cfg.redistributing]
+        peak = dict.fromkeys(cfg.component_order, 0.0)
+        for position in curriculum._curriculum.breakpoints():
+            weights = curriculum.weights_at(position)
+            rates = {
+                name: weights[name] * (1.0 if scale is None else scale[name])
+                for name in survivors
+            }
+            total = sum(rates.values())
+            if total <= 0.0:
+                continue
+            for name, rate in rates.items():
+                peak[name] = max(peak[name], rate / total)
+        return peak
+
+    def next_chunk(self) -> WorkChunk | None:
+        chunk = super().next_chunk()
+        if chunk is None:
+            self._check_no_stranded_records()
+        return chunk
+
+    def _check_no_stranded_records(self) -> None:
+        """Raise if the source ran out while the schedule hid redistributing data."""
+        cfg = self._alloc_config
+        if self._strategy._active_weights(self._cursors):
+            # A stop policy or pass limit ended the source, not the schedule.
+            return
+        stranded = [
+            name
+            for name in cfg.redistributing
+            if cfg.weights[name] <= 0.0 and self._cursors[name].remaining > 0
+        ]
+        if stranded:
+            raise ValueError(
+                f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
+                f"dataset with a positive weight has run dry, but the schedule "
+                f"holds {sorted(stranded)} at weight 0 with records left. Give them "
+                "a positive weight here so redistribution can read them."
+            )
 
     def _validate_execution(
         self,
@@ -252,6 +338,19 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         """
         cfg = self._alloc_config
         idle = {name for name in cfg.component_order if cfg.weights[name] <= 0.0}
+        stranded = [
+            name
+            for name in cfg.component_order
+            if name in idle
+            and name in cfg.redistributing
+            and self._cursors[name].remaining > 0
+        ]
+        if stranded:
+            raise ValueError(
+                f"From chunk round {chunk_round} on, the schedule holds {stranded} "
+                "at weight 0 with records left, so redistribution would never "
+                "read them. Keep a positive final weight until they run dry."
+            )
         if cfg.stop_after_passes is not None:
             unfinished = [
                 name

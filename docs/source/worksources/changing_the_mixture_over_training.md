@@ -3,8 +3,8 @@
 `ScheduledMixtureWorkSource` changes its dataset proportions at fixed points in
 training, for example shifting from web data toward code. The datasets stay the same, and
 the whole schedule is fixed before training starts. It takes the same datasets and options
-as `StaticMixtureWorkSource`, except that `exhausted_policy="redistribute"` and
-`TokenEstimation` are not supported.
+as `StaticMixtureWorkSource`. A step plan does not support `exhausted_policy="redistribute"`
+or `token_estimation`; a chunk-round schedule supports both.
 
 ## Two ways to write a curriculum
 
@@ -162,6 +162,37 @@ to training could not produce a deterministic stream.
 round's records under that round's mixture before moving on to the next. Passing
 `mixture=` would replace the curriculum, so Zephon rejects it.
 
+### Reading every record once
+
+A chunk-round schedule can read a fixed set of records exactly once, changing only the
+order in which they arrive. Use `exhausted_policy="redistribute"`: when a dataset runs dry,
+it leaves the mix and its scheduled share goes to the datasets that still have records, in
+proportion to their scheduled weights. The source ends when every dataset has run dry.
+Near the end, the mixture therefore follows whatever is left rather than the schedule.
+
+With `token_estimation`, the scheduled weights are token shares: a dataset of documents
+five times longer gets a fifth as many records for the same weight. Fix each dataset's
+token budget when you select its records; Zephon then reads each record once.
+
+```python
+def lead(name):
+    return {other: 95 if other == name else 1 for other in names}
+
+work_source = ScheduledMixtureWorkSource(
+    datasets,  # one Dataset per difficulty bucket, names in `names`
+    MixtureSchedule(phases=[(0, lead("easy")), (40, lead("medium")), (80, lead("hard"))]),
+    exhausted_policy="redistribute",
+    token_estimation=TokenEstimation(),
+    chunk_size=1024,
+)
+```
+
+A dataset that the schedule holds at weight 0 is not read while it is there. If the source
+would end, or the schedule would finish, with such a dataset still holding records, Zephon
+raises instead of skipping them; keep a small positive weight until it runs dry.
+Redistribution needs a chunk-round schedule: a dataset that runs dry ends its chunk early,
+which would move every later optimizer step of a step plan.
+
 ## Resuming, repetition, and stopping
 
 - **Resuming.** Checkpoints store the schedule, and for a step plan the
@@ -170,7 +201,9 @@ round's records under that round's mixture before moving on to the next. Passing
   or different schedule is rejected, and the error names what differs. `to_dict()` and
   `from_dict()` save and rebuild a schedule.
 - **Repeating datasets.** With `exhausted_policy="repeat"`, each dataset must be large
-  enough for the largest per-chunk share the schedule ever gives it.
+  enough for the largest per-chunk share the schedule ever gives it, including shares it
+  takes over from redistributing datasets that ran dry, and in token mode the share of
+  records its token weight implies.
 - **Stopping.** A dataset at weight 0 never finishes a pass or runs out. Under
   `stop_after_passes` (the default is 1), every dataset must finish, so a dataset may end
   at 0 only once it has completed its passes. With `stop` policies or `max_repeats`, at
