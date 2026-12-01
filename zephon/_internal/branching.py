@@ -55,6 +55,7 @@ class Router:
     branches: tuple[str, ...]
     default: str | None = None
     _names: frozenset[str] = field(init=False, repr=False, compare=False)
+    _index: dict[str, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate names and cache them for lookups."""
@@ -69,6 +70,8 @@ class Router:
                 f"branches: {list(self.branches)}"
             )
         object.__setattr__(self, "_names", names)
+        index = {name: position for position, name in enumerate(self.branches)}
+        object.__setattr__(self, "_index", index)
 
     def route(self, payload: SamplePayload) -> str:
         """Return the branch name for ``payload``."""
@@ -82,6 +85,10 @@ class Router:
             f"(branches: {list(self.branches)}); return one of them or pass "
             "default= to branch()"
         )
+
+    def index(self, payload: SamplePayload) -> int:
+        """Return the position in ``branches`` of the branch for ``payload``."""
+        return self._index[self.route(payload)]
 
     def identity(self) -> tuple[Any, ...]:
         """Return a stable, hashable description for plan fingerprints.
