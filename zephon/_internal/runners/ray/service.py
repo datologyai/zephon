@@ -216,17 +216,21 @@ class _RayActorGroup:
                     node_id=preferred_node_ids[idx],
                     soft=not hard_node_affinity,
                 )
-            actor = RaySingleOpActor.options(**actor_options).remote(
-                op_bytes,
-                self.ctx_services,
-                self.stage_index,
-                self.stage_name,
-                self.op_index,
-                self.node.name,
-                self.collect_stats,
-                self.measure_bytes,
+            actor = (
+                cast(Any, RaySingleOpActor)
+                .options(**actor_options)
+                .remote(
+                    op_bytes,
+                    self.ctx_services,
+                    self.stage_index,
+                    self.stage_name,
+                    self.op_index,
+                    self.node.name,
+                    self.collect_stats,
+                    self.measure_bytes,
+                )
             )
-            self.actors.append(cast(Any, actor))
+            self.actors.append(actor)
 
         if hard_node_affinity and preferred_node_ids is not None and self.actors:
             self._probe_hard_placement(preferred_node_ids)

@@ -100,15 +100,16 @@ else:
     _TorchDatasetType: TypeAlias = _DatasetProto
 
 # ---------- Runtime base (used for inheritance / isinstance) ----------
-_RTIterableDatasetBase: type[Any]
-try:
-    from torch.utils.data import IterableDataset as _RTIterableDatasetBase
-except Exception:
-    # Provide a concrete runtime base so type checkers accept the subclass definition.
-    _RTIterableDatasetBase = object  # type: ignore[assignment]
+if TYPE_CHECKING:
+    _RTIterableDatasetBase = _TorchIterableDataset[Any]
+else:
+    try:
+        from torch.utils.data import IterableDataset as _RTIterableDatasetBase
+    except Exception:
+        _RTIterableDatasetBase = object
 
 
-class _TorchPipelineIterableDataset(_RTIterableDatasetBase):  # ty: ignore[unsupported-base]
+class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
     """Adapter that just yields from the Zephon Pipeline; no sharding here."""
 
     def __init__(self, pipeline: "Pipeline", *, stateful: bool = False) -> None:
