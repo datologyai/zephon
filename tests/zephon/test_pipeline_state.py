@@ -69,6 +69,56 @@ def test_pipeline_checkpoint_restore_resumes_from_saved_position() -> None:
     assert len(seen) == 3 and len(restored) + len(seen) == len(rows)
 
 
+def _parity(payload: dict[str, Any]) -> str:
+    return "even" if int(payload["text"].rsplit("-", 1)[1]) % 2 == 0 else "odd"
+
+
+def _shout(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "text": payload["text"].upper()}
+
+
+def _branched_pipeline(rows: list[dict[str, Any]]) -> PublicPipeline:
+    ws = FakeIndexableWorkSource(make_inmem_dataset("tiny", rows), chunk_size=3)
+    return (
+        PublicPipeline(ws)
+        .decode_text()
+        .branch(
+            _parity, {"even": lambda b: b.map_transform(_shout), "odd": lambda b: b}
+        )
+        .options(
+            deterministic=True,
+            runner="inline",
+            default_stage_prefetch=0,
+            # A flush sentinel after every chunk goes through the branch ops.
+            flush_every_k_chunks=1,
+        )
+    )
+
+
+def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position() -> None:
+    rows = [{"text": f"sample-{i}"} for i in range(8)]
+    pipe1 = _branched_pipeline(rows)
+
+    it = iter(pipe1)
+    seen: list[str] = []
+    try:
+        for _ in range(4):
+            rec = next(it)
+            assert isinstance(rec, SampleRecord)
+            seen.append(_payload_dict(rec)["text"])
+        ckpt = pipe1.checkpoint()
+        remainder = [_payload_dict(rec)["text"] for rec in it]
+    finally:
+        it.close()
+
+    pipe2 = _branched_pipeline(rows)
+    pipe2.restore(ckpt)
+
+    assert seen == ["SAMPLE-0", "sample-1", "SAMPLE-2", "sample-3"]
+    assert _collect_texts(pipe2) == remainder
+    assert remainder == ["SAMPLE-4", "sample-5", "SAMPLE-6", "sample-7"]
+
+
 def test_is_indexable_reflects_work_source() -> None:
     rows = [{"text": "x"}, {"text": "y"}]
     ds = make_inmem_dataset("tiny", rows)

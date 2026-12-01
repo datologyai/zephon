@@ -10,7 +10,6 @@ from typing import Any, Callable
 import pytest
 
 from tests.helpers.branching import branch_point
-from zephon._internal import branching
 from zephon._internal.branching import (
     Router,
     require_runner_support,
@@ -202,10 +201,10 @@ def test_runner_check_rejects_stages_that_route_or_hold_a_split() -> None:
         require_runner_support(with_branch, "threads")
 
 
-def test_runner_check_passes_supported_runners(monkeypatch: pytest.MonkeyPatch) -> None:
-    _, with_branch = _branched_stages()
-    monkeypatch.setattr(branching, "SUPPORTED_RUNNERS", frozenset({"inline"}))
+def test_runner_check_passes_the_inline_runner() -> None:
+    upstream_only, with_branch = _branched_stages()
 
+    require_runner_support(upstream_only, "inline")
     require_runner_support(with_branch, "inline")
-    with pytest.raises(NotImplementedError, match="supported runners: inline"):
+    with pytest.raises(NotImplementedError, match=r"supported runners: inline\)"):
         require_runner_support(with_branch, "threads")
