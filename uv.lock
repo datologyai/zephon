@@ -255,7 +255,7 @@ name = "aiohttp-cors"
 version = "0.8.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "aiohttp" },
+    { name = "aiohttp", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/6f/6d/d89e846a5444b3d5eb8985a6ddb0daef3774928e1bfbce8e84ec97b0ffa7/aiohttp_cors-0.8.1.tar.gz", hash = "sha256:ccacf9cb84b64939ea15f859a146af1f662a6b1d68175754a07315e305fb1403", size = 38626, upload-time = "2025-03-31T14:16:20.048Z" }
 wheels = [
@@ -363,10 +363,17 @@ wheels = [
 name = "array-record"
 version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version == '3.12.*' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
+    "(python_full_version < '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.11' and sys_platform == 'linux')",
+]
 dependencies = [
-    { name = "absl-py", marker = "(python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'linux'" },
+    { name = "absl-py", marker = "(python_full_version < '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.11' and sys_platform == 'linux')" },
     { name = "etils", version = "1.13.0", source = { registry = "https://pypi.org/simple" }, extra = ["epath"], marker = "(python_full_version < '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.11' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.11' and sys_platform == 'linux')" },
-    { name = "etils", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, extra = ["epath"], marker = "(python_full_version >= '3.11' and python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and sys_platform == 'linux')" },
+    { name = "etils", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, extra = ["epath"], marker = "python_full_version >= '3.11' and python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fc/a2/79b4d6cf7df62f251c9184d51a204d6b9599b76e9855f2c52b28b11c5f4b/array_record-0.6.0-cp310-cp310-macosx_11_0_universal2.whl", hash = "sha256:c51b53b90c7d4035ae94e8b265196925e6c5f5673aa35e04874aecca78656de3", size = 1903708, upload-time = "2024-12-23T23:08:54.443Z" },
@@ -378,6 +385,37 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3d/b5/907a718461b643f1a101c5d2df2a6c4899ae0e15a870f302826c9a803ace/array_record-0.6.0-cp312-cp312-macosx_11_0_universal2.whl", hash = "sha256:af81f6ae5404a42962b96f4efacd9a9b098cb2eeddae068cde9be0b8bfbfc457", size = 1904611, upload-time = "2024-12-23T23:09:08.995Z" },
     { url = "https://files.pythonhosted.org/packages/31/a0/a870569df6e941c450cb3c0a2735c314efce141b319fd0065c3ab18a80cb/array_record-0.6.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:370cf9bdcdaab7537e897aae017ea607f75ac33378991d2fbb1e52b1fedb2bcf", size = 2246222, upload-time = "2024-12-23T23:09:11.997Z" },
     { url = "https://files.pythonhosted.org/packages/a4/b0/49c973a170836e62d3be1ac081eb78c0ec12d610a3ac1be58b8b70ed3c4c/array_record-0.6.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:c418b2b83410c630e6662d4ce0156e4e5120ee27ea9ed7672dd87c9cda39a060", size = 2298463, upload-time = "2024-12-23T23:09:13.488Z" },
+]
+
+[[package]]
+name = "array-record"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "(python_full_version >= '3.15' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.15' and sys_platform == 'linux')",
+    "(python_full_version == '3.14.*' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version == '3.14.*' and sys_platform == 'linux')",
+    "(python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version == '3.13.*' and sys_platform == 'linux')",
+    "(python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version == '3.12.*' and sys_platform == 'linux')",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'linux')",
+    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform == 'linux')",
+]
+dependencies = [
+    { name = "absl-py", marker = "(python_full_version >= '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and sys_platform == 'linux')" },
+    { name = "etils", version = "1.15.0", source = { registry = "https://pypi.org/simple" }, extra = ["epath"], marker = "(python_full_version >= '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and sys_platform == 'linux')" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cc/be/8ea5328f35a6be2fecc6dc65954cd9691d7cc355216e9fb4d98ae5c9aa47/array_record-0.9.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:8f00ac408aa5b5aef976cf74a1ca7421f2cdc85e3bc1ac724f15c49332a6c612", size = 3544112, upload-time = "2026-11-20T15:21:01.687Z" },
+    { url = "https://files.pythonhosted.org/packages/26/fd/24c18da81a368929b52e97841c2d8ced543f348dda9fbad6e34f76060edf/array_record-0.9.0-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:d18c3913b1b5624206536d56e1a4694ab8ebc05787fad59641606e599adacd28", size = 4147471, upload-time = "2026-11-20T15:21:03.492Z" },
+    { url = "https://files.pythonhosted.org/packages/02/ed/0a71965a9ab6c4817990d1bc48f9f010db0421f6ac731a0b1b16152a20cd/array_record-0.9.0-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:c1e3a46ee17730fdec65e1f8131db5027e5134902b27def20e2caa528c8512c9", size = 4454091, upload-time = "2026-11-20T15:21:04.972Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/c9/7cd82e9553e7e1139c8bab4b6e030127e5c2bbcdfb9bacc229516e8b4ea8/array_record-0.9.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:dce14741db9b9fd6353cd2f318924eb70cf1366c1ed2f8185bdccc037ac7c754", size = 3544193, upload-time = "2026-11-20T15:21:06.555Z" },
+    { url = "https://files.pythonhosted.org/packages/33/37/e7c31fc68d92044ab1fe7a938117e14256e3e0b253f86ca53a9a00f6b137/array_record-0.9.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:a5e1f1dca2c31488e69cb0b8bfe3054759a9550884ecd21e393aec97e0a9c405", size = 4147644, upload-time = "2026-11-20T15:21:07.872Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/2f/95571a46f61a3be63721fdeb25f17205d46541d18c098c9d18f03c95caa1/array_record-0.9.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:d6bcb31332685ef9635f5e80ba814d1fcd9696d3ab41836d8b99493366cf2ac2", size = 4454512, upload-time = "2026-11-20T15:21:10.53Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/81/fb54b5fb971d40933deb91a04fcf97b7cb518752623057f26065e176f59b/array_record-0.9.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d40c447a8d9d45f499b9f26e130fa269947a467709ef996420c699d6e427c051", size = 3544342, upload-time = "2026-11-20T15:21:12.176Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/cf/4518b63261a05ff4576e9e30f07db21a487e28ec16ae888af83ba0ca9647/array_record-0.9.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:3422c6f7e880bbd1f7235d6fa3995e1f9fb81f59eb1cdc0e265014324b9666dd", size = 4147535, upload-time = "2026-11-20T15:21:13.895Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/f4/b4faacaa6d1ac69c50b698d57f47591f553956aebef168c51bb7e2118d2c/array_record-0.9.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:2a3987551cdfc57edc0a46a5e0e500f9e118af3c478f4221a20c5a0093350fac", size = 4454320, upload-time = "2026-11-20T15:21:16.007Z" },
+    { url = "https://files.pythonhosted.org/packages/85/bd/a850dd14cea6f7620a8af19e651ff1257a7b1b76467102a7bfeba20f40a3/array_record-0.9.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:3b940945e37bbf42165efab3235f0a9f83bb2e628a651d3d02bcc2af70b9534d", size = 3544652, upload-time = "2026-11-20T15:21:17.707Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/f2/abbe60a40fc5d1c3eee7ad06e3570302e8d0d5463fcfd40130a5eaea48aa/array_record-0.9.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:0f8657466d5f2ebfdbb92af214222cd7d2bae3b7871807512c75f220c99ffb0d", size = 4147950, upload-time = "2026-11-20T15:21:19.58Z" },
+    { url = "https://files.pythonhosted.org/packages/34/da/ba7c7a9214a152fd89d2ca9f60df83ee42d2a687b7b0b8eb4788e7910fa1/array_record-0.9.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:e84a563b7f4a9305faeae5c9d24ee07fc8510536aa6b59dbd616627aef3193cf", size = 4454457, upload-time = "2026-11-20T15:21:21.014Z" },
 ]
 
 [[package]]
@@ -1124,7 +1162,7 @@ name = "colorful"
 version = "0.5.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "python_full_version < '3.14' and sys_platform == 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/82/31/109ef4bedeb32b4202e02ddb133162457adc4eb890a9ed9c05c9dd126ed0/colorful-0.5.8.tar.gz", hash = "sha256:bb16502b198be2f1c42ba3c52c703d5f651d826076817185f0294c1a549a7445", size = 209361, upload-time = "2025-10-29T11:53:21.663Z" }
 wheels = [
@@ -2797,7 +2835,7 @@ name = "grpcio"
 version = "1.86.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/77/64/2214f0af4d25a57e73a65cc98d6a0148a784aef0c6697030a7ac9f609ac6/grpcio-1.86.0.tar.gz", hash = "sha256:2abff0d9fc4ddf18b9cc5ad9c6464065eadd8166dbf752ca8321f69932173975", size = 14358146, upload-time = "2026-11-30T12:20:46.922Z" }
 wheels = [
@@ -3361,11 +3399,11 @@ name = "jsonschema"
 version = "4.26.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "attrs" },
-    { name = "jsonschema-specifications" },
-    { name = "referencing" },
+    { name = "attrs", marker = "python_full_version < '3.14'" },
+    { name = "jsonschema-specifications", marker = "python_full_version < '3.14'" },
+    { name = "referencing", marker = "python_full_version < '3.14'" },
     { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "rpds-py", version = "2026.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "rpds-py", version = "2026.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b3/fc/e067678238fa451312d4c62bf6e6cf5ec56375422aee02f9cb5f909b3047/jsonschema-4.26.0.tar.gz", hash = "sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326", size = 366583, upload-time = "2026-01-07T13:41:07.246Z" }
 wheels = [
@@ -3377,7 +3415,7 @@ name = "jsonschema-specifications"
 version = "2025.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "referencing" },
+    { name = "referencing", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/19/74/a633ee74eb36c44aa6d1095e7cc5569bebf04342ee146178e2d36600708b/jsonschema_specifications-2025.9.1.tar.gz", hash = "sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d", size = 32855, upload-time = "2025-09-08T01:34:59.186Z" }
 wheels = [
@@ -5287,9 +5325,9 @@ name = "opencensus"
 version = "0.11.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "google-api-core" },
-    { name = "opencensus-context" },
-    { name = "six" },
+    { name = "google-api-core", marker = "python_full_version < '3.14'" },
+    { name = "opencensus-context", marker = "python_full_version < '3.14'" },
+    { name = "six", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/15/a7/a46dcffa1b63084f9f17fe3c8cb20724c4c8f91009fd0b2cfdb27d5d2b35/opencensus-0.11.4.tar.gz", hash = "sha256:cbef87d8b8773064ab60e5c2a1ced58bbaa38a6d052c41aec224958ce544eff2", size = 64966, upload-time = "2024-01-03T18:04:07.085Z" }
 wheels = [
@@ -5322,9 +5360,9 @@ name = "opentelemetry-exporter-prometheus"
 version = "0.66b2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-sdk" },
-    { name = "prometheus-client" },
+    { name = "opentelemetry-api", marker = "python_full_version < '3.14'" },
+    { name = "opentelemetry-sdk", marker = "python_full_version < '3.14'" },
+    { name = "prometheus-client", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e8/c5/d49a08ebd180fb1471ae44ccaa265abf56e95cb5164ed5208e1663584b06/opentelemetry_exporter_prometheus-0.66b2.tar.gz", hash = "sha256:ada6b2507a31e10405f686e6a8498cb463a6931b5791337b04cfe14288db497f", size = 17337, upload-time = "2026-10-29T17:29:46.903Z" }
 wheels = [
@@ -5336,7 +5374,7 @@ name = "opentelemetry-proto"
 version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "protobuf" },
+    { name = "protobuf", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/24/9c/1aa4ce60e9bc72af20dc49c92cc0566825092d92b3d6a277439fb5fb7c01/opentelemetry_proto-1.45.2.tar.gz", hash = "sha256:bd8d23cf770605b0af9b7be2071d26a464fea289d35429abfd2a66226114ad64", size = 46486, upload-time = "2026-10-29T17:29:53.007Z" }
 wheels = [
@@ -5348,9 +5386,9 @@ name = "opentelemetry-sdk"
 version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-semantic-conventions" },
-    { name = "typing-extensions" },
+    { name = "opentelemetry-api", marker = "python_full_version < '3.14'" },
+    { name = "opentelemetry-semantic-conventions", marker = "python_full_version < '3.14'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/1a/74a21d4d6969fb8b432ac397e66112a8167a6deb267ea4559dbaf2fe91ef/opentelemetry_sdk-1.45.2.tar.gz", hash = "sha256:7eec4de13dd21ff3a1670dcb0e02079e692736f94d733dfdce5af461d884248d", size = 221705, upload-time = "2026-10-29T17:29:54.685Z" }
 wheels = [
@@ -5362,8 +5400,8 @@ name = "opentelemetry-semantic-conventions"
 version = "0.66b2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "opentelemetry-api" },
-    { name = "typing-extensions" },
+    { name = "opentelemetry-api", marker = "python_full_version < '3.14'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/37/3f/50f95972b50e8e353f5b9342034c9cd17730f1956f009ce6a3fbbd89f9ce/opentelemetry_semantic_conventions-0.66b2.tar.gz", hash = "sha256:7da5f1a5dc4383eb66711d4d3d3e71824d9403ac1559fea021cc103c1a4c4976", size = 150246, upload-time = "2026-10-29T17:29:55.682Z" }
 wheels = [
@@ -6819,15 +6857,15 @@ name = "ray"
 version = "2.60.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click" },
+    { name = "click", marker = "python_full_version < '3.14'" },
     { name = "filelock", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "filelock", version = "4.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "jsonschema" },
-    { name = "msgpack" },
-    { name = "packaging" },
-    { name = "protobuf" },
-    { name = "pyyaml" },
-    { name = "requests" },
+    { name = "filelock", version = "4.3.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
+    { name = "jsonschema", marker = "python_full_version < '3.14'" },
+    { name = "msgpack", marker = "python_full_version < '3.14'" },
+    { name = "packaging", marker = "python_full_version < '3.14'" },
+    { name = "protobuf", marker = "python_full_version < '3.14'" },
+    { name = "pyyaml", marker = "python_full_version < '3.14'" },
+    { name = "requests", marker = "python_full_version < '3.14'" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/51/237c5deee54c538da5225c01bd187ef88bc9e6c79887ba62984fbcfe7f09/ray-2.60.1-cp310-cp310-macosx_12_0_arm64.whl", hash = "sha256:7b376a1fe2c8808e4b480f7dcde00aadb4dd62ea098f8dfac9c8387ecad001d5", size = 67797039, upload-time = "2026-11-23T18:33:23.382Z" },
@@ -6854,20 +6892,20 @@ wheels = [
 
 [package.optional-dependencies]
 default = [
-    { name = "aiohttp" },
-    { name = "aiohttp-cors" },
-    { name = "colorful" },
-    { name = "grpcio" },
-    { name = "opencensus" },
-    { name = "opentelemetry-exporter-prometheus" },
-    { name = "opentelemetry-proto" },
-    { name = "opentelemetry-sdk" },
-    { name = "prometheus-client" },
-    { name = "py-spy" },
-    { name = "pydantic" },
-    { name = "requests" },
-    { name = "smart-open" },
-    { name = "virtualenv" },
+    { name = "aiohttp", marker = "python_full_version < '3.14'" },
+    { name = "aiohttp-cors", marker = "python_full_version < '3.14'" },
+    { name = "colorful", marker = "python_full_version < '3.14'" },
+    { name = "grpcio", marker = "python_full_version < '3.14'" },
+    { name = "opencensus", marker = "python_full_version < '3.14'" },
+    { name = "opentelemetry-exporter-prometheus", marker = "python_full_version < '3.14'" },
+    { name = "opentelemetry-proto", marker = "python_full_version < '3.14'" },
+    { name = "opentelemetry-sdk", marker = "python_full_version < '3.14'" },
+    { name = "prometheus-client", marker = "python_full_version < '3.14'" },
+    { name = "py-spy", marker = "python_full_version < '3.14'" },
+    { name = "pydantic", marker = "python_full_version < '3.14'" },
+    { name = "requests", marker = "python_full_version < '3.14'" },
+    { name = "smart-open", marker = "python_full_version < '3.14'" },
+    { name = "virtualenv", marker = "python_full_version < '3.14'" },
 ]
 
 [[package]]
@@ -6875,9 +6913,9 @@ name = "referencing"
 version = "0.37.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "attrs" },
+    { name = "attrs", marker = "python_full_version < '3.14'" },
     { name = "rpds-py", version = "0.30.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "rpds-py", version = "2026.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "rpds-py", version = "2026.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and python_full_version < '3.14'" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8", size = 78036, upload-time = "2025-10-13T15:30:48.871Z" }
@@ -7591,7 +7629,7 @@ name = "smart-open"
 version = "10.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "wrapt" },
+    { name = "wrapt", marker = "python_full_version < '3.14'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/96/55/d6c6c83dfad860a2ff682bbdc04721c9ba68904c54d403c7430c128ee980/smart_open-10.0.1.tar.gz", hash = "sha256:4fb97bb0428672e549698fa2613ef53a06278ae36615abe56a85a61005b04a1d", size = 66167, upload-time = "2026-11-27T22:38:27.926Z" }
 wheels = [
@@ -8990,7 +9028,8 @@ dependencies = [
 
 [package.optional-dependencies]
 array-record = [
-    { name = "array-record", marker = "(python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'linux'" },
+    { name = "array-record", version = "0.6.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin') or (python_full_version < '3.11' and sys_platform == 'linux')" },
+    { name = "array-record", version = "0.9.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.11' and sys_platform == 'linux')" },
     { name = "cramjam", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "cramjam", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
@@ -9086,7 +9125,9 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "array-record", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'array-record') or (sys_platform == 'linux' and extra == 'array-record')", specifier = ">=0.6.0" },
+    { name = "array-record", marker = "(python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'array-record') or (python_full_version == '3.13.*' and sys_platform == 'linux' and extra == 'array-record')", specifier = ">=0.7.2" },
+    { name = "array-record", marker = "(python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'array-record') or (python_full_version < '3.13' and sys_platform == 'linux' and extra == 'array-record')", specifier = ">=0.6.0" },
+    { name = "array-record", marker = "(python_full_version >= '3.14' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'array-record') or (python_full_version >= '3.14' and sys_platform == 'linux' and extra == 'array-record')", specifier = ">=0.8.2" },
     { name = "array-record", marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'darwin' and extra == 'array-record'", specifier = ">=0.6.0,<0.7.0" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=0.2.0" },
     { name = "cloudpickle", specifier = ">=1.6.0" },
