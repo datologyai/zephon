@@ -18,7 +18,7 @@ from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Literal, final
+from typing import Any, ClassVar, Literal, final
 
 import numpy as np
 
@@ -617,7 +617,7 @@ class MixtureSchedule:
             return NotImplemented
         return self._curriculum == other._curriculum
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__: ClassVar[None] = None
 
     def __repr__(self) -> str:
         return f"MixtureSchedule.from_dict({self.to_dict()!r})"
@@ -826,7 +826,7 @@ class StepMixturePlan:
             and self._policy == other._policy
         )
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__: ClassVar[None] = None
 
     def __repr__(self) -> str:
         return f"StepMixturePlan.from_dict({self.to_dict()!r})"
