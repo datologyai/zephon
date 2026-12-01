@@ -121,16 +121,32 @@ def test_fragmented_fd_marker_does_not_discard_rights():
             writer.close()
 
 
-def test_invalid_header_closes_received_descriptors():
+@pytest.mark.parametrize(
+    "data,flags,error",
+    [
+        (wire._HEADER.pack(b"BAD!", 1, 1, 0, 0), 0, "Invalid queue frame"),
+        (b"partial", 0, "Queue ended inside a message"),
+        (b"partial", socket.MSG_CTRUNC, "RLIMIT_NOFILE"),
+        (b"", socket.MSG_CTRUNC, "ancillary buffer was too small"),
+    ],
+)
+def test_header_errors_close_received_descriptors(
+    data: bytes, flags: int, error: str
+) -> None:
     with tempfile.TemporaryFile() as backing:
         fd = os.dup(backing.fileno())
 
         class BadSocket:
+            delivered = False
+
             def recvmsg(self, *args):
+                if self.delivered:
+                    return b"", [], 0, None
+                self.delivered = True
                 import array
 
                 return (
-                    wire._HEADER.pack(b"BAD!", 1, 1, 0, 0),
+                    data,
                     [
                         (
                             socket.SOL_SOCKET,
@@ -138,11 +154,11 @@ def test_invalid_header_closes_received_descriptors():
                             array.array("i", [fd]).tobytes(),
                         )
                     ],
-                    0,
+                    flags,
                     None,
                 )
 
-        with pytest.raises(wire.QueueTransportError):
+        with pytest.raises(wire.QueueTransportError, match=error):
             wire.ReceivedMessage(BadSocket())
         with pytest.raises(OSError, match="Bad file descriptor"):
             os.fstat(fd)
@@ -177,7 +193,9 @@ def test_native_ancillary_truncation_closes_delivered_descriptors():
                     )
                 ],
             )
-            with pytest.raises(wire.QueueTransportError, match="Truncated"):
+            with pytest.raises(
+                wire.QueueTransportError, match="ancillary buffer was too small"
+            ):
                 wire.ReceivedMessage(reader)
             assert matching_fds() == before
         finally:

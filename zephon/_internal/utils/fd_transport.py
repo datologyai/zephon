@@ -302,8 +302,14 @@ class ReceivedMessage:
                         unexpected = True
                 if unexpected:
                     raise QueueTransportError("Unexpected ancillary data")
-                if flags & socket.MSG_CTRUNC or not data:
-                    raise QueueTransportError("Truncated queue header or descriptors")
+                if flags & socket.MSG_CTRUNC:
+                    raise QueueTransportError(
+                        "Queue ancillary data truncated; receiver may have reached "
+                        "its open file limit (RLIMIT_NOFILE), or the ancillary buffer "
+                        "was too small"
+                    )
+                if not data:
+                    raise QueueTransportError("Queue ended inside a message")
                 header.extend(data)
             magic, direct, self.total, table_bytes, payload_bytes = _HEADER.unpack(
                 header
