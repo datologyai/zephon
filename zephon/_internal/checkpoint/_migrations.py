@@ -185,9 +185,11 @@ def _static_mixture_v5_to_v6(v5: StaticMixtureStateV5) -> dict[str, Any]:
 
 
 def _static_mixture_v6_to_v7(v6: StaticMixtureStateV6) -> dict[str, Any]:
-    """No schedule: pre-v7 sources could not have one."""
+    """No schedule or token-budgeted chunks: pre-v7 sources had neither."""
     d = v6.to_dict()
     d["schedule"] = None
+    d["chunk_tokens"] = None
+    d["token_carry"] = None
     return d
 
 

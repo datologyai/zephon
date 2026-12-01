@@ -397,11 +397,160 @@ def test_token_schedule_mixes_tokens_not_records() -> None:
     assert long_share(rounds[10:]) == pytest.approx(0.9, abs=0.02)
 
 
+def test_chunk_tokens_keeps_phase_token_budgets_equal_across_doc_lengths() -> None:
+    lengths = {"short": 20, "long": 100}
+    datasets = [
+        Dataset.from_dict(
+            name,
+            {
+                0: InMemoryShard(
+                    [{"text": f"{i:06d}".ljust(n, "x")} for i in range(2000)]
+                )
+            },
+        )
+        for name, n in lengths.items()
+    ]
+    work = ScheduledMixtureWorkSource(
+        datasets,
+        MixtureSchedule(
+            phases=[(0, {"short": 9, "long": 1}), (10, {"short": 1, "long": 9})]
+        ),
+        chunk_tokens=1000,
+        seed=0,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    rounds = [_counts(lane.next_chunk()) for _ in range(20)]
+
+    def phase_tokens(chunks: list[dict[str, int]]) -> dict[str, int]:
+        return {
+            name: sum(counts.get(name, 0) * length for counts in chunks)
+            for name, length in lengths.items()
+        }
+
+    first = phase_tokens(rounds[:10])
+    second = phase_tokens(rounds[10:])
+    assert sum(first.values()) == pytest.approx(10_000, rel=0.02)
+    assert sum(second.values()) == pytest.approx(10_000, rel=0.02)
+    assert first["long"] / sum(first.values()) == pytest.approx(0.1, abs=0.02)
+    assert second["long"] / sum(second.values()) == pytest.approx(0.9, abs=0.02)
+
+
+@pytest.mark.parametrize("cut", [1, 4, 9])
+def test_chunk_tokens_redistribution_reads_once_and_restores(cut: int) -> None:
+    lengths = {"short": 20, "long": 100}
+
+    def build() -> ScheduledMixtureWorkSource:
+        datasets = [
+            Dataset.from_dict(
+                name,
+                {
+                    0: InMemoryShard(
+                        [
+                            {"text": f"{i:04d}".ljust(n, "x")}
+                            for i in range(4000 // n)
+                        ]
+                    )
+                },
+            )
+            for name, n in lengths.items()
+        ]
+        work = ScheduledMixtureWorkSource(
+            datasets,
+            MixtureSchedule(
+                phases=[(0, {"short": 9, "long": 1}), (4, {"short": 1, "long": 9})]
+            ),
+            chunk_tokens=1000,
+            seed=0,
+            exhausted_policy="redistribute",
+            token_estimation=TokenEstimation(primer=1.0),
+        )
+        work.prime()
+        return work
+
+    reference = _drawn(_drain(build().clone_for_lane(0, 1)))
+    expected_total = sum(4000 // n for n in lengths.values())
+    assert len(reference) == len(set(reference)) == expected_total
+
+    first = build().clone_for_lane(0, 1)
+    head = [first.next_chunk() for _ in range(cut)]
+    restored = build().clone_for_lane(0, 1)
+    restored.load_state_dict(first.state_dict())
+    chunks = [chunk for chunk in head if chunk is not None] + _drain(restored)
+    assert _drawn(chunks) == reference
+
+    mismatched = ScheduledMixtureWorkSource(
+        [_make_dataset("short", 200), _make_dataset("long", 40)],
+        MixtureSchedule(
+            phases=[(0, {"short": 9, "long": 1}), (4, {"short": 1, "long": 9})]
+        ),
+        chunk_tokens=500,
+        seed=0,
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(primer=1.0),
+    ).clone_for_lane(0, 1)
+    with pytest.raises(RuntimeError, match="chunk_tokens"):
+        mismatched.load_state_dict(first.state_dict())
+
+
+def test_chunk_tokens_validation() -> None:
+    datasets = [_make_dataset("alpha", 100), _make_dataset("beta", 100)]
+    schedule = MixtureSchedule({"alpha": 1.0, "beta": 1.0})
+    with pytest.raises(ValueError, match="token_estimation"):
+        ScheduledMixtureWorkSource(datasets, schedule, chunk_tokens=1000)
+    with pytest.raises(ValueError, match="positive int"):
+        ScheduledMixtureWorkSource(
+            datasets,
+            schedule,
+            chunk_tokens=0,
+            token_estimation=TokenEstimation(primer=1.0),
+        )
+    with pytest.raises(ValueError, match="positive int"):
+        ScheduledMixtureWorkSource(
+            datasets,
+            schedule,
+            chunk_tokens=True,
+            token_estimation=TokenEstimation(primer=1.0),
+        )
+
+
+def test_peak_shares_checks_position_before_step_jump() -> None:
+    # At round 9 (just before beta jumps from 0.1 to 10.0), alpha's survivor
+    # share is 0.9 / (0.9 + 0.1) = 0.9, vs 0 and 1/11 at breakpoints 0 and 10.
+    with pytest.raises(ValueError, match="'alpha' has 5 samples"):
+        ScheduledMixtureWorkSource(
+            [
+                _make_dataset("alpha", 5),
+                _make_dataset("beta", 100),
+                _make_dataset("gamma", 100),
+            ],
+            MixtureSchedule(
+                {
+                    "alpha": PhaseLinearSchedule([(0, 0.0), (10, 1.0)]),
+                    "beta": PhaseConstantSchedule([(0, 0.1), (10, 10.0)]),
+                    "gamma": 1.0,
+                }
+            ),
+            chunk_size=10,
+            exhausted_policy={
+                "alpha": "repeat",
+                "beta": "repeat",
+                "gamma": "redistribute",
+            },
+        )
+
+
 @pytest.mark.parametrize(
     "kwargs,match",
     [
         ({"exhausted_policy": "redistribute"}, "redistribute"),
         ({"token_estimation": TokenEstimation(primer=1.0)}, "token_estimation"),
+        (
+            {"token_estimation": TokenEstimation(primer=1.0), "chunk_tokens": 1000},
+            "token_estimation",
+        ),
     ],
 )
 def test_step_plan_rejects_redistribution_and_token_mixtures(

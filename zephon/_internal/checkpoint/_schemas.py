@@ -846,7 +846,42 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
     """
 
     schedule: dict[str, Any] | None
+    chunk_tokens: int | None = None
+    token_carry: float | None = None
     version: int = 7
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        errors: list[str] = []
+        if self.chunk_tokens is not None:
+            if type(self.chunk_tokens) is not int or self.chunk_tokens <= 0:
+                errors.append(
+                    f"chunk_tokens must be a positive int or None, got {self.chunk_tokens!r}"
+                )
+            elif self.allocation_mode != "token_aware":
+                errors.append("chunk_tokens requires allocation_mode='token_aware'")
+        if self.token_carry is not None:
+            if (
+                isinstance(self.token_carry, bool)
+                or not isinstance(self.token_carry, (int, float))
+                or not math.isfinite(self.token_carry)
+                or self.token_carry < 0.0
+            ):
+                errors.append(
+                    f"token_carry must be a non-negative finite number or None, got {self.token_carry!r}"
+                )
+            elif self.chunk_tokens is None:
+                errors.append("token_carry must be None when chunk_tokens is None")
+            elif type(self.chunk_tokens) is int and self.token_carry >= self.chunk_tokens:
+                errors.append(
+                    f"token_carry={self.token_carry!r} must be less than "
+                    f"chunk_tokens={self.chunk_tokens!r}"
+                )
+        if errors:
+            raise ValueError(
+                "StaticMixtureStateV7 invariants violated:\n  - "
+                + "\n  - ".join(errors)
+            )
 
 
 # ---------------------------------------------------------------------------

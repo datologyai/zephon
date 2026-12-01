@@ -93,13 +93,14 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
+        chunk_tokens: int | None = None,
     ) -> None:
         names = tuple(ds.name for ds in datasets)
         if isinstance(schedule, StepMixturePlan):
-            if token_estimation is not None:
+            if token_estimation is not None or chunk_tokens is not None:
                 raise ValueError(
-                    "A StepMixturePlan does not support token_estimation: token "
-                    "allocation changes how many records a step holds. Use a "
+                    "A StepMixturePlan does not support token_estimation or chunk_tokens: "
+                    "token allocation changes how many records a step holds. Use a "
                     "chunk-round MixtureSchedule."
                 )
             schedule.validate_for(names)
@@ -147,6 +148,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             stop_after_passes=stop_after_passes,
             lane_assignment=lane_assignment,
             token_estimation=token_estimation,
+            chunk_tokens=chunk_tokens,
         )
 
     def _has_schedule(self) -> bool:
@@ -175,9 +177,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 # prime() validates again once the token costs are known.
                 return
             costs = strategy._ensure_cost_table()
-            peak = self._peak_shares(
-                {name: 1.0 / costs.mean_cost(name) for name in cfg.component_order}
-            )
+            if cfg.chunk_tokens is not None:
+                peak = self._peak_shares(None)
+            else:
+                peak = self._peak_shares(
+                    {name: 1.0 / costs.mean_cost(name) for name in cfg.component_order}
+                )
         elif cfg.redistributing:
             # A repeat dataset also takes the share of datasets that ran dry.
             peak = self._peak_shares(None)
@@ -189,8 +194,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
         def required(name: str) -> int:
             if tokens:
-                bound = peak[name] * cfg.chunk_size
                 safety = TokenAwareStrategy._TOKEN_LIVENESS_SAFETY
+                if cfg.chunk_tokens is not None:
+                    return math.ceil(
+                        (peak[name] * cfg.chunk_tokens / costs.mean_cost(name)) * safety
+                    )
+                bound = peak[name] * cfg.chunk_size
                 return min(cfg.chunk_size, math.ceil(bound * safety))
             return _accumulator_quota_bound(peak[name], cfg.chunk_size, varying=varying)
 
@@ -203,14 +212,18 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
         ``scale`` converts weights to draw rates (records per token in token
         mode). Shares are ratios of piecewise-linear weights, so each extreme
-        lies on a breakpoint.
+        lies at a breakpoint or immediately before one (``p - 1``).
         """
         curriculum = self._curriculum
         assert isinstance(curriculum, MixtureSchedule)
         cfg = self._alloc_config
         survivors = [n for n in cfg.component_order if n not in cfg.redistributing]
         peak = dict.fromkeys(cfg.component_order, 0.0)
-        for position in curriculum._curriculum.breakpoints():
+        breakpoints = curriculum._curriculum.breakpoints()
+        positions = sorted(
+            {0, *breakpoints, *(p - 1 for p in breakpoints if p > 0)}
+        )
+        for position in positions:
             weights = curriculum.weights_at(position)
             rates = {
                 name: weights[name] * (1.0 if scale is None else scale[name])
