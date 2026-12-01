@@ -1,7 +1,10 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Branch tagging, the routing edge and the BranchAggregator, without a runner."""
+"""Branch tagging, the routing edge and the BranchAggregator, without a runner.
+
+Mirrors ``zephon/_internal/runners/branching.py``.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ import random
 import threading
 import time
 from collections import Counter
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -226,6 +230,13 @@ def test_routing_edge_needs_a_branch_index_on_every_data_record() -> None:
         edge.route([_rec(1)])
 
 
+def test_routing_edge_rejects_batches() -> None:
+    with pytest.raises(
+        TypeError, match="split0 routes single records, got SampleBatch"
+    ):
+        RoutingEdge("split0", BRANCHES).route([SampleBatch(records=(_rec(1),))])
+
+
 def test_routing_edge_for_merge_treats_branches_read_from_the_split_as_passthrough() -> (
     None
 ):
@@ -300,13 +311,21 @@ def test_aggregator_keeps_a_branch_drop_in_place() -> None:
     assert BRANCH_TAG not in sink.records[0].meta.tags
 
 
+def _sentinel_like(record: SampleRecord) -> SampleRecord:
+    """A flush sentinel with ``record``'s cursor, so it looks like its output."""
+    return SampleRecord(
+        meta=replace(record.meta, tags={"_flush_sentinel": True}), payload={}
+    )
+
+
 @pytest.mark.parametrize(
     ("outputs", "stray"),
     [
         (lambda a, b: [a, _rec(99), b], 99),
         (lambda a, b: [b, a], 1),
+        (lambda a, b: [_sentinel_like(a), a, b], 1),
     ],
-    ids=["unknown-record", "reordered"],
+    ids=["unknown-record", "reordered", "sentinel-in-a-data-part"],
 )
 def test_aggregator_raises_on_output_that_matches_no_input(
     outputs: Any, stray: int
@@ -324,6 +343,22 @@ def test_aggregator_raises_on_output_that_matches_no_input(
         RuntimeError, match=rf"branch 'text' returned record {stray_cursor}"
     ):
         aggregator.put(Part(0, "text", 0, 1, returned))
+
+
+def test_aggregator_forwards_nothing_for_a_group_whose_records_all_dropped() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, branches=("text",), producers=("split0", "text"))
+    edge = RoutingEdge("split0", ("text",))
+    first, second = _route(edge, [_rec(1)]), _route(edge, [_rec(2)])
+    aggregator.register(first.header)
+    aggregator.register(second.header)
+
+    aggregator.put(Part(0, "text", 0, 1, []))
+    assert sink.batches == []
+    aggregator.put(Part(1, "text", 0, 1, second.slices["text"].records))
+
+    assert [_ids(batch) for batch in sink.batches] == [[(2, ())]]
+    assert aggregator.open_groups == 0
 
 
 def test_aggregator_forwards_a_group_without_parts_at_register() -> None:
@@ -438,6 +473,14 @@ def test_aggregator_sends_one_stop_after_every_producer_and_group() -> None:
     assert sink.stops == 1 and aggregator.open_groups == 0
 
 
+def test_aggregator_rejects_repeated_producers() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"merge0: producers must be unique: \['split0', 'text', 'text'\]",
+    ):
+        _aggregator(_Sink(), producers=("split0", "text", "text"))
+
+
 def test_aggregator_rejects_bad_stops() -> None:
     sink = _Sink()
     aggregator = _aggregator(sink)
@@ -464,6 +507,10 @@ def test_aggregator_rejects_bad_deposits() -> None:
         RuntimeError, match="got the header of group 1, expected group 0"
     ):
         aggregator.register(_route(edge, [_rec(2)]).header)
+    with pytest.raises(
+        RuntimeError, match=r"merge0: group 0 expects unknown branches \['image'\]"
+    ):
+        aggregator.register(GroupHeader(0, (), ("image",)))
     aggregator.register(first.header)
     with pytest.raises(RuntimeError, match="group 5, which is not open"):
         aggregator.put(Part(5, "text", 0, 1, records))
@@ -504,6 +551,7 @@ def test_abort_drops_open_groups_and_still_stops_once() -> None:
 
     aggregator.abort()
     aggregator.put(Part(0, "text", 0, 1, group.slices["text"].records))
+    aggregator.register(GroupHeader(1, (_tombstone(2),), ()))
     for producer in ("split0", *BRANCHES):
         aggregator.stop(producer)
 
