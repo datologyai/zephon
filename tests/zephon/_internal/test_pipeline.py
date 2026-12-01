@@ -12,8 +12,9 @@ import pytest
 
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
 from zephon._internal import pipeline as pipeline_module
-from zephon._internal.graph import Plan
+from zephon._internal.graph import Merge, Plan, Split
 from zephon._internal.pipeline import Pipeline
+from zephon._internal.record_ops import Branch
 from zephon.types import SampleMeta, SampleRecord
 
 
@@ -448,3 +449,201 @@ def test_inline_checkpoint_after_exhaustion_ignores_mtp_auto_checkpoint(
     assert list(pipe._iter_inline()) == [1]
     assert pipe.checkpoint() == {"final": True}
     engine.close.assert_called_once_with()
+
+
+def _route(payload: Any) -> str:
+    return "chat" if "messages" in payload else "text"
+
+
+def _identity(payload: Any) -> Any:
+    return payload
+
+
+def _branch_pipeline() -> Pipeline:
+    ds = make_inmem_dataset("tiny", [{"text": "a"}, {"messages": []}])
+    return Pipeline(FakeIndexableWorkSource(ds, chunk_size=2))
+
+
+def _names(vertices: list[Any]) -> list[str]:
+    return [vertex.name for vertex in vertices]
+
+
+def test_branch_adds_split_branch_ops_and_merge() -> None:
+    pipe = _branch_pipeline().map_transform(_identity)
+    pipe.branch(
+        _route, {"text": lambda b: b.decode_text(), "chat": lambda b: b.expand_chat()}
+    )
+    (split,) = pipe._graph.splits
+    (merge,) = pipe._graph.merges
+    assert pipe._tail is merge
+
+    pipe.materialize()
+
+    fetch, upstream, text, chat, after = pipe._graph.nodes
+    assert _names([fetch, upstream, text, chat, after]) == [
+        "fetch",
+        "map_transform",
+        "decode_text",
+        "expand_chat",
+        "materialize",
+    ]
+    assert split.name == "split0"
+    assert split.input is upstream
+    assert split.router.branches == ("text", "chat")
+    assert split.router.default is None
+    assert text.inputs == [split] and chat.inputs == [split]
+    assert merge.name == "merge0"
+    assert merge.split is split
+    assert merge.branches == {"text": text, "chat": chat}
+    assert after.inputs == [merge]
+    assert pipe._tail is after
+
+
+def test_branch_adds_each_held_op_with_its_arguments() -> None:
+    pipe = _branch_pipeline().branch(
+        _route,
+        {
+            "text": lambda b: b.map_transform(_identity, parallelism=3),
+            "chat": lambda b: b.add_op(
+                "custom",
+                process_many=lambda items: items,
+                preserves_cursor_order=True,
+                placement="local",
+                parallelism=2,
+            ),
+        },
+    )
+
+    _, text, chat = pipe._graph.nodes
+    assert (text.name, text.placement, text.parallelism) == ("map_transform", "auto", 3)
+    assert (chat.name, chat.placement, chat.parallelism) == ("custom", "local", 2)
+
+
+def test_branch_hands_each_function_its_own_branch() -> None:
+    seen: dict[str, Branch] = {}
+
+    def capture(name: str, add: bool) -> Any:
+        def build(builder: Branch) -> Branch:
+            seen[name] = builder
+            return builder.decode_text() if add else builder
+
+        return build
+
+    _branch_pipeline().branch(
+        _route, {"text": capture("text", True), "chat": capture("chat", False)}
+    )
+
+    assert repr(seen["text"]) == "Branch('text', decode_text)"
+    assert repr(seen["chat"]) == "Branch('chat', passthrough)"
+
+
+def test_passthrough_branch_has_no_op_and_merges_from_the_split() -> None:
+    pipe = _branch_pipeline().branch(
+        _route,
+        {"text": lambda b: b, "chat": lambda b: b.expand_chat()},
+        default="text",
+    )
+
+    _, chat = pipe._graph.nodes
+    (split,) = pipe._graph.splits
+    (merge,) = pipe._graph.merges
+    assert split.router.default == "text"
+    assert split.router.branches == ("text", "chat")
+    assert chat.name == "expand_chat" and chat.inputs == [split]
+    # The merge reads "text" records straight from the split.
+    assert merge.branches == {"text": split, "chat": chat}
+
+
+def test_every_branch_may_be_a_passthrough() -> None:
+    pipe = _branch_pipeline().branch(_route, {"text": lambda b: b, "chat": lambda b: b})
+
+    assert _names(pipe._graph.nodes) == ["fetch"]
+    (split,) = pipe._graph.splits
+    (merge,) = pipe._graph.merges
+    assert split.input is pipe._fetch_node
+    assert merge.branches == {"text": split, "chat": split}
+    assert pipe._tail is merge
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "match"),
+    [
+        ({"by": _route, "branches": {}}, ValueError, "at least one branch"),
+        (
+            {"by": _route, "branches": {"": lambda b: b.expand_chat()}},
+            ValueError,
+            "non-empty strings",
+        ),
+        (
+            {
+                "by": _route,
+                "branches": {"chat": lambda b: b.expand_chat()},
+                "default": "text",
+            },
+            ValueError,
+            "default='text' names no branch",
+        ),
+        (
+            {"by": "chat", "branches": {"chat": lambda b: b.expand_chat()}},
+            TypeError,
+            "callable `by`",
+        ),
+        (
+            {"by": _route, "branches": {"chat": lambda b: None}},
+            TypeError,
+            "must return the Branch it received",
+        ),
+        (
+            {
+                "by": _route,
+                "branches": {
+                    "text": lambda b: b.decode_text(),
+                    "chat": lambda b: b.expand_chat().map_transform(_identity),
+                },
+            },
+            ValueError,
+            "at most one op",
+        ),
+    ],
+)
+def test_branch_rejects_invalid_arguments_and_leaves_the_graph_as_it_was(
+    kwargs: dict[str, Any], error: type[Exception], match: str
+) -> None:
+    pipe = _branch_pipeline().map_transform(_identity)
+    nodes_before = list(pipe._graph.nodes)
+    tail_before = pipe._tail
+
+    with pytest.raises(error, match=match):
+        pipe.branch(**kwargs)
+
+    assert pipe._graph.nodes == nodes_before
+    assert pipe._graph.splits == [] and pipe._graph.merges == []
+    assert pipe._tail is tail_before
+
+
+def test_branch_cannot_directly_follow_another_branch() -> None:
+    pipe = _branch_pipeline().branch(
+        _route, {"text": lambda b: b.decode_text(), "chat": lambda b: b.expand_chat()}
+    )
+
+    with pytest.raises(ValueError, match="cannot follow another branch"):
+        pipe.branch(_route, {"text": lambda b: b.decode_text()})
+
+    # An op in between reads the first merge, so a second split works, and
+    # each branch() call gets its own split and merge names.
+    pipe.map_transform(_identity).branch(_route, {"text": lambda b: b.decode_text()})
+    first, second = pipe._graph.splits
+    assert (first.name, second.name) == ("split0", "split1")
+    assert _names(pipe._graph.merges) == ["merge0", "merge1"]
+    assert isinstance(second.input.inputs[0], Merge)
+    assert isinstance(pipe._tail, Merge) and isinstance(pipe._tail.split, Split)
+
+
+def test_branch_invalidates_the_cached_plan() -> None:
+    pipe = _branch_pipeline().map_transform(_identity)
+    pipe.explain()
+    assert pipe._plan is not None
+
+    pipe.branch(_route, {"text": lambda b: b})
+
+    assert pipe._plan is None

@@ -19,6 +19,7 @@ this is the load-bearing use case the new API was designed for.
 from __future__ import annotations
 
 import json
+import pickle
 import warnings
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from zephon.ops import (
     ReadyBatch,
     StageInfo,
 )
+from zephon.pipeline import Branch
 from zephon.types import SampleRecord
 from zephon.work import MixtureSpec, StaticMixtureWorkSource
 
@@ -762,3 +764,39 @@ def test_preflight_tokenizers_lenient_returns_report(
     report = pipe.preflight_tokenizers(strict=False)
     assert not report.ok
     assert report.issues[0].code == "TOKENIZER_PREFLIGHT_FAILED"
+
+
+def _route_by_shape(payload: Any) -> str:
+    return "chat" if "messages" in payload else "text"
+
+
+def _branch_source_pipeline() -> PublicPipeline:
+    ds = make_inmem_dataset("tiny", [{"text": "a"}, {"messages": []}])
+    return PublicPipeline(FakeIndexableWorkSource(ds, chunk_size=2)).options(
+        deterministic=True, prefetch_batches=0, default_stage_prefetch=0
+    )
+
+
+def test_branch_builder_is_exported_from_zephon_pipeline() -> None:
+    seen: dict[str, Any] = {}
+
+    def capture(builder: Branch) -> Branch:
+        seen["builder"] = builder
+        return builder.decode_text()
+
+    _branch_source_pipeline().branch(_route_by_shape, {"text": capture})
+
+    assert isinstance(seen["builder"], Branch)
+    assert Branch.__module__ == "zephon.pipeline"
+    assert pickle.loads(pickle.dumps(Branch)) is Branch
+
+
+def test_branched_pipeline_explains_but_does_not_run_yet() -> None:
+    pipe = _branch_source_pipeline().branch(
+        _route_by_shape,
+        {"text": lambda b: b.decode_text(), "chat": lambda b: b.expand_chat()},
+    )
+
+    assert "'[split0.chat] expand_chat@p" in pipe.explain()
+    with pytest.raises(NotImplementedError, match="cannot run yet"):
+        next(iter(pipe))

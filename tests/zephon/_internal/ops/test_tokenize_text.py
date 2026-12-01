@@ -2438,3 +2438,23 @@ def test_special_tokens_mode_values() -> None:
         "none",
         "tokenizer_default",
     }
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "pads_to_batch"),
+    [
+        ({}, False),
+        ({"padding": True}, True),
+        ({"padding": "longest"}, True),
+        ({"padding": "max_length", "max_length": 8}, False),
+        ({"padding": True, "split_long_samples": True, "max_length": 8}, False),
+    ],
+)
+def test_traits_report_padding_to_the_batch_as_batch_shape_sensitive(
+    kwargs: dict[str, Any], pads_to_batch: bool
+) -> None:
+    traits = TokenizeText(tokenizer_id="__fallback__", field="text", **kwargs).traits()
+
+    # padding=True/"longest" pads each row to the longest row in its batch.
+    assert traits.batch_shape_sensitive is pads_to_batch
+    assert traits.calibration_replayable is not pads_to_batch
