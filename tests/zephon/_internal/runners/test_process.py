@@ -2090,12 +2090,14 @@ def test_proxy_slow_response_has_no_wall_clock_deadline() -> None:
 
 @pytest.mark.parametrize("timeout", [None, 0.1])
 @pytest.mark.parametrize("rotated", [False, True])
-def test_result_transport_failure_retries_only_a_retired_queue(
-    timeout: float | None, rotated: bool
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_result_transport_failure_handles_shutdown_and_rotation(
+    timeout: float | None, rotated: bool, shutdown: bool
 ) -> None:
     from zephon._internal.runners.queue import QueueTransportError
 
     runner = object.__new__(ProcessStageRunner)
+    runner._workers_shutdown = shutdown
     old, replacement = Mock(), Mock()
     replacement.get.return_value = replacement.get_nowait.return_value = "result"
     state = SimpleNamespace(result_queue=old)
@@ -2106,7 +2108,11 @@ def test_result_transport_failure_retries_only_a_retired_queue(
         raise QueueTransportError("partial frame")
 
     old.get.side_effect = old.get_nowait.side_effect = interrupted
-    if rotated:
+    if shutdown:
+        with pytest.raises(queue.Empty):
+            runner._get_result(state, timeout)
+        assert not replacement.mock_calls
+    elif rotated:
         assert runner._get_result(state, timeout) == "result"
     else:
         with pytest.raises(QueueTransportError, match="partial frame"):
