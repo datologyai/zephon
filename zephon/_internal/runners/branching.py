@@ -6,7 +6,9 @@
 A branch point runs in three places:
 
 - U's workers call :func:`tag_branches` right after ``process_many``: each
-  record U outputs gets its branch index in its metadata.
+  record U outputs gets its branch index in its metadata. This happens
+  wherever U runs, even when U is the fetch op or runs in an earlier stage
+  than the branch ops.
 - U's routing edge (:class:`RoutingEdge`), on a pump thread, reads and
   removes those indexes and cuts each result of U into a group: a
   :class:`GroupHeader` for the aggregator, a :class:`Slice` for each branch
@@ -42,7 +44,10 @@ def tag_branches(
     """Return ``items`` with each data record tagged with its branch index.
 
     U's worker calls this right after ``process_many``, while payloads are
-    decoded. A tagged record gets its own tags dict, because
+    decoded. Runners must call it wherever U runs: in the fetch stage when U
+    is the fetch op, and in U's stage when the branch ops run in a later one
+    (``Stage.routes`` lists the splits whose U runs in a stage). A tagged
+    record gets its own tags dict, because
     ``SampleMeta.child()`` shares one dict between siblings; that also lets
     the routing edge remove the tag in place. Tombstones and sentinels skip
     the router and pass through untagged.
@@ -88,10 +93,20 @@ def _is_control(meta: SampleMeta) -> bool:
 
 
 class Input(NamedTuple):
-    """A data record in a group header: its cursor and the branch it took."""
+    """A data record in a group header.
+
+    Attributes:
+        cursor: The record's cursor.
+        branch: The branch it took.
+        closers: The cursors of its closing contributors. A branch op that
+            drops the record emits a tombstone at each one
+            (``tombstones_for_record``), and for a grandchild or a packed
+            record they are not the record's cursor or its children.
+    """
 
     cursor: SampleCursor
     branch: str
+    closers: tuple[SampleCursor, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -254,7 +269,10 @@ class RoutingEdge:
                 entries.append(record)
                 continue
             branch = self._take_branch(record)
-            entries.append(Input(record.meta.cursor, branch))
+            closers = tuple(
+                ref.cursor for ref in record.meta.contributors if ref.is_last_child
+            )
+            entries.append(Input(record.meta.cursor, branch, closers))
             by_branch.setdefault(branch, []).append(record)
         expected = tuple(name for name in self._branches if name in by_branch)
         slices = {
@@ -307,6 +325,19 @@ def _descends(meta: SampleMeta, cursor: SampleCursor) -> bool:
     )
 
 
+def _belongs(meta: SampleMeta, entry: Input) -> bool:
+    """Whether a branch op's output ``meta`` came from input ``entry``.
+
+    It did if it is the input or one of its children, or a tombstone for one
+    of the input's closing contributors, which is what a dropped input becomes.
+    """
+    if _is_control(meta):
+        return False
+    if _descends(meta, entry.cursor):
+        return True
+    return meta.tombstone and meta.cursor in entry.closers
+
+
 class BranchAggregator:
     """The merge at runtime: rebuilds each group in input order and forwards it.
 
@@ -321,8 +352,24 @@ class BranchAggregator:
     A group is ready when every branch in its header has returned all its
     pieces. Rebuilding walks the header in input order: a tombstone goes out
     as is, and a data input takes the consecutive run of its branch's outputs
-    that are it or its children. A sentinel group goes out as one copy of the
-    sentinel.
+    that are it, its children, or tombstones for its closing contributors
+    (what a branch op emits when it drops the input). A sentinel group goes
+    out as one copy of the sentinel.
+
+    Runners must keep this contract:
+
+    - ``forward`` must watch for cancellation and return when the run is
+      cancelled. :meth:`abort` cannot wake a ``forward`` that is blocked.
+    - After any error, including one raised by this aggregator, call
+      :meth:`abort`. The one stop still goes out, whether the abort comes
+      before or after the last :meth:`stop`.
+    - ``register``, ``put``, ``stop`` and ``abort`` raise whatever ``forward``
+      or ``forward_stop`` raises when the calling pump is the emitter. The
+      groups that emitter already took are lost, so treat that error as
+      fatal.
+    - :func:`tag_branches` must run wherever U runs, before the routing edge
+      sees U's records. That includes U being the fetch op, and U sitting in
+      an earlier stage than the branch ops.
     """
 
     def __init__(
@@ -347,7 +394,8 @@ class BranchAggregator:
                 still waits for every earlier group, and later groups wait
                 for it.
             forward: Sends one rebuilt group to J's input queue or the stage
-                output. It may block.
+                output. It may block, but must return when the run is
+                cancelled.
             forward_stop: Sends the one stop, after the last group.
 
         Raises:
@@ -452,7 +500,9 @@ class BranchAggregator:
         Raises:
             ValueError: If ``producer`` is not one of the producers.
             RuntimeError: If it already stopped, or every producer has stopped
-                while a group still misses parts.
+                while a group still misses parts. In that case the stop is
+                still recorded and the target's stop is still owed;
+                :meth:`abort` sends it.
         """
         with self._lock:
             if producer not in self._producers:
@@ -484,11 +534,15 @@ class BranchAggregator:
         An emitter stops forwarding the groups it already took. Stops still
         count: once every producer has stopped, ``forward_stop`` fires once,
         so J shuts down as an op's next op does after an error today, when the
-        pump drops its pending results and still sends its stop.
+        pump drops its pending results and still sends its stop. If every
+        producer has already stopped, as when the last :meth:`stop` raised
+        because groups missed parts, this call sends the stop, unless another
+        pump is emitting, which then sends it.
         """
         with self._lock:
             self._aborted = True
             self._groups.clear()
+        self._emit()
 
     def _emit(self) -> None:
         """Forward ready groups, then the stop, unless another pump is emitting."""
@@ -576,9 +630,7 @@ class BranchAggregator:
                 continue
             records = outputs[entry.branch]
             index = position[entry.branch]
-            while index < len(records) and _descends(records[index].meta, entry.cursor):
-                if _is_control(records[index].meta):
-                    break
+            while index < len(records) and _belongs(records[index].meta, entry):
                 rebuilt.append(records[index])
                 index += 1
             position[entry.branch] = index
@@ -587,8 +639,9 @@ class BranchAggregator:
                 stray = records[position[name]]
                 raise RuntimeError(
                     f"{self._merge}: branch {name!r} returned record "
-                    f"{stray.meta.cursor} in group {header.k}, which is neither one "
-                    "of its inputs nor their child in input order; branch ops "
-                    "must be record-local"
+                    f"{stray.meta.cursor} in group {header.k}, which is not one of "
+                    "its inputs, their child or a tombstone for one of their "
+                    "closing contributors, in input order; branch ops must be "
+                    "record-local"
                 )
         return rebuilt

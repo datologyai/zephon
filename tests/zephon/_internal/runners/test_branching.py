@@ -31,7 +31,8 @@ from zephon._internal.runners.branching import (
     RoutingEdge,
     tag_branches,
 )
-from zephon.types import SampleBatch, SampleMeta, SampleRecord
+from zephon.ops.children import pack_meta, spawn_child, tombstones_for_record
+from zephon.types import ContributorRef, SampleBatch, SampleMeta, SampleRecord
 
 BRANCHES = ("text", "chat")
 
@@ -74,6 +75,28 @@ def _flush() -> SampleRecord:
 def _child(record: SampleRecord, index: int) -> SampleRecord:
     payload = dict(cast(dict[str, Any], record.payload))
     return SampleRecord(meta=record.meta.child(index), payload=payload)
+
+
+def _grandchild(offset: int) -> SampleRecord:
+    """The last grandchild of base ``offset``; its parent is its closing contributor."""
+    child = spawn_child(_rec(offset).meta, 1, is_last_child=True)
+    meta = spawn_child(child, 0, is_last_child=True)
+    return SampleRecord(meta=meta, payload={"kind": "text", "id": offset})
+
+
+def _packed(offset: int) -> SampleRecord:
+    """A record packed from bases ``offset`` to ``offset + 2``.
+
+    The middle base continues in another pack, so only the outer two close.
+    """
+    refs = [
+        ContributorRef(_rec(offset + step).meta.cursor, is_last_child=step != 1)
+        for step in range(3)
+    ]
+    meta = pack_meta(
+        _rec(offset).meta.cursor, refs, lane_id=0, component_sample_counts={0: 3}
+    )
+    return SampleRecord(meta=meta, payload={"kind": "text", "id": offset})
 
 
 def _ids(records: list[SampleRecord]) -> list[tuple[int, tuple[int, ...]]]:
@@ -309,6 +332,69 @@ def test_aggregator_keeps_a_branch_drop_in_place() -> None:
     assert _ids(sink.records) == [(1, ()), (2, ()), (3, ())]
     assert sink.records[0].meta.tombstone
     assert BRANCH_TAG not in sink.records[0].meta.tags
+
+
+@pytest.mark.parametrize(
+    ("make", "closers"),
+    [(_grandchild, [(20, (1,))]), (_packed, [(20, ()), (22, ())])],
+    ids=["grandchild", "packed-record"],
+)
+def test_aggregator_keeps_a_dropped_record_whose_tombstones_are_not_its_children(
+    make: Any, closers: list[tuple[int, tuple[int, ...]]]
+) -> None:
+    # Dropping a record emits a tombstone per closing contributor. For these
+    # records some of those are neither the record's cursor nor its children.
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    dropped = make(20)
+    group = _route(
+        RoutingEdge("split0", BRANCHES), [_rec(1), dropped, _rec(30, "chat")]
+    )
+    (_, entry, _) = group.header.entries
+    assert isinstance(entry, Input)
+    assert [(c.chunk_offset, c.lineage) for c in entry.closers] == closers
+    first, routed = group.slices["text"].records
+    tombstones = tombstones_for_record(routed)
+
+    aggregator.register(group.header)
+    aggregator.put(Part(0, "text", 0, 1, [first, *tombstones]))
+    aggregator.put(Part(0, "chat", 0, 1, group.slices["chat"].records))
+
+    assert _ids(sink.records) == [(1, ()), *closers, (30, ())]
+    assert all(record.meta.tombstone for record in sink.records[1:-1])
+
+
+@pytest.mark.parametrize(
+    ("make", "output", "stray"),
+    [
+        (
+            _grandchild,
+            # The parent's cursor, but a live record rather than a tombstone.
+            lambda record: replace(record.meta, lineage=(1,)),
+            r"chunk_offset=20, sample_id=\(0, 0, 20\), lineage=\(1,\)\)",
+        ),
+        (
+            _packed,
+            # The middle base does not close in this pack.
+            lambda record: _tombstone(21).meta,
+            r"chunk_offset=21, sample_id=\(0, 0, 21\), lineage=\(\)\)",
+        ),
+    ],
+    ids=["live-record-at-a-closer", "tombstone-for-a-base-it-does-not-close"],
+)
+def test_aggregator_accepts_only_tombstones_for_closing_contributors(
+    make: Any, output: Any, stray: str
+) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, branches=("text",), producers=("split0", "text"))
+    group = _route(RoutingEdge("split0", ("text",)), [make(20)])
+    (routed,) = group.slices["text"].records
+    aggregator.register(group.header)
+
+    with pytest.raises(RuntimeError, match=rf"returned record SampleCursor\(.*{stray}"):
+        aggregator.put(
+            Part(0, "text", 0, 1, [SampleRecord(meta=output(routed), payload={})])
+        )
 
 
 def _sentinel_like(record: SampleRecord) -> SampleRecord:
@@ -558,9 +644,28 @@ def test_abort_drops_open_groups_and_still_stops_once() -> None:
     assert sink.batches == [] and sink.stops == 1 and aggregator.open_groups == 0
 
 
+def test_abort_after_a_last_stop_that_raised_sends_the_stop_once() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    aggregator.register(_route(RoutingEdge("split0", BRANCHES), [_rec(1)]).header)
+    aggregator.stop("split0")
+    aggregator.stop("chat")
+    with pytest.raises(RuntimeError, match=r"groups \[0\] still miss parts"):
+        aggregator.stop("text")
+    with pytest.raises(RuntimeError, match="'text' stopped twice"):
+        aggregator.stop("text")
+    assert sink.stops == 0
+
+    aggregator.abort()
+    aggregator.abort()
+
+    assert sink.batches == [] and sink.stops == 1 and aggregator.open_groups == 0
+
+
 def test_abort_stops_an_emitter_forwarding_groups_it_took() -> None:
     entered, release = threading.Event(), threading.Event()
     forwarded: list[list[SampleRecord]] = []
+    stops: list[None] = []
 
     def forward(records: list[SampleRecord]) -> None:
         if not entered.is_set():
@@ -574,7 +679,7 @@ def test_abort_stops_an_emitter_forwarding_groups_it_took() -> None:
         ("split0", *BRANCHES),
         deterministic=True,
         forward=forward,
-        forward_stop=lambda: None,
+        forward_stop=lambda: stops.append(None),
     )
     edge = RoutingEdge("split0", BRANCHES)
     groups = [_route(edge, [_rec(offset)]) for offset in (1, 2, 3)]
@@ -586,12 +691,18 @@ def test_abort_stops_an_emitter_forwarding_groups_it_took() -> None:
     emitter = threading.Thread(target=_finish, args=(aggregator, groups[0]))
     emitter.start()
     assert entered.wait(timeout=5)
+    for producer in ("split0", *BRANCHES):
+        aggregator.stop(producer)
 
+    # The emitter is busy, so it, not abort(), sends the stop it owes.
     aggregator.abort()
+    assert stops == []
     release.set()
     emitter.join(timeout=5)
 
+    assert not emitter.is_alive()
     assert [_ids(batch) for batch in forwarded] == [[(1, ())]]
+    assert len(stops) == 1
 
 
 def test_a_deposit_does_not_wait_for_a_blocked_forward() -> None:
