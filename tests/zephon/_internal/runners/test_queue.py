@@ -233,6 +233,30 @@ def test_shm_retry_preserves_message_and_capacity(framed_queue, monkeypatch):
     assert framed_queue.get(timeout=5) == "after-retry"
 
 
+@pytest.mark.timeout(5)
+@pytest.mark.parametrize("frame", [b"Z", ipc._LENGTH.pack(20) + b"cut"])
+def test_shutdown_stall_timeout_preserves_idle_and_complete_reads(
+    framed_queue: NamedQueue, frame: bytes
+) -> None:
+    q = framed_queue
+    q.fail_stalled_frames(0.03)
+    with pytest.raises(Empty):
+        q.get_nowait()
+    q.put("healthy")
+    assert q.get(timeout=2) == "healthy"
+    q._writer.socket.sendall(frame)
+    with pytest.raises(queue.QueueTransportError):
+        q.get(timeout=0.1)
+
+
+def test_invalid_stall_timeout_aborts_instead_of_draining_unbounded(
+    framed_queue: NamedQueue,
+) -> None:
+    framed_queue._stall_timeval = b""
+    with pytest.raises(queue.QueueTransportError):
+        framed_queue.get(timeout=0.1)
+
+
 def test_abort_wakes_partial_frame_reader(framed_queue):
     q = framed_queue
     failures = []

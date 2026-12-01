@@ -84,7 +84,11 @@ from zephon._internal.notify import (
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon._internal.utils.fault_handling import setup_faulthandler
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
-from zephon._internal.utils.ipc import DEFAULT_IPC_TRANSPORT, DEFAULT_MTP_BUFFER_BYTES
+from zephon._internal.utils.ipc import (
+    DEFAULT_IPC_TRANSPORT,
+    DEFAULT_MTP_BUFFER_BYTES,
+    QueueTransportError,
+)
 from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
@@ -707,6 +711,12 @@ class MTPPipeline:
                             f"MTP subprocess exited unexpectedly (exit code {exitcode})"
                         )
                     # Subprocess alive but slow — retry.
+                except QueueTransportError as exc:
+                    self._exhausted = True
+                    raise RuntimeError(
+                        "MTP subprocess data transport failed "
+                        f"(pid {self._process.pid}, exit code {self._process.exitcode})"
+                    ) from exc
 
             if isinstance(msg, _StopSentinel):
                 self._exhausted = True
@@ -874,6 +884,8 @@ class MTPPipeline:
                     return
             except _queue_mod.Empty:
                 pass
+            except QueueTransportError:
+                return
             except QueueFeederError as exc:
                 # Raising would escape generator teardown into user code —
                 # demote to a warning; STATE_DICT may still arrive.

@@ -2010,6 +2010,9 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
             )
             drain_start = time.time()
             drain_timeout = _HARD_DRAIN_TIMEOUT if hard else _GRACEFUL_DRAIN_TIMEOUT
+            # Shutdown may abort a slow live writer's frame to avoid hanging.
+            if isinstance(state.result_queue, NamedQueue):
+                state.result_queue.fail_stalled_frames(drain_timeout)
             drained_total = 0
             drain_failed = False
             while time.time() - drain_start < drain_timeout:
@@ -2018,7 +2021,7 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
                     # Drain results with timeout - get() returns immediately if items available
                     while True:
                         try:
-                            item = self._get_result(state, timeout=0.1)
+                            item = self._queue_get(state.result_queue, timeout=0.1)
                         except (
                             FileNotFoundError,
                             EOFError,
@@ -2108,6 +2111,10 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
                         )
                         proc.kill()
                         proc.join()
+
+            # Wake a pump already blocked mid-frame before the timeout was armed.
+            if isinstance(state.result_queue, NamedQueue):
+                state.result_queue.abort()
 
             # Atomically clear any remaining inflight count
             _shutdown_debug(
@@ -2467,6 +2474,8 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
                     else self._queue_get(q, timeout=timeout)
                 )
             except QueueTransportError:
+                if self._workers_shutdown:
+                    raise queue.Empty from None
                 if q is state.result_queue:
                     raise
                 # Rotation publishes the replacement before waking old readers.
