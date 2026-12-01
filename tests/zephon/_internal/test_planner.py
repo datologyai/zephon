@@ -2,8 +2,8 @@ from typing import Any, Callable
 
 import pytest
 
-from zephon._internal.branching import Router
-from zephon._internal.graph import Graph, Merge, Node, Split
+from tests.helpers.branching import branch_point, router
+from zephon._internal.graph import Graph, Node, Split
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
@@ -189,38 +189,6 @@ def test_planner_accepts_map_batch_after_batch() -> None:
     assert plan is not None
 
 
-def _by_kind(payload: Any) -> str:
-    return payload["kind"]
-
-
-def _router(*branches: str) -> Router:
-    return Router(by=_by_kind, branches=branches)
-
-
-def _branch_point(
-    graph: Graph,
-    upstream: Node[Any],
-    branches: dict[str, BaseOp | None],
-    *,
-    index: int = 0,
-    placements: dict[str, str] | None = None,
-) -> tuple[Split, Merge]:
-    """Add ``split{index}``, one op per branch and ``merge{index}`` after ``upstream``.
-
-    Each branch op is named after its branch; ``None`` makes a passthrough
-    branch, which the merge maps to the split.
-    """
-    split = graph.add_split(f"split{index}", upstream, _router(*branches))
-    tails: dict[str, Node[Any] | Split] = {}
-    for branch, op in branches.items():
-        if op is None:
-            tails[branch] = split
-        else:
-            placement = (placements or {}).get(branch, "auto")
-            tails[branch] = graph.add(branch, op, split, placement=placement)
-    return split, graph.add_merge(f"merge{index}", split, tails)
-
-
 def _ops(explain_line: str) -> str:
     return explain_line.split(" ops=", 1)[1]
 
@@ -228,7 +196,7 @@ def _ops(explain_line: str) -> str:
 def test_planner_explains_each_split_before_its_branch_ops_and_merge_after() -> None:
     graph = Graph()
     upstream = graph.add("u", DelayById())
-    split, merge = _branch_point(
+    split, merge = branch_point(
         graph, upstream, {"text": DelayById(), "chat": DelayById()}
     )
     graph.add("j", DelayById(), merge)
@@ -255,7 +223,7 @@ def test_planner_explains_each_split_before_its_branch_ops_and_merge_after() -> 
 def test_planner_keeps_an_all_passthrough_branch_point_with_its_input() -> None:
     graph = Graph()
     upstream = graph.add("u", DelayById())
-    split, merge = _branch_point(graph, upstream, {"a": None, "b": None})
+    split, merge = branch_point(graph, upstream, {"a": None, "b": None})
 
     plan = Planner().make_plan(graph)
 
@@ -273,7 +241,7 @@ def test_planner_keeps_an_all_passthrough_branch_point_with_its_input() -> None:
 def test_planner_places_split_and_merge_with_their_branch_ops() -> None:
     graph = Graph()
     upstream = graph.add("u", DelayById())
-    split, merge = _branch_point(
+    split, merge = branch_point(
         graph,
         upstream,
         {"text": None, "chat": DelayById()},
@@ -301,7 +269,7 @@ def test_planner_gives_branch_ops_one_placement_whatever_their_order(
     graph = Graph()
     upstream = graph.add("u", DelayById())
     names = ["remote", "auto"] if remote_first else ["auto", "remote"]
-    split, _ = _branch_point(
+    split, _ = branch_point(
         graph,
         upstream,
         {name: DelayById() for name in names},
@@ -320,7 +288,7 @@ def test_planner_gives_branch_ops_one_placement_whatever_their_order(
 
 def test_planner_rejects_branches_that_ask_for_different_placements() -> None:
     graph = Graph()
-    _branch_point(
+    branch_point(
         graph,
         graph.add("u", DelayById()),
         {"text": DelayById(), "chat": DelayById()},
@@ -337,7 +305,7 @@ def test_planner_rejects_branches_that_ask_for_different_placements() -> None:
 
 def test_planner_rejects_branch_ops_that_are_not_stateless() -> None:
     graph = Graph()
-    _branch_point(graph, graph.add("u", DelayById()), {"a": _ReorderingOp()})
+    branch_point(graph, graph.add("u", DelayById()), {"a": _ReorderingOp()})
 
     with pytest.raises(
         ValueError,
@@ -355,7 +323,7 @@ def test_planner_rejects_a_branch_after_batch(with_map_batch: bool) -> None:
     )
     if with_map_batch:
         upstream = graph.add("map_batch", MapBatchTransform(lambda b: b), upstream)
-    _branch_point(graph, upstream, {"a": None})
+    branch_point(graph, upstream, {"a": None})
 
     with pytest.raises(ValueError, match=r"branch\(\) cannot come after batch\(\)"):
         Planner().make_plan(graph)
@@ -363,7 +331,7 @@ def test_planner_rejects_a_branch_after_batch(with_map_batch: bool) -> None:
 
 def test_planner_replay_filter_before_batch_reads_the_merge() -> None:
     graph = Graph()
-    _, merge = _branch_point(
+    _, merge = branch_point(
         graph, graph.add("u", DelayById()), {"a": DelayById(), "b": None}
     )
     graph.add("batch", Batch(microbatch_size=2), merge)
@@ -396,58 +364,58 @@ def test_planner_ops_after_a_copied_batch_read_the_copy() -> None:
 
 
 def _split_without_merge(graph: Graph) -> None:
-    split = graph.add_split("split0", graph.add("u", DelayById()), _router("a"))
+    split = graph.add_split("split0", graph.add("u", DelayById()), router("a"))
     graph.add("a", DelayById(), split)
 
 
 def _merge_with_other_branches(graph: Graph) -> None:
-    split = graph.add_split("split0", graph.add("u", DelayById()), _router("a", "b"))
+    split = graph.add_split("split0", graph.add("u", DelayById()), router("a", "b"))
     graph.add_merge("merge0", split, {"a": graph.add("a", DelayById(), split)})
 
 
 def _merge_of_a_split_outside_the_graph(graph: Graph) -> None:
-    split = Split(name="split0", input=graph.add("u", DelayById()), router=_router("a"))
+    split = Split(name="split0", input=graph.add("u", DelayById()), router=router("a"))
     graph.add_merge("merge0", split, {"a": split})
 
 
 def _split_of_an_op_outside_the_graph(graph: Graph) -> None:
     graph.add("u", DelayById())
-    _branch_point(graph, Node(name="outside", op=DelayById()), {"a": None})
+    branch_point(graph, Node(name="outside", op=DelayById()), {"a": None})
 
 
 def _stray_split_reader(graph: Graph) -> None:
-    split, _ = _branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
+    split, _ = branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
     graph.add("stray", DelayById(), split)
 
 
 def _merge_feeding_two_ops(graph: Graph) -> None:
-    _, merge = _branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
+    _, merge = branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
     graph.add("j", DelayById(), merge)
     graph.add("k", DelayById(), merge)
 
 
 def _branch_op_read_past_the_merge(graph: Graph) -> None:
-    _, merge = _branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
+    _, merge = branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
     graph.add("j", DelayById(), merge)
     graph.add("stray", DelayById(), merge.branches["a"])
 
 
 def _op_reading_merge_and_more(graph: Graph) -> None:
     upstream = graph.add("u", DelayById())
-    _, merge = _branch_point(graph, upstream, {"a": DelayById()})
+    _, merge = branch_point(graph, upstream, {"a": DelayById()})
     graph.add("j", DelayById(), merge, upstream)
 
 
 def _branch_not_from_its_split(graph: Graph) -> None:
     upstream = graph.add("u", DelayById())
-    split = graph.add_split("split0", upstream, _router("a"))
+    split = graph.add_split("split0", upstream, router("a"))
     graph.add("a", DelayById(), split)
     graph.add_merge("merge0", split, {"a": upstream})
 
 
 def _passthrough_from_another_split(graph: Graph) -> None:
-    first, merge = _branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
-    second = graph.add_split("split1", graph.add("j", DelayById(), merge), _router("b"))
+    first, merge = branch_point(graph, graph.add("u", DelayById()), {"a": DelayById()})
+    second = graph.add_split("split1", graph.add("j", DelayById(), merge), router("b"))
     graph.add_merge("merge1", second, {"b": first})
 
 
@@ -490,7 +458,7 @@ def test_planner_rejects_branch_ops_that_land_in_different_stages() -> None:
     # that puts a remote op between them breaks the stage there.
     graph = Graph()
     upstream = graph.add("u", DelayById())
-    split = graph.add_split("split0", upstream, _router("a", "b"))
+    split = graph.add_split("split0", upstream, router("a", "b"))
     first = graph.add("a", DelayById(), split)
     graph.add("x", DelayById(), upstream, placement="remote")
     second = graph.add("b", DelayById(), split)

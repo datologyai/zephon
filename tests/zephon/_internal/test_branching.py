@@ -9,13 +9,14 @@ from typing import Any, Callable
 
 import pytest
 
+from tests.helpers.branching import branch_point
 from zephon._internal import branching
 from zephon._internal.branching import (
     Router,
     require_runner_support,
     stateless_violation,
 )
-from zephon._internal.graph import Graph, Merge, Node, Split, Stage
+from zephon._internal.graph import Graph, Stage
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
@@ -158,16 +159,10 @@ def test_stateless_rule_names_why_an_op_cannot_run_in_a_branch(
     assert stateless_violation(node) == reason
 
 
-def _branched(graph: Graph) -> tuple[Node[Any], Split, Node[Any], Merge]:
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split("u_split", upstream, Router(by=_by_field, branches=("a",)))
-    op = graph.add("a", DelayById(), split)
-    merge = graph.add_merge("u_merge", split, {"a": op})
-    return upstream, split, op, merge
-
-
 def _branched_stages() -> tuple[Stage, Stage]:
-    upstream, split, op, merge = _branched(Graph())
+    graph = Graph()
+    upstream = graph.add("u", DelayById())
+    split, merge = branch_point(graph, upstream, {"a": DelayById()})
     upstream_only = Stage(
         name="u",
         nodes=[upstream],
@@ -177,7 +172,7 @@ def _branched_stages() -> tuple[Stage, Stage]:
     )
     with_branch = Stage(
         name="a",
-        nodes=[op],
+        nodes=graph.nodes[1:],
         placement="auto",
         break_reason="end",
         splits=[split],

@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests._helpers import mk_dataset
-from zephon._internal.branching import Router
+from tests.helpers.branching import branch_point
 from zephon._internal.engine import Engine
 from zephon._internal.graph import Graph
 from zephon._internal.notify import (
@@ -181,11 +181,7 @@ _GiB = 1024**3
 def test_engine_refuses_a_branched_stage_its_runner_cannot_run() -> None:
     graph = Graph()
     upstream = graph.add("u", DelayById(max_delay_ms=0.0))
-    split = graph.add_split(
-        "split0", upstream, Router(by=lambda payload: "a", branches=("a",))
-    )
-    op = graph.add("a", DelayById(max_delay_ms=0.0), split)
-    graph.add_merge("merge0", split, {"a": op})
+    branch_point(graph, upstream, {"a": DelayById(max_delay_ms=0.0)})
     plan = Planner().make_plan(graph)
     opts = RuntimeOptions()
     spec = resolve_runtime_spec(plan, opts)
