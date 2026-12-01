@@ -544,6 +544,86 @@ def test_single_pass_reads_every_record_once() -> None:
     assert len(texts) == len(set(texts)) == len(NAMES) * SINGLE_PASS_RECORDS
 
 
+def _document_tokens(payload: Any) -> Any:
+    # Token length follows document length: gamma documents are 8x alpha's.
+    return {
+        "text": payload["text"],
+        "tokens": [payload["n"]] * (len(payload["text"]) // 4),
+    }
+
+
+def _pack_documents(pipe: Pipeline) -> Pipeline:
+    return pipe.map_transform(_document_tokens, parallelism=4).pack_sequences(
+        32, num_bins=3, tokens_field="tokens"
+    )
+
+
+def _build_packed(options: dict[str, Any]) -> Pipeline:
+    return _build("single_pass", ops=_pack_documents, batch=None, options=options)
+
+
+def _packed_documents(pipe: Pipeline) -> list[str]:
+    texts: list[str] = []
+    iterator = iter(pipe)
+    try:
+        for record in iterator:
+            assert isinstance(record, SampleRecord)
+            assert isinstance(record.payload, dict)
+            texts.extend(seg["text"] for seg in record.payload["packed_samples"])
+    finally:
+        iterator.close()
+    return texts
+
+
+def test_single_pass_packs_every_document_once() -> None:
+    texts = _packed_documents(_build_packed(INLINE))
+    assert len(texts) == len(set(texts)) == len(NAMES) * SINGLE_PASS_RECORDS
+
+
+@pytest.mark.parametrize(
+    "options", [THREADS_RACY, MTP, PROCESS], ids=["threads", "mtp", "process"]
+)
+def test_single_pass_packing_is_execution_independent(options: dict[str, Any]) -> None:
+    reference, _ = _consume(_build_packed(INLINE), None)
+    candidate, _ = _consume(_build_packed(options), None)
+    assert candidate == reference
+    cut = len(reference) // 2 + 1
+    prefix, state = _consume_checkpoint(_build_packed(options), cut)
+    restored = _build_packed(INLINE)
+    restored.restore(state)
+    suffix, _ = _consume(restored, None)
+    assert prefix + suffix == reference
+
+
+def test_single_pass_packing_survives_dp_and_an_elastic_chain(tmp_path: Path) -> None:
+    reference, _ = _consume(_build_packed(INLINE), None)
+    outputs = _consume_ranks(
+        [
+            lambda rank=rank: _build_packed(
+                {**THREADS_RACY, **_rank_options(2, rank, tmp_path / "dp2")}
+            )
+            for rank in range(2)
+        ],
+        None,
+    )
+    merged: dict[int, list[RecordKey]] = {}
+    for records, _ in outputs:
+        for lane, lane_records in _by_lane(records).items():
+            assert lane not in merged
+            merged[lane] = lane_records
+    assert merged == _by_lane(reference)
+
+    collected: dict[int, list[RecordKey]] = defaultdict(list)
+    # The last segment drains the source, past every phase change and every
+    # dataset running dry.
+    segments = [(1, 25), (2, 12), (4, 6), (1, 10_000)]
+    for rank_streams in _elastic_chain(_build_packed, segments, tmp_path / "chain"):
+        for records in rank_streams:
+            for lane, lane_records in _by_lane(records).items():
+                collected[lane].extend(lane_records)
+    assert dict(collected) == _by_lane(reference)
+
+
 # Microbatches of 3 against 8-record chunks: per-lane step windows cross
 # chunk boundaries, and a round is 4/3 steps.
 STEP_BATCH = 3
