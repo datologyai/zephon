@@ -144,9 +144,10 @@ def pad_deferred(records: Sequence[SampleRecord]) -> None:
     payload, so a dict shared with other records is not changed.
 
     Each padded record trades its deferred-padding tag for a
-    ``_batch_padding`` tag recording how many pad positions were added and on
-    which side. ``SampleMeta.padding_length`` reports right padding from it,
-    so ``to_training`` masks those labels and marks them in ``padding_mask``.
+    ``_batch_padding`` tag recording which token field was padded, how many
+    pad positions were added, and on which side. ``to_training`` masks those
+    labels and marks them in ``padding_mask`` when its ``tokens_field`` is the
+    padded field.
     """
     specs = [record.meta.tags.get(DEFERRED_PADDING_TAG) for record in records]
     if all(spec is None for spec in specs):
@@ -184,7 +185,12 @@ def pad_deferred(records: Sequence[SampleRecord]) -> None:
                 record.payload = pad_sequence(
                     payload, pad_len, spec.pad_values[0][1], left=spec.left
                 )
-            tags[BATCH_PADDING_TAG] = {"padding_length": pad_len, "left": spec.left}
+            tags[BATCH_PADDING_TAG] = {
+                # None: the payload is itself the token row.
+                "field": tokens_field if isinstance(payload, dict) else None,
+                "padding_length": pad_len,
+                "left": spec.left,
+            }
         record.meta = replace(record.meta, tags=tags)
 
 

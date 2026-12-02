@@ -160,24 +160,31 @@ def test_width_comes_from_the_token_field_only() -> None:
     assert b.payload["input_ids"] == [3, 4, 5]
 
 
-def test_records_right_padding_as_padding_length() -> None:
+def test_records_the_padded_field_count_and_side() -> None:
     short, longest = _rec(0, [1, 2]), _rec(1, [3, 4, 5])
     pad_deferred([short, longest])
 
-    assert short.meta.padding_length == 1
-    assert short.meta.tags["_batch_padding"] == {"padding_length": 1, "left": False}
+    assert short.meta.tags["_batch_padding"] == {
+        "field": "input_ids",
+        "padding_length": 1,
+        "left": False,
+    }
+    # padding_length stays pack_flat's; to_training reads the tag per field.
+    assert short.meta.padding_length is None
     # The longest row gets no padding and no record of it.
-    assert longest.meta.padding_length is None
     assert "_batch_padding" not in longest.meta.tags
 
 
-def test_left_padding_is_recorded_but_not_reported_as_trailing() -> None:
+def test_records_left_padding() -> None:
     spec = DeferredPadding((("input_ids", 9),), left=True)
     short = _rec(0, [1], spec=spec)
     pad_deferred([short, _rec(1, [2, 3], spec=spec)])
 
-    assert short.meta.tags["_batch_padding"] == {"padding_length": 1, "left": True}
-    assert short.meta.padding_length is None
+    assert short.meta.tags["_batch_padding"] == {
+        "field": "input_ids",
+        "padding_length": 1,
+        "left": True,
+    }
 
 
 def _bare(i: int, row: Any) -> SampleRecord:
@@ -192,7 +199,12 @@ def test_pads_a_payload_that_is_a_bare_token_list() -> None:
     pad_deferred(records)
 
     assert [r.payload for r in records] == [[1, 2, 3, 9, 9], [4, 5, 6, 7, 8]]
-    assert records[0].meta.padding_length == 2
+    # A bare row has no field name.
+    assert records[0].meta.tags["_batch_padding"] == {
+        "field": None,
+        "padding_length": 2,
+        "left": False,
+    }
 
 
 def test_pads_a_payload_that_is_a_bare_numpy_row() -> None:

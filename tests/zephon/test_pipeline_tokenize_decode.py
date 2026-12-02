@@ -289,6 +289,84 @@ def test_longest_padding_is_masked_in_labels_and_padding_mask() -> None:
     assert out["padding_mask"][1] == [False] * 4
 
 
+class _LeftPaddingTokenizer:
+    """Word-per-token stub whose saved padding side is left (pad=0, eos=1)."""
+
+    ids = {"hi": 10, "good": 11, "a": 12, "b": 13, "c": 14, "d": 15}
+    name_or_path = "left-padding-stub"
+    padding_side = "left"
+    pad_token = pad_token_id = 0
+    eos_token = eos_token_id = 1
+    bos_token = bos_token_id = None
+
+    def __call__(self, texts: list[str] | str, **kwargs: Any) -> dict[str, Any]:
+        assert not kwargs.get("padding"), "batch() pads, not the tokenizer"
+        single = isinstance(texts, str)
+        rows = [
+            [self.ids[w] for w in t.split()] for t in ([texts] if single else texts)
+        ]
+        masks = [[1] * len(row) for row in rows]
+        if single:
+            return {"input_ids": rows[0], "attention_mask": masks[0]}
+        return {"input_ids": rows, "attention_mask": masks}
+
+
+def test_left_longest_padding_is_masked_in_labels_and_padding_mask() -> None:
+    """Left padding keeps only the predictions the unpadded row has.
+
+    No caller-supplied loss_mask is needed.
+    """
+    rows = [{"text": "hi good"}, {"text": "a b c d"}]
+    tok = _LeftPaddingTokenizer()
+    ws = FakeIndexableWorkSource(make_inmem_dataset("pad", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(tok, field="text", padding=True, special_tokens="tokenizer_default")
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    short, long = (_payload_dict(r) for r in batch.records)
+    hi, good = _LeftPaddingTokenizer.ids["hi"], _LeftPaddingTokenizer.ids["good"]
+    assert short["input_ids"] == [0, 0, hi, good]  # pad=0
+    assert short["attention_mask"] == [0, 0, 1, 1]
+
+    out = batch.to_training(return_labels=True, return_padding_mask=True, dtype=None)
+    # The unpadded [hi, good] has one next-token prediction: hi -> good.
+    assert out["labels"][0] == [-100, -100, good]
+    assert out["padding_mask"][0] == [True, True, False]
+    assert out["labels"][1] == long["input_ids"][1:]
+    assert out["padding_mask"][1] == [False] * 3
+
+
+def test_longest_padding_is_not_applied_to_another_token_field() -> None:
+    """Padding recorded for input_ids does not mask a separate tokens field."""
+    rows = [{"text": "a"}, {"text": "a b c"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("pad", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(tokenizer_id="__fallback__", field="text", padding=True)
+        .map_transform(lambda p: {**p, "tokens": [10, 11, 12, 13, 14]})  # type: ignore[dict-item]
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    # [BOS, a, EOS] needed two pads to match [BOS, a, b, c, EOS].
+    assert _payload_dict(batch.records[0])["input_ids"][-2:] == [0, 0]
+    out = batch.to_training(
+        tokens_field="tokens", return_labels=True, return_padding_mask=True, dtype=None
+    )
+    assert out["labels"] == [[11, 12, 13, 14]] * 2
+    assert out["padding_mask"] == [[False] * 4] * 2
+    # Reading input_ids still masks its padding.
+    assert batch.to_training(return_labels=True, dtype=None)["labels"][0][-2:] == [
+        -100,
+        -100,
+    ]
+
+
 def test_longest_padding_pads_payloads_reduced_to_the_token_row() -> None:
     """A map op may return the token array itself; Batch still pads it."""
     np = pytest.importorskip("numpy")

@@ -152,10 +152,10 @@ class TokenizeText(TokenizeBase):
                 itself) for ``Batch`` to pad it. ``Batch`` pads
                 ``input_ids``, ``attention_mask``, and a ``loss_mask`` as long
                 as ``input_ids`` (with 0); other per-token fields such ops add
-                are not padded. ``Batch`` records the right padding it adds in
-                ``meta.padding_length``, so ``to_training()`` sets those labels
-                to ``ignore_index`` and marks them in ``padding_mask``; left
-                padding is not masked. Under ``tokenizer_default`` the
+                are not padded. ``Batch`` records the padding it adds, so
+                ``to_training()`` with ``input_ids`` as its ``tokens_field``
+                sets those labels to ``ignore_index`` and marks them in
+                ``padding_mask``, on either side. Under ``tokenizer_default`` the
                 tokenizer must have a PAD or EOS token, as Hugging Face
                 requires. Without ``batch()``,
                 rows are padded to the longest row in each group of up to

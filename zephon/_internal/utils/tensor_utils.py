@@ -246,13 +246,15 @@ def padding_lengths_to_mask(
     framework: str | None,
     *,
     shifted: bool,
+    left_pad_lengths: list[int] | None = None,
 ) -> Any:
     """Return a boolean input-aligned padding mask without inspecting token IDs.
 
-    Lengths describe unshifted rows. Next-token inputs omit the last token,
-    reducing their padding by one; their real-token cutoff stays unchanged.
-    Array backends broadcast O(B + S) indices only when padding is present.
-    Lists may be ragged.
+    ``pad_lengths`` counts each row's trailing padding and ``left_pad_lengths``
+    its leading padding (none when omitted). Lengths describe unshifted rows.
+    Next-token inputs omit the last token, reducing trailing padding by one;
+    the real-token span stays unchanged. Array backends broadcast O(B + S)
+    indices only when padding is present. Lists may be ragged.
     """
     if framework in ("torch", "numpy"):
         if tokens.ndim != 2:
@@ -261,37 +263,54 @@ def padding_lengths_to_mask(
         lengths = [raw_width] * tokens.shape[0]
     else:
         lengths = [len(row) for row in tokens]
-    if len(pad_lengths) != len(lengths) or any(
-        not 0 <= pad <= length for pad, length in zip(pad_lengths, lengths)
+    lead_lengths = left_pad_lengths or [0] * len(pad_lengths)
+    if (
+        len(pad_lengths) != len(lengths)
+        or len(lead_lengths) != len(lengths)
+        or any(
+            not (0 <= pad and 0 <= lead and lead + pad <= length)
+            for pad, lead, length in zip(pad_lengths, lead_lengths, lengths)
+        )
     ):
         raise ValueError("padding_length must lie within its token row's length")
 
     shift = int(shifted)
+    has_lead = any(lead_lengths)
     if framework == "torch":
         import torch
 
         width = max(0, tokens.shape[1] - shift)
-        if not any(n > shift for n in pad_lengths):
+        if not has_lead and not any(n > shift for n in pad_lengths):
             return tokens.new_zeros((tokens.shape[0], width), dtype=torch.bool)
+        cols = torch.arange(width, device=tokens.device)[None, :]
         cutoff = torch.tensor(
             [tokens.shape[1] - n for n in pad_lengths],
             dtype=torch.int64,
             device=tokens.device,
         )
-        return torch.arange(width, device=tokens.device)[None, :] >= cutoff[:, None]
+        mask = cols >= cutoff[:, None]
+        if has_lead:
+            lead = torch.tensor(lead_lengths, dtype=torch.int64, device=tokens.device)
+            mask |= cols < lead[:, None]
+        return mask
     if framework == "numpy":
         import numpy as np
 
         width = max(0, tokens.shape[1] - shift)
-        if not any(n > shift for n in pad_lengths):
+        if not has_lead and not any(n > shift for n in pad_lengths):
             return np.zeros((tokens.shape[0], width), dtype=bool)
-        cutoff = tokens.shape[1] - np.asarray(pad_lengths)
-        return np.arange(width)[None, :] >= cutoff[:, None]
-    return [
-        [False] * min(length - pad, max(0, length - shift))
-        + [True] * max(0, pad - shift)
-        for length, pad in zip(lengths, pad_lengths)
-    ]
+        cols = np.arange(width)[None, :]
+        mask = cols >= (tokens.shape[1] - np.asarray(pad_lengths))[:, None]
+        if has_lead:
+            mask |= cols < np.asarray(lead_lengths)[:, None]
+        return mask
+    rows = []
+    for length, pad, lead in zip(lengths, pad_lengths, lead_lengths):
+        width = max(0, length - shift)
+        head = min(lead, width)
+        real = max(0, min(width, length - pad) - head)
+        rows.append([True] * head + [False] * real + [True] * (width - head - real))
+    return rows
 
 
 def mask_eos_labels(
@@ -509,46 +528,62 @@ def positions_to_cu_seqlens(
 
 
 def mask_padding_labels(
-    labels: Any, pad_lengths: list[int], replacement: int, framework: str | None
+    labels: Any,
+    pad_lengths: list[int],
+    replacement: int,
+    framework: str | None,
+    *,
+    left_pad_lengths: list[int] | None = None,
 ) -> Any:
     """Set the last ``pad_lengths[i]`` entries of row ``i`` to ``replacement``.
 
-    Masks right-padding out of next-token labels by position rather than by id, so
+    ``left_pad_lengths[i]``, when given, also sets the first that many entries.
+    Masks padding out of next-token labels by position rather than by id, so
     a pad token that collides with a real (or eos) id is still handled correctly.
     Returns a new container.
     """
+    lead_lengths = left_pad_lengths or [0] * len(pad_lengths)
     if framework in ("torch", "numpy"):
         n_rows, width = labels.shape[0], labels.shape[-1]
-        assert all(0 <= n <= width for n in pad_lengths), (
-            f"pad_lengths must lie in [0, {width}]: {pad_lengths}"
+        assert all(0 <= n <= width for n in (*pad_lengths, *lead_lengths)), (
+            f"pad_lengths must lie in [0, {width}]: {pad_lengths}, {lead_lengths}"
         )
     else:
         n_rows = len(labels)
-    assert len(pad_lengths) == n_rows, (
+    assert len(pad_lengths) == n_rows == len(lead_lengths), (
         f"pad_lengths has {len(pad_lengths)} entries for {n_rows} rows"
     )
 
     if framework == "torch":
         import torch
 
-        cols = torch.arange(width, device=labels.device)
+        cols = torch.arange(width, device=labels.device).unsqueeze(0)
         cutoff = width - torch.as_tensor(pad_lengths, device=labels.device)
-        return labels.masked_fill(cols.unsqueeze(0) >= cutoff.unsqueeze(1), replacement)
+        cond = cols >= cutoff.unsqueeze(1)
+        if any(lead_lengths):
+            cond |= cols < torch.as_tensor(lead_lengths, device=labels.device)[:, None]
+        return labels.masked_fill(cond, replacement)
     elif framework == "numpy":
         import numpy as np
 
         out = np.array(labels, copy=True)
-        for i, n in enumerate(pad_lengths):
+        for i, (n, lead) in enumerate(zip(pad_lengths, lead_lengths)):
             if n:
                 out[i, width - n :] = replacement
+            if lead:
+                out[i, :lead] = replacement
         return out
     else:
         masked = []
-        for row, n in zip(labels, pad_lengths):
-            assert 0 <= n <= len(row), f"pad_lengths must lie in [0, {len(row)}]: {n}"
+        for row, n, lead in zip(labels, pad_lengths, lead_lengths):
+            assert 0 <= n <= len(row) and 0 <= lead <= len(row), (
+                f"pad_lengths must lie in [0, {len(row)}]: {n}, {lead}"
+            )
             row = list(row)
             if n:
                 row[len(row) - n :] = [replacement] * n
+            if lead:
+                row[:lead] = [replacement] * lead
             masked.append(row)
         return masked
 
