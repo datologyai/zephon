@@ -5,6 +5,7 @@
 
 import itertools
 import logging
+import warnings
 from typing import Any
 
 import pytest
@@ -2752,3 +2753,64 @@ def test_unscheduled_targets_balance_over_the_whole_history() -> None:
     # they keep balancing against everything already emitted.
     emitted = _switch_90_10_to_10_90(targets_change_by_design=False)
     assert _longest_run([component for _, component in emitted]) > 50
+
+
+def _a_only_chunks(targets_change_by_design: bool) -> list[SampleRecord]:
+    """Ten one-record chunks of component 0 under a constant 50/50 target."""
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: {0: 0.5, 1: 0.5},
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=targets_change_by_design,
+    )
+    ready = []
+    for chunk in range(10):
+        # Component 1 was filtered out upstream.
+        ready.extend(acc.push_many([_rec(chunk, component_id=0, chunk=chunk)]))
+    ready.extend(acc.flush())
+    return _flatten_ready(ready)
+
+
+def test_unchanged_scheduled_target_buffers_like_a_fixed_target() -> None:
+    scheduled = _a_only_chunks(targets_change_by_design=True)
+    fixed = _a_only_chunks(targets_change_by_design=False)
+    assert [(r.meta.chunk_id, r.meta.tombstone) for r in scheduled] == [
+        (r.meta.chunk_id, r.meta.tombstone) for r in fixed
+    ]
+    assert sum(not r.meta.tombstone for r in scheduled) == 1
+
+
+def test_strict_mode_discards_leftovers_at_a_scheduled_target_change() -> None:
+    targets = {0: {0: 0.5, 1: 0.5}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    first = _flatten_ready(acc.push_many([_rec(i, component_id=0) for i in range(4)]))
+    assert sum(not r.meta.tombstone for r in first) == 1
+    # Chunk 1 changes the target: chunk 0's three surplus records are discarded,
+    # not emitted ahead of the new phase.
+    switch = _flatten_ready(acc.push_many([_rec(4, component_id=1, chunk=1)]))
+    assert [r.meta.tombstone for r in switch if r.meta.chunk_id == 0] == [True] * 3
+
+
+def test_scheduled_target_change_restarts_ratio_warmup() -> None:
+    targets = {0: {0: 0.9, 1: 0.1}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=200, warn_tolerance=0.05, warn_warmup=100),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    index = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for chunk, minority in ((0, 1), (1, 0)):
+            # Perfectly balanced at the chunk's own target: one minority record
+            # per nine of the majority.
+            for i in range(100):
+                component = minority if i % 10 == 9 else 1 - minority
+                acc.push_many([_rec(index, component_id=component, chunk=chunk)])
+                index += 1
