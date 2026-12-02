@@ -1832,3 +1832,57 @@ def test_chunk_size_changes_order_but_not_per_round_totals() -> None:
         orders.append(drawn[:256])
     assert totals[0] == totals[1] == totals[2] == {"a": 128, "b": 128}
     assert orders[0] != orders[2]
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {
+            "schedules": {
+                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+            }
+        },
+        {
+            "phases": [
+                (0, {"A": 1, "B": 8, "C": 1}),
+                (3, {"A": 1, "B": 1, "C": 8}),
+                (6, {"A": 4, "B": 4, "C": 2}),
+            ]
+        },
+    ],
+    ids=["two-ramps", "phases"],
+)
+def test_one_step_per_round_draws_the_same_chunks_in_both_units(
+    inputs: dict[str, Any],
+) -> None:
+    # Five records per step and per chunk on one lane: step s is round s, so
+    # both units must hand the allocator the same weights and draw the same.
+    names = sorted(inputs.get("schedules") or inputs["phases"][0][1])
+
+    def chunks(schedule: MixtureSchedule | StepMixturePlan) -> list[Any]:
+        work = ScheduledMixtureWorkSource(
+            [_make_dataset(name, 1_000) for name in names],
+            schedule,
+            chunk_size=5,
+            exhausted_policy="repeat",
+        )
+        if isinstance(schedule, StepMixturePlan):
+            _prepare_like_the_engine(
+                work,
+                canonical_replicas=1,
+                output_batch_size=5,
+                preserves_cursor_order=True,
+                global_batch_size=5,
+            )
+        lane = work.clone_for_lane(0, canonical_replicas=1)
+        drawn = []
+        for _ in range(12):
+            chunk = lane.next_chunk()
+            assert chunk is not None
+            drawn.append(dict(chunk.components))
+        return drawn
+
+    assert chunks(StepMixturePlan(**inputs, total_steps=12)) == chunks(
+        MixtureSchedule(**inputs)
+    )
