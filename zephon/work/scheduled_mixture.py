@@ -80,6 +80,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         # Set before the base constructor, which validates through the hooks.
         self._schedule = schedule
         self._last_scheduled_round = -1
+        self._final_mixture_checked = False
         # Peak shares only seed the config; the first chunk installs round 0.
         super().__init__(
             datasets,
@@ -124,9 +125,14 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         if chunk_round == self._last_scheduled_round:
             return
         self._strategy.set_weights(self._schedule.weights_at(chunk_round))
-        self._last_scheduled_round = chunk_round
-        if chunk_round >= self._schedule._final_round():
+        if not self._final_mixture_checked and (
+            chunk_round >= self._schedule._final_round()
+        ):
+            # Datasets at weight 0 never draw again, so one passing check holds
+            # for the rest of the run; a failing one repeats on every retry.
             self._check_final_mixture_can_stop(chunk_round)
+            self._final_mixture_checked = True
+        self._last_scheduled_round = chunk_round
 
     def _check_final_mixture_can_stop(self, chunk_round: int) -> None:
         """Raise if the final mixture leaves this source unable to stop.
@@ -203,13 +209,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         assert isinstance(clone, ScheduledMixtureWorkSource)
         clone._schedule = self._schedule
         clone._last_scheduled_round = self._last_scheduled_round
+        clone._final_mixture_checked = self._final_mixture_checked
         return clone
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore a checkpoint written with the same schedule."""
         super().load_state_dict(state)
-        # Re-evaluate the schedule for the restored round.
+        # Re-evaluate the schedule, and the final-mixture check, for the
+        # restored round.
         self._last_scheduled_round = -1
+        self._final_mixture_checked = False
 
 
 __all__ = ["ScheduledMixtureWorkSource"]

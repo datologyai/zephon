@@ -338,8 +338,10 @@ def test_schedule_rejects_endless_terminating_source(
     lane = work.clone_for_lane(0, canonical_replicas=1)
     for _ in range(5):
         assert lane.next_chunk() is not None
-    with pytest.raises(ValueError, match="From chunk round 5 on.*would never stop"):
-        lane.next_chunk()
+    # A retry on the same lane must not slip past the check.
+    for _ in range(2):
+        with pytest.raises(ValueError, match="From chunk round 5 on.*would never stop"):
+            lane.next_chunk()
 
 
 def test_dataset_that_finishes_before_its_weight_drops_to_zero_can_stop() -> None:
