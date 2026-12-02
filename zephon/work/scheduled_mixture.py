@@ -216,17 +216,15 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         """Each dataset's largest share once redistributing datasets ran dry.
 
         ``scale`` converts weights to draw rates (records per token in token
-        mode). Shares are ratios of piecewise-linear weights, so each extreme
-        lies at a breakpoint or immediately before one (``p - 1``).
+        mode). A survivor share is a ratio of affine weights between
+        breakpoints, so it peaks at one of the schedule's extreme positions.
         """
         curriculum = self._curriculum
         assert isinstance(curriculum, MixtureSchedule)
         cfg = self._alloc_config
         survivors = [n for n in cfg.component_order if n not in cfg.redistributing]
         peak = dict.fromkeys(cfg.component_order, 0.0)
-        breakpoints = curriculum._curriculum.breakpoints()
-        positions = sorted({0, *breakpoints, *(p - 1 for p in breakpoints if p > 0)})
-        for position in positions:
+        for position in curriculum._curriculum.extreme_positions():
             weights = curriculum.weights_at(position)
             rates = {
                 name: weights[name] * (1.0 if scale is None else scale[name])

@@ -357,22 +357,28 @@ class _Curriculum:
             if right is None or self.is_constant_between(left, right)
         }
 
-    def _scan(self) -> tuple[tuple[float, ...], bool]:
-        """Each component's peak normalized weight, and whether any weight changes."""
+    def extreme_positions(self) -> tuple[int, ...]:
+        """Positions where any ratio of the weights reaches its extremes.
+
+        A ratio of affine weights is monotone between breakpoints, so it
+        peaks at an end of its segment. A linear or constant weight continues
+        through the next breakpoint, so that breakpoint bounds the segment;
+        only a PhaseConstantSchedule jump needs the position before it. The
+        total is affine on each segment too, so a positive total at every
+        scanned position holds at every position.
+        """
         positions: set[int] = set(self._breakpoints)
         for schedule in self.schedules:
             if isinstance(schedule, PhaseConstantSchedule):
                 positions.update(p - 1 for p in schedule._positions if p > 0)
-        # Each normalized weight is monotone between breakpoints, so it peaks
-        # at an end of its segment. A linear or constant weight continues
-        # through the next breakpoint, so that breakpoint bounds the segment;
-        # only a PhaseConstantSchedule jump needs the position before it. The
-        # total is affine on each segment too, so a positive total at every
-        # scanned position holds at every position.
+        return tuple(sorted(positions))
+
+    def _scan(self) -> tuple[tuple[float, ...], bool]:
+        """Each component's peak normalized weight, and whether any weight changes."""
         peaks = [0.0] * len(self.names)
         first: tuple[float, ...] | None = None
         varies = False
-        for position in sorted(positions):
+        for position in self.extreme_positions():
             normalized = self.mixture_at(position)
             if first is None:
                 first = normalized
