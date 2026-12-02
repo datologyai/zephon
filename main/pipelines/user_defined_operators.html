@@ -707,6 +707,11 @@ map-style dataset).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">parallelism</span></code> notes the preference for how many workers should be given to the operator.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code> causes the operator to run with parallelism 1 in deterministic
 mode.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">retains_inputs</span></code> is handy if your accumulator holds on to records for a while.
+Set it to <code class="docutils literal notranslate"><span class="pre">True</span></code> to have Zephon copy supported payloads out of local shared memory
+before handing them to your accumulator. That way, one small record doesn’t keep
+a whole upstream batch’s storage alive. Streaming shuffle sets this for you when
+it buffers records.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code> indicates your output depends on how records were grouped. It is
 descriptive only. In deterministic mode the runner already drops <code class="docutils literal notranslate"><span class="pre">max_latency_ms</span></code> from
 any <code class="docutils literal notranslate"><span class="pre">CountingAccumulator</span></code> your operator returns; a custom <code class="docutils literal notranslate"><span class="pre">Accumulator</span></code> that flushes on

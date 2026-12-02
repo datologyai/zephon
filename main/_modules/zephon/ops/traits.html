@@ -384,6 +384,13 @@
 <span class="sd">    this trait will automatically run with parallelism=1. This prevents</span>
 <span class="sd">    nondeterministic behavior when multiple worker instances would each</span>
 <span class="sd">    maintain separate buffers.</span>
+
+<span class="sd">    ``retains_inputs`` — request value copies of supported local shared-memory</span>
+<span class="sd">    payloads before they enter the accumulator. Use for long-lived retention</span>
+<span class="sd">    that could pin producer allocations. Private and unsupported values are</span>
+<span class="sd">    unchanged. Shared leaves are copied independently, as in fresh transport</span>
+<span class="sd">    preparation; storage aliasing is not preserved. Worker outputs still use</span>
+<span class="sd">    the normal transport memory policy.</span>
 <span class="sd">    """</span>
 
     <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
@@ -391,7 +398,8 @@
     <span class="n">calibration_replayable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
     <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
-    <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></div>
+    <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">retains_inputs</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></div>
 
 
 
