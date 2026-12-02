@@ -6,6 +6,7 @@
 import math
 import numbers
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from typing import Any, Iterable, Mapping
 
@@ -28,7 +29,8 @@ def _validate_weights(
             raise TypeError(f"{owner} component names must be strings, got {name!r}")
         if not name:
             raise ValueError(f"{owner} component names must be non-empty")
-        if isinstance(raw, bool) or not isinstance(raw, numbers.Real):
+        # Decimal is not a numbers.Real, but fixed mixtures have always taken it.
+        if isinstance(raw, bool) or not isinstance(raw, (numbers.Real, Decimal)):
             raise TypeError(
                 f"{owner} weight for component '{name}' must be a number, got {raw!r}"
             )
@@ -53,6 +55,10 @@ class MixtureSpec:
     weights: Mapping[str, float]
 
     def __post_init__(self) -> None:
+        if isinstance(self.weights, Mapping):
+            # Keep the weights as validated: a later change to the caller's
+            # mapping must not reach a spec that already reported its mixture.
+            object.__setattr__(self, "weights", dict(self.weights))
         # Eagerly validate so bad specs fail on construction, not on first use.
         # This also populates the cached_property once.
         _ = self.normalized

@@ -216,7 +216,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     "StepMixturePlan breakpoints fall inside a chunk round and are "
                     "averaged over it (StepMixturePlan.describe() lists every "
                     "breakpoint):%s",
-                    _list_blended(blended),
+                    _list_blended(blended, rejected=False),
                 )
         self._last_scheduled_round = -1
         self._final_mixture_checked = False
