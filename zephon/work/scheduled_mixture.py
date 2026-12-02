@@ -220,9 +220,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         survivors = [n for n in cfg.component_order if n not in cfg.redistributing]
         peak = dict.fromkeys(cfg.component_order, 0.0)
         breakpoints = curriculum._curriculum.breakpoints()
-        positions = sorted(
-            {0, *breakpoints, *(p - 1 for p in breakpoints if p > 0)}
-        )
+        positions = sorted({0, *breakpoints, *(p - 1 for p in breakpoints if p > 0)})
         for position in positions:
             weights = curriculum.weights_at(position)
             rates = {

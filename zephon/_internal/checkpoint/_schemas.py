@@ -872,7 +872,9 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
                 )
             elif self.chunk_tokens is None:
                 errors.append("token_carry must be None when chunk_tokens is None")
-            elif type(self.chunk_tokens) is int and self.token_carry >= self.chunk_tokens:
+            elif (
+                type(self.chunk_tokens) is int and self.token_carry >= self.chunk_tokens
+            ):
                 errors.append(
                     f"token_carry={self.token_carry!r} must be less than "
                     f"chunk_tokens={self.chunk_tokens!r}"

@@ -448,10 +448,7 @@ def test_chunk_tokens_redistribution_reads_once_and_restores(cut: int) -> None:
                 name,
                 {
                     0: InMemoryShard(
-                        [
-                            {"text": f"{i:04d}".ljust(n, "x")}
-                            for i in range(4000 // n)
-                        ]
+                        [{"text": f"{i:04d}".ljust(n, "x")} for i in range(4000 // n)]
                     )
                 },
             )
