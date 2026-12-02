@@ -536,6 +536,8 @@
     <span class="c1"># ProcessStageRunner only.  Re-dispatches per crashed seq before</span>
     <span class="c1"># giving up; 0 disables.  In non-deterministic mode an exhausted</span>
     <span class="c1"># seq is dropped instead of failing the pipeline.</span>
+    <span class="c1"># Corrupted shared Linux socketpair queues fail the run regardless of</span>
+    <span class="c1"># this limit.</span>
     <span class="n">max_worker_retries</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">3</span>
 
     <span class="c1"># Where all workers/ranks dump their local state. For multi-node, must be a shared filesystem</span>
