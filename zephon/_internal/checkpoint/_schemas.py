@@ -35,9 +35,13 @@ import types
 import typing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Union, cast, get_args, get_origin
+from typing import Any, ClassVar, TypeAlias, TypeVar, Union, cast, get_args, get_origin
 
 from typing_extensions import Self  # typing.Self is 3.11+; project supports 3.10
+
+_V = TypeVar("_V")
+# Engine checkpoints write integer lane IDs; JSON restores supply string keys.
+_LaneMap: TypeAlias = dict[int, _V] | dict[str, _V]
 
 # ---------------------------------------------------------------------------
 # CheckpointMixin — generic from_dict() via field introspection
@@ -956,19 +960,19 @@ class EngineStateV2(CheckpointMixin):
 
     _COMPONENT: ClassVar[str] = "engine"
     world: dict[str, Any]
-    progress: dict[Any, Any]
-    lane_next_cid: dict[Any, Any]
-    lane_ws_state: dict[Any, Any]
+    progress: _LaneMap[dict[str, int]]
+    lane_next_cid: _LaneMap[int]
+    lane_ws_state: _LaneMap[dict[str, Any]]
     last_round_id: str | None
     checkpoint_reload_count: int
-    inflight: dict[Any, Any]
+    inflight: _LaneMap[dict[int, dict[str, Any]]] | dict[str, dict[str, dict[str, Any]]]
     # work_source is written for debugging and never read back.
     work_source: dict[str, Any] | None
     work_config: dict[str, Any] | None
     rr_next_idx: dict[str, int]
-    replay_cursors: dict[Any, Any]
-    epoch_boundaries: dict[Any, Any]
-    lane_emitted: dict[Any, Any]  # empty = unknown
+    replay_cursors: _LaneMap[Any]
+    epoch_boundaries: _LaneMap[list[int]]
+    lane_emitted: _LaneMap[int]  # empty = unknown
     version: int = 2
 
     def __post_init__(self) -> None:

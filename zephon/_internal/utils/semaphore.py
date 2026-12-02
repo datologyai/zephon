@@ -133,7 +133,7 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new Semaphore.
         """
         ctx = ctx or mp.get_context("spawn")
-        return SafeSemLock(
+        return cls(
             cast(Any, ctx.Semaphore(value)),
             source=source or "SafeSemLock.new_semaphore",
         )
@@ -153,7 +153,7 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new BoundedSemaphore.
         """
         ctx = ctx or mp.get_context("spawn")
-        return SafeSemLock(
+        return cls(
             cast(Any, ctx.BoundedSemaphore(value)),
             source=source or "SafeSemLock.new_bounded_semaphore",
         )
@@ -172,9 +172,7 @@ class SafeSemLock(Generic[T]):
             A SafeSemLock wrapping a new Lock.
         """
         ctx = ctx or mp.get_context("spawn")
-        return SafeSemLock(
-            cast(Any, ctx.Lock()), source=source or "SafeSemLock.new_lock"
-        )
+        return cls(cast(Any, ctx.Lock()), source=source or "SafeSemLock.new_lock")
 
     def _cancel_original_finalizer(self) -> None:
         """Cancel the auto-registered finalizer from the wrapped object."""

@@ -30,7 +30,7 @@ from zephon.types import StreamItem
 
 
 @dataclass
-class _ThreadOperatorState(QueueDrainOperatorState):
+class _ThreadOperatorState(QueueDrainOperatorState[RunnerResult]):
     _instance_queue: queue.Queue[BaseOp] = field(init=False, repr=False)
     input_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] = field(init=False)
     result_queue: _QueueLike[RunnerResult] = field(init=False)

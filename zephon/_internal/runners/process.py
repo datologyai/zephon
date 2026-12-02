@@ -390,7 +390,7 @@ class _ProcessWorkerConfig:
     collect_stats: bool
     ctx_services: dict[str, Any]
     task_queue: _QueueLike[_WorkerCommand]
-    result_queue: _QueueLike[RunnerResult]
+    result_queue: _QueueLike[RunnerResult | _RelaxSignal]
     backpressure: Semaphore | SafeSemLock
     #: Per-operator shared int64 array sized to ``parallelism``.  Each worker
     #: owns slot ``worker_index`` and writes the seq it is currently
@@ -584,7 +584,7 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
 
 
 @dataclass
-class _ProcessOperatorState(QueueDrainOperatorState):
+class _ProcessOperatorState(QueueDrainOperatorState["RunnerResult | _RelaxSignal"]):
     task_queue: _QueueLike[_WorkerCommand] | None = field(init=False, default=None)
     workers: list[BaseProcess] = field(init=False, default_factory=list)
     result_semaphores: list[Semaphore | SafeSemLock] = field(
@@ -642,7 +642,7 @@ class _ProcessOperatorState(QueueDrainOperatorState):
             maxsize=self.queue_capacity
         )
         # note that this is just a temporary q regular queue that we will replace with a proper mp.Queue
-        self.result_queue = queue.Queue[RunnerResult](maxsize=1)
+        self.result_queue = queue.Queue[RunnerResult | _RelaxSignal](maxsize=1)
 
 
 def _close_reader_end(q: Any) -> None:
@@ -1413,7 +1413,7 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
         # never back up against a stuck emit.  Skip the signal.
         if state.deterministic and to_resubmit:
             try:
-                state.result_queue.put(cast(Any, _RelaxSignal(frozenset(to_resubmit))))
+                state.result_queue.put(_RelaxSignal(frozenset(to_resubmit)))
             except ValueError:
                 # Queue closed mid-shutdown.  Pipeline is tearing down;
                 # skipping the signal is the right call.
@@ -1856,7 +1856,7 @@ class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
         queue_label = f"{state.stage_name}:{op_label}"
 
         result_queue = cast(
-            _ClosableQueue[RunnerResult],
+            _ClosableQueue[RunnerResult | _RelaxSignal],
             self._make_ipc_queue(f"result:{queue_label}"),
         )
         state.result_queue = result_queue

@@ -252,7 +252,7 @@ class _RayActorGroup:
         Half-spawned actors are shut down before raising so the group
         doesn't leak handles.
         """
-        refs = [actor.get_node_id.remote() for actor in self.actors]
+        refs: list[Any] = [actor.get_node_id.remote() for actor in self.actors]
         _, pending = ray.wait(
             refs, num_returns=len(refs), timeout=self._PLACEMENT_TIMEOUT_S
         )

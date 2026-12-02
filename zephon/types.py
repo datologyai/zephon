@@ -180,22 +180,22 @@ class SampleCursor:
         )
 
     def __lt__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() < other._cmp_key()
 
     def __le__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() <= other._cmp_key()
 
     def __gt__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() > other._cmp_key()
 
     def __ge__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() >= other._cmp_key()
 

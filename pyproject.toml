@@ -168,6 +168,12 @@ select = [
     "PLE",
     "UP006",
     "F401",
+    "F811",
+    "F822",
+    "F841",
+    "W605",
+    "N804",
+    "N805",
 ]
 extend-safe-fixes = [
     "UP006",
@@ -203,7 +209,7 @@ exclude = [
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D"]
+"tests/*" = ["D", "F811", "F841"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["zephon"]
@@ -220,13 +226,53 @@ exclude = [
     "zephon/_version.py",
 ]
 
+[tool.ty.analysis]
+# Optional dependencies and platform/version-conditional modules that may not
+# be installed in every environment; internal `zephon.*` typos stay errors.
+allowed-unresolved-imports = [
+    "_multiprocessing",
+    "_posixshmem",
+    "array_record.**",
+    "attrs.**",
+    "backports.**",
+    "compression.**",
+    "cramjam.**",
+    "datasets.**",
+    "huggingface_hub.**",
+    "lance.**",
+    "litdata.**",
+    "lz4.**",
+    "obstore.**",
+    "PIL.**",
+    "psutil.**",
+    "pyarrow.**",
+    "pydantic.**",
+    "ray.**",
+    "requests.**",
+    "streaming.**",
+    "tensorflow.**",
+    "tokenizers.**",
+    "torch.**",
+    "torchdata.**",
+    "transformers.**",
+    "urllib3.**",
+    "vortex.**",
+    "wrapt.importer",
+    "zstd.**",
+]
+
 [tool.ty.rules]
-# Optional dependencies (lance, vortex, psutil, tensorflow, etc.) are not always installed.
-import-not-found = "ignore"
 # Matches prior pyright config (reportIncompatibleMethodOverride = "none").
 incompatible-method-override = "ignore"
-# @contextmanager functions annotated -> Iterator[...] trigger deprecation noise.
-deprecated = "ignore"
+
+# Kept solely for overlapping-overload checking (not yet in ty 1.0) and
+# tests/packaging/test_verifytypes.py (--verifytypes).
+[tool.pyright]
+typeCheckingMode = "off"
+include = ["zephon/**"]
+reportMissingImports = "none"
+reportMissingModuleSource = "none"
+reportOverlappingOverload = "error"
 
 # Pytest
 [tool.pytest.ini_options]

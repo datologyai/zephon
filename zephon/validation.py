@@ -229,7 +229,7 @@ def _first_non_stream_item(out: Any) -> tuple[Any, str] | None:
             continue
         if isinstance(item, SampleBatch):
             for j, rec in enumerate(item.records):
-                if not isinstance(rec, SampleRecord):  # pyright: ignore[reportUnnecessaryIsInstance]
+                if not isinstance(rec, SampleRecord):
                     return rec, f"output[{i}].records[{j}]"
             continue
         return item, f"output[{i}]"

@@ -750,7 +750,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                         if isinstance(elem, list):
                             batch = elem
                             for item in batch:
-                                if not isinstance(item, (SampleRecord, SampleBatch)):  # pyright: ignore[reportUnnecessaryIsInstance]
+                                if not isinstance(item, (SampleRecord, SampleBatch)):
                                     raise TypeError(
                                         "Passthrough stage received unsupported element "
                                         + f"{type(item)!r} inside microbatch"

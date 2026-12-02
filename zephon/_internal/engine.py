@@ -681,7 +681,7 @@ class Engine:
         # Augment process-runner stage headers with IPC details
         process_annotations: dict[int, str] = {}
         for idx, runner in enumerate(self._runners):
-            if isinstance(runner, ProcessStageRunner):  # pyright: ignore[reportUnnecessaryIsInstance]
+            if isinstance(runner, ProcessStageRunner):
                 ipc = getattr(runner, "_ipc_batch_size", None)
                 direct = getattr(runner, "_single_op_direct_ipc", False)
                 process_annotations[idx] = (
