@@ -181,7 +181,12 @@ def test_flat_interpolation_returns_its_stored_weight() -> None:
 
 @pytest.mark.parametrize(
     "start,scale,rounds",
-    [(0.1, 3.0, 10), (0.31791893133823645, 0.8327564571490031, 6), (0.7, 0.2, 50)],
+    [
+        (1.0, 2.0, 7),
+        (0.1, 3.0, 10),
+        (0.31791893133823645, 0.8327564571490031, 6),
+        (0.7, 0.2, 50),
+    ],
 )
 def test_max_weight_bounds_proportional_interpolations(
     start: float, scale: float, rounds: int
@@ -196,6 +201,7 @@ def test_max_weight_bounds_proportional_interpolations(
     )
     mixtures = {tuple(schedule.weights_at(r).values()) for r in range(rounds + 2)}
     assert len(mixtures) == 1
+    assert not schedule._varies
     for name in ("a", "b"):
         assert all(
             schedule.weights_at(r)[name] <= schedule.max_weight(name)
@@ -402,6 +408,24 @@ def test_schedules_other_than_mixture_schedule_are_rejected(
 ) -> None:
     with pytest.raises(TypeError, match="schedule must be a MixtureSchedule"):
         _two_dataset_work(100, chunk_size=10, schedule=schedule)
+
+
+def test_proportional_interpolations_size_repeats_like_fixed_weights() -> None:
+    # 1:2 throughout: a fixed 1/3, 2/3 mixture fits datasets of one and two
+    # records in chunks of three, so the schedule must too.
+    schedule = MixtureSchedule(
+        {
+            "alpha": PhaseLinearSchedule([(0, 1.0), (7, 2.0)]),
+            "beta": PhaseLinearSchedule([(0, 2.0), (7, 4.0)]),
+        }
+    )
+    datasets = [_make_dataset("alpha", 1), _make_dataset("beta", 2)]
+    StaticMixtureWorkSource(
+        datasets, {"alpha": 1.0, "beta": 2.0}, chunk_size=3, exhausted_policy="repeat"
+    )
+    ScheduledMixtureWorkSource(
+        datasets, schedule, chunk_size=3, exhausted_policy="repeat"
+    )
 
 
 def test_scheduled_source_has_no_length() -> None:

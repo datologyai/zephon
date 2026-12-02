@@ -370,7 +370,7 @@ class MixtureSchedule:
             normalized = self._mixture_at(position)
             if first is None:
                 first = normalized
-            varies = varies or normalized != first
+            varies = varies or not _same_mixture(normalized, first)
             for name, weight in zip(self._schedules, normalized):
                 peaks[name] = max(peaks[name], weight)
         return peaks, varies
