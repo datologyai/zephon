@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from zephon.ops.accumulators import (
     Accumulator,
     CountingAccumulator,
     PassthroughAccumulator,
+    ReadyBatch,
 )
 from zephon.ops.base import BaseOp, OpContext
 from zephon.ops.traits import OpTraits
@@ -171,6 +173,53 @@ class _IdentityOp(BaseOp):
 
     def process_many(self, elems: list[Any]) -> list[Any]:
         return list(elems)
+
+
+@pytest.mark.parametrize("reads_payload", [False, True], ids=["metadata-only", "reads"])
+def test_process_state_owns_retained_inputs_before_push(reads_payload: bool) -> None:
+    received: list[Any] = []
+
+    class RecordingAccumulator(PassthroughAccumulator[SampleRecord]):
+        @property
+        def reads_payload(self) -> bool:
+            return reads_payload
+
+        def push_many(
+            self, elems: Sequence[SampleRecord]
+        ) -> list[ReadyBatch[SampleRecord]]:
+            received.extend(record.payload for record in elems)
+            return super().push_many(elems)
+
+    class RetainingOp(_IdentityOp):
+        def traits(self) -> OpTraits:
+            return OpTraits(preserves_cursor_order=True, retains_inputs=True)
+
+        def accumulator(
+            self, *, deterministic: bool, ctx: dict[str, Any]
+        ) -> Accumulator[SampleRecord]:
+            return RecordingAccumulator()
+
+    state = process_mod._ProcessOperatorState(
+        node=Node(name="retainer", op=RetainingOp()), deterministic=True, ctx_proto={}
+    )
+    source = torch.arange(8, dtype=torch.int32).share_memory_()
+    record = _mk_record(0)
+    slot = shm_coalesce._TensorSlot("torch.int32", offset=2, shape=(2, 2))
+    record.payload = slot.bind({"torch.int32": source})
+
+    state.enqueue([record])
+
+    (payload,) = received
+    if reads_payload:
+        assert isinstance(payload, torch.Tensor)
+        tensor = payload
+    else:
+        assert isinstance(payload, shm_coalesce._ShmLeafPayload)
+        assert isinstance(payload._descriptor, shm_coalesce._InlineTensorData)
+        assert payload._buffers == {}
+        tensor = payload.resolve_payload()
+    assert not tensor.is_shared()
+    torch.testing.assert_close(tensor, source[2:6].reshape(2, 2))
 
 
 class _ValueMappingOp(BaseOp):

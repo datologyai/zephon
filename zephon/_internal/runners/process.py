@@ -98,6 +98,7 @@ from zephon._internal.utils.shm_coalesce import (
     DEFAULT_PAYLOAD_MEMORY_POLICY,
     MicrobatchEnvelope,
     PayloadMemoryPolicy,
+    own_shared_payloads,
     prepare_microbatch,
 )
 from zephon.observability.config import ExecutionTrackingMode
@@ -642,6 +643,15 @@ class _ProcessOperatorState(QueueDrainOperatorState):
         )
         # note that this is just a temporary q regular queue that we will replace with a proper mp.Queue
         self.result_queue = queue.Queue[RunnerResult](maxsize=1)
+
+    def _own_retained_inputs(self, items: list[RunnerStreamIn]) -> None:
+        # When the accumulator only reads metadata, keep copies inline through
+        # pickling so the worker can resolve them after dequeue.
+        own_shared_payloads(
+            items,
+            for_process_queue=True,
+            reads_payload=self.accumulator_impl.reads_payload,
+        )
 
 
 def _close_reader_end(q: Any) -> None:

@@ -27,6 +27,7 @@ from zephon._internal.stream import (
     resolve_lazy_payloads,
 )
 from zephon._internal.utils.cleanup import cleanup_budget
+from zephon._internal.utils.shm_coalesce import own_shared_payloads
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
 from zephon.ops.accumulators import (
@@ -91,6 +92,7 @@ class BaseOperatorState:
     parallelism: int = field(init=False)
     accumulator_impl: Accumulator[RunnerStreamIn] = field(init=False)
     _preserves_cursor_order: bool = field(init=False)
+    _retains_inputs: bool = field(init=False)
     _stall_on_epoch_boundary: bool = field(init=False)
     _epoch_floor: int | None = field(init=False, default=None)
     _source_exhaustion: dict[int, SourceExhaustion] = field(
@@ -103,6 +105,7 @@ class BaseOperatorState:
     def __post_init__(self) -> None:
         traits = self.node.op.traits()
         self._preserves_cursor_order = bool(traits.preserves_cursor_order)
+        self._retains_inputs = bool(traits.retains_inputs)
         # Batch(drop_last=True) may carry a partial batch across an epoch boundary:
         # checkpoints are cut only after complete batches, and ReplayFilter removes
         # records already delivered before replay reaches Batch. Other operators would
@@ -237,6 +240,22 @@ class BaseOperatorState:
         self._source_exhaustion.clear()
         self._create_accumulator()
 
+    def _own_retained_inputs(self, items: list[RunnerStreamIn]) -> None:
+        own_shared_payloads(items, for_process_queue=False)
+
+    def _push_regular_inputs(
+        self,
+        items: list[RunnerStreamIn],
+        ready: list[tuple[list[RunnerStreamIn], int]],
+    ) -> None:
+        if self._retains_inputs:
+            self._own_retained_inputs(items)
+        if self.accumulator_impl.reads_payload:
+            resolve_lazy_payloads(items)
+        self._update_epoch_floor(items)
+        ready.extend(self.accumulator_impl.push_many(items))
+        self._try_release_stalled_sentinels(ready)
+
     def enqueue(
         self, elems: Sequence[RunnerStreamIn], *, force: bool = False
     ) -> list[tuple[list[RunnerStreamIn], int]]:
@@ -310,12 +329,7 @@ class BaseOperatorState:
             if is_sentinel(e):
                 # Flush preceding regular elements into the accumulator.
                 if pre_sentinel:
-                    if self.accumulator_impl.reads_payload:
-                        resolve_lazy_payloads(pre_sentinel)
-                    self._update_epoch_floor(pre_sentinel)
-                    batches = self.accumulator_impl.push_many(pre_sentinel)
-                    ready.extend(batches)
-                    self._try_release_stalled_sentinels(ready)
+                    self._push_regular_inputs(pre_sentinel, ready)
                     pre_sentinel = []
 
                 # Tombstone chunk ids constrain epoch eviction even though they
@@ -399,12 +413,7 @@ class BaseOperatorState:
 
         # Process remaining regular elements after the last sentinel.
         if pre_sentinel:
-            if self.accumulator_impl.reads_payload:
-                resolve_lazy_payloads(pre_sentinel)
-            self._update_epoch_floor(pre_sentinel)
-            batches = self.accumulator_impl.push_many(pre_sentinel)
-            ready.extend(batches)
-            self._try_release_stalled_sentinels(ready)
+            self._push_regular_inputs(pre_sentinel, ready)
 
         # Force-flush on upstream close.
         if force:
