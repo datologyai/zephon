@@ -585,6 +585,8 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
 
 @dataclass
 class _ProcessOperatorState(QueueDrainOperatorState):
+    SHIPS_PAYLOADS = True
+
     task_queue: _QueueLike[_WorkerCommand] | None = field(init=False, default=None)
     workers: list[BaseProcess] = field(init=False, default_factory=list)
     result_semaphores: list[Semaphore | SafeSemLock] = field(

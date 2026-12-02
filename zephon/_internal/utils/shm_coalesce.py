@@ -121,7 +121,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import optree
 
-from zephon._internal.stream import LazyPayload
+from zephon._internal.stream import LazyPayload, resolve_lazy_payloads
 from zephon._internal.utils.shm import is_shm_error, wait_for_shm_space
 from zephon.types import (
     SampleBatch,
@@ -980,10 +980,16 @@ class _BufferPayload:
         raise RuntimeError("Buffer payload was serialized before preparation finished")
 
 
-def _inline_buffer(source: Any, slot: Any, shared: bool) -> Any:
+def _inline_buffer(
+    source: Any, slot: Any, shared: bool, *, copy_shared: bool = False
+) -> Any:
     if isinstance(slot, _TensorSlot):
+        if shared and copy_shared:
+            source = source.detach().clone().requires_grad_(source.requires_grad)
         return _InlineTensor(source)
     if isinstance(slot, _NdarraySlot) and (shared or not source.flags.writeable):
+        if shared and copy_shared:
+            return _InlineNumpy(source.copy(), writable=slot.writable)
         return _InlineNumpy(source)
     if isinstance(source, memoryview):
         return source.tobytes() if source.readonly else bytearray(source)
@@ -1697,3 +1703,96 @@ def _reconstruct_microbatch_lazy(
             for rec in item.records:
                 rec.payload = bind(rec.payload)
     return skeleton
+
+
+class _InputOwnershipPreparation(_PayloadPreparation):
+    """Reuse payload collection, producing final private leaves immediately."""
+
+    _source_buffers: dict[str, Any]
+
+    def _collect_record_payload(self, payload: Any) -> Any:
+        already_changed = self._needs_payload_replacement
+        self._needs_payload_replacement = False
+        self._source_buffers = {}
+        if isinstance(payload, ShmLazyPayload):
+            self._source_buffers = payload._buffers
+            prepared = _FlatSkeleton(
+                [self._collect_leaf(slot) for slot in payload._slots], payload._spec
+            )
+        elif isinstance(payload, _ShmLeafPayload):
+            self._source_buffers = payload._buffers
+            prepared = self._collect_leaf(payload._descriptor)
+        else:
+            prepared = super()._collect_record_payload(payload)
+        changed = self._needs_payload_replacement
+        self._needs_payload_replacement = already_changed or changed
+        self._source_buffers = {}
+        return prepared if changed else payload
+
+    def _collect_leaf(self, leaf: Any) -> Any:
+        if type(leaf) in _PRIMITIVE_TYPES:
+            return leaf
+        if isinstance(leaf, _StructSlot):
+            inner = leaf.inner_skeleton
+            return _StructSlot(
+                leaf.cls,
+                _FlatSkeleton(
+                    [self._collect_leaf(slot) for slot in inner.slots], inner.spec
+                ),
+            )
+        if isinstance(leaf, _LeafDescriptor):
+            if not leaf.buffer_keys():
+                return leaf
+            # Lists and legacy byte wrappers already copy during restoration.
+            self._needs_payload_replacement = True
+            return _inline_buffer(
+                leaf.restore(self._source_buffers), leaf, shared=True, copy_shared=True
+            )
+        if isinstance(leaf, np.ndarray):
+            # The NumPy reducer can forward dtypes that cannot be coalesced
+            # into a Torch buffer, including structured and datetime arrays.
+            if _shared_numpy_storage(leaf) is not None:
+                self._needs_payload_replacement = True
+                return _InlineNumpy(leaf.copy(), writable=leaf.flags.writeable)
+            return leaf
+        if _is_struct(leaf):
+            already_changed = self._needs_payload_replacement
+            self._needs_payload_replacement = False
+            prepared = super()._collect_leaf(leaf)
+            if self._needs_payload_replacement:
+                return prepared
+            self._needs_payload_replacement = already_changed
+            return leaf
+        value = _describe_buffer(leaf)
+        if value is None or not value.source_is_shared:
+            return leaf
+        self._needs_payload_replacement = True
+        return _inline_buffer(leaf, value.slot, shared=True, copy_shared=True)
+
+
+def own_shared_payloads(items: list[Any], *, lazy: bool = True) -> None:
+    """Detach supported shared inputs before an accumulator retains them.
+
+    Copy shared leaves independently, including forwarded storage, just as fresh
+    transport preparation does; overlapping leaf aliases are not preserved.
+    Private payloads and unsupported values remain unchanged. Collection finishes
+    before replacement so a failed copy leaves every input record intact.
+
+    Keep private tensor copies in inline descriptors across process dispatch.
+    Local runners can materialize them immediately with ``lazy=False``.
+    """
+    if _get_torch() is None:
+        return
+    preparation = _InputOwnershipPreparation.collect(
+        items, DEFAULT_PAYLOAD_MEMORY_POLICY
+    )
+    preparation.replace_record_payloads()
+    _reconstruct_microbatch_lazy(items, {})
+    if not lazy:
+        resolve_lazy_payloads(
+            [
+                record
+                for record, _ in preparation._record_payloads
+                if isinstance(record.payload, (ShmLazyPayload, _ShmLeafPayload))
+            ]
+        )

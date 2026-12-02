@@ -10,6 +10,7 @@ def test_optraits_defaults() -> None:
     assert t.calibration_replayable is False
     assert t.parallelism == 1
     assert t.batch_shape_sensitive is False
+    assert t.retains_inputs is False
 
 
 def test_optraits_requires_preserves_cursor_order() -> None:
