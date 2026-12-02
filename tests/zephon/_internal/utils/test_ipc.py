@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import os
 import socket
+import struct
 import threading
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
@@ -154,6 +155,107 @@ def test_native_reader_rejects_unsupported_frame_types(marker: int) -> None:
     finally:
         reader.close()
         writer.close()
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_short_header_finishes_the_owned_frame(extended):
+    reader, writer = ipc.socketpair_connections()
+    seen = threading.Event()
+    error = []
+    expected = b"x" * 190000
+    header = (
+        struct.pack("!iQ", -1, len(expected))
+        if extended
+        else struct.pack("!i", len(expected))
+    )
+
+    class Observed:
+        def gettimeout(self):
+            return reader.socket.gettimeout()
+
+        def fileno(self):
+            return reader.fileno()
+
+        def recv(self, size, flags=0):
+            data = reader.socket.recv(size, flags)
+            if not seen.is_set():
+                assert data == header[:1]
+                seen.set()
+            return data
+
+    def finish():
+        try:
+            assert seen.wait(4)
+            writer.socket.sendall(header[1:])
+            writer.socket.sendall(expected)
+        except BaseException as e:
+            error.append(e)
+        finally:
+            writer.close()
+
+    writer.socket.sendall(header[:1])
+    sender = threading.Thread(target=finish)
+    sender.start()
+    try:
+        assert (
+            ipc.read_frame(Observed(), nonblocking_start=True, connection=reader)
+            == expected
+        )
+    finally:
+        reader.close()
+        sender.join(5)
+    assert not error and not sender.is_alive()
+
+
+def test_large_pickle_buffer_excludes_outstanding_frames_and_stale_bytes():
+    payload = b"x" * (256 * 1024)
+    reader, writer = socket.socketpair()
+
+    def send():
+        try:
+            for data in (payload, b"y" * len(payload), b"z" * (len(payload) // 2)):
+                encoded = ForkingPickler.dumps(data)
+                writer.sendall(ipc._LENGTH.pack(len(encoded)))
+                writer.sendall(encoded)
+        finally:
+            writer.close()
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    try:
+        # Keep the first frame checked out across a second read, as can happen
+        # when rebuilding an object calls get() recursively on the same thread.
+        def read():
+            frame = ipc.read_frame(
+                reader,
+                fd_frame=lambda sock: pytest.fail("unexpected FD"),
+                reuse_buffer=True,
+            )
+            assert isinstance(frame, ipc.BufferedPickle)
+            return frame
+
+        first = read()
+        second = read()
+        assert second.decode() == b"y" * len(payload)
+        third = read()
+        assert third.decode() == b"z" * (len(payload) // 2)
+        assert first.decode() == payload
+    finally:
+        reader.close()
+        thread.join(5)
+
+
+def test_partial_large_pickle_is_a_transport_failure():
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(ipc._LENGTH.pack(256 * 1024) + b"partial")
+        writer.shutdown(socket.SHUT_WR)
+        with pytest.raises(ipc.QueueTransportError, match="inside a message"):
+            ipc.read_frame(
+                reader,
+                fd_frame=lambda sock: pytest.fail("unexpected FD"),
+                reuse_buffer=True,
+            )
 
 
 @pytest.mark.parametrize("truncate", [False, True])

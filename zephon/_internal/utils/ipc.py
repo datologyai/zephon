@@ -18,11 +18,12 @@ import socket
 import struct
 import sys
 import termios
+import threading
 from multiprocessing.connection import Connection
+from multiprocessing.reduction import ForkingPickler
 from typing import TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
-    import threading
     from collections.abc import Callable
 
     from zephon._internal.utils.fd_transport import ReceivedMessage
@@ -66,6 +67,46 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
     return b"".join(chunks)
 
 
+# Each reading thread caches at most one idle bytearray across all its queues.
+_MIN_REUSE_BYTES = 128 * 1024
+_MAX_REUSE_BYTES = 2 * 1024 * 1024
+_read_buffers = threading.local()
+
+
+class BufferedPickle:
+    """Read one ordinary pickle into a reusable bytearray owned by the reading thread.
+
+    The frame keeps the bytearray until decode() finishes. A nested queue read
+    during unpickling must use a different buffer.
+    """
+
+    def __init__(self, sock: socket.socket, size: int) -> None:
+        buffer: bytearray | None = getattr(_read_buffers, "available", None)
+        _read_buffers.available = None
+        if buffer is None or len(buffer) < size:
+            buffer = bytearray(size)
+        self._data = memoryview(buffer)[:size]
+        offset = 0
+        # Receive directly into the reusable storage to avoid a fresh bytes allocation.
+        # Even with MSG_WAITALL a read can be short, so fill the remaining slice.
+        while offset < size:
+            received = sock.recv_into(
+                self._data[offset:], size - offset, socket.MSG_WAITALL
+            )
+            if not received:
+                raise QueueTransportError("Queue ended inside a message")
+            offset += received
+
+    def decode(self) -> object:
+        """Return the buffer only after user reducers and any nested get() finish."""
+        try:
+            return ForkingPickler.loads(self._data)
+        finally:
+            buffer = self._data.obj
+            self._data.release()
+            _read_buffers.available = buffer
+
+
 @overload
 def read_frame(
     sock: socket.socket,
@@ -83,7 +124,8 @@ def read_frame(
     nonblocking_start: bool = False,
     connection: Connection | None = None,
     fd_frame: Callable[[socket.socket], ReceivedMessage],
-) -> bytes | ReceivedMessage | None: ...
+    reuse_buffer: bool = False,
+) -> bytes | BufferedPickle | ReceivedMessage | None: ...
 
 
 def read_frame(
@@ -92,12 +134,15 @@ def read_frame(
     nonblocking_start: bool = False,
     connection: Connection | None = None,
     fd_frame: Callable[[socket.socket], ReceivedMessage] | None = None,
-) -> bytes | ReceivedMessage | None:
+    reuse_buffer: bool = False,
+) -> bytes | BufferedPickle | ReceivedMessage | None:
     """Read one native frame, optionally delegating an FD extension to its decoder.
 
     nonblocking_start returns None only if the first read consumes no bytes.
     After any progress the reader must finish the frame or fail the stream;
     returning an empty-queue result would lose the next frame boundary.
+    reuse_buffer allows an ordinary pickle in the reuse size range to be
+    returned as a BufferedPickle. Its caller must decode it to recycle the buffer.
     """
     flags = socket.MSG_DONTWAIT if nonblocking_start else 0
     if connection is not None and sock.gettimeout() is None:
@@ -113,8 +158,12 @@ def read_frame(
             raise QueueTransportError("Queue ended inside a message")
         if (
             len(prefix) == 4
-            and 0 <= _LENGTH.unpack(prefix)[0] <= _MAX_CONNECTION_READ_BYTES
+            and 0 <= (size := _LENGTH.unpack(prefix)[0]) <= _MAX_CONNECTION_READ_BYTES
         ):
+            if reuse_buffer and _MIN_REUSE_BYTES <= size <= _MAX_REUSE_BYTES:
+                # The peek left the header on the socket. Consume it before the body.
+                _read_exact(sock, 4)
+                return BufferedPickle(sock, size)
             try:
                 return connection.recv_bytes()
             except EOFError as exc:
@@ -141,6 +190,9 @@ def read_frame(
         size = struct.unpack("!Q", _read_exact(sock, 8))[0]
     if size < 0 or size > sys.maxsize:
         raise QueueTransportError("Invalid queue frame length")
+    # The header has been consumed, so either reader starts at the body.
+    if reuse_buffer and _MIN_REUSE_BYTES <= size <= _MAX_REUSE_BYTES:
+        return BufferedPickle(sock, size)
     return _read_exact(sock, size)
 
 
