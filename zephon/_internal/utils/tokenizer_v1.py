@@ -155,6 +155,11 @@ class TokenizerV1:
     def pad_token_id(self) -> int | None:
         return self._ids.get(self.pad_token)
 
+    @property
+    def padding_side(self) -> str:
+        """The saved padding direction, ``"left"`` or ``"right"``."""
+        return self._padding_side
+
     def __getstate__(self) -> dict[str, Any]:
         # Released v1 pickles can change IDs; rebuild from the captured JSON.
         return {**vars(self), "_tokenizer": None}
