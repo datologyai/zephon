@@ -786,6 +786,7 @@ _ShmBytes = _make_shm_bytes_class(sys.version_info[:3])
 # pytree-based leaf collection
 # ---------------------------------------------------------------------------
 _PRIMITIVE_TYPES = (int, float, str, bool, type(None))
+_PRIMITIVE_TYPE_SET = frozenset(_PRIMITIVE_TYPES)
 
 
 def _is_leaf(obj: Any) -> bool:
@@ -1702,6 +1703,32 @@ def _reconstruct_microbatch_lazy(
     return skeleton
 
 
+@dataclass(slots=True)
+class _OwnedSequenceSlot(_LeafDescriptor):
+    """An opaque sequence with deferred replacements at specific indices."""
+
+    items: list[Any]
+    deferred: list[int]
+    as_tuple: bool
+
+    def __reduce__(self) -> tuple:
+        return type(self), (self.items, self.deferred, self.as_tuple)
+
+    def nbytes(self, buffers: dict[str, Any]) -> int:
+        return _slots_nbytes(self.items, buffers)
+
+    def restore(self, buffers: dict[str, Any]) -> Any:
+        items = self.items.copy()
+        for index in self.deferred:
+            value = items[index]
+            items[index] = (
+                value.restore(buffers)
+                if isinstance(value, _LeafDescriptor)
+                else value.resolve_payload()
+            )
+        return tuple(items) if self.as_tuple else items
+
+
 class _InputOwnershipPreparation(_PayloadPreparation):
     """Copy shared leaves while keeping the payload's structure deferred."""
 
@@ -1710,6 +1737,7 @@ class _InputOwnershipPreparation(_PayloadPreparation):
         self._copy_tensor_slots_as_bytes = copy_tensor_slots_as_bytes
         self._source_buffers: dict[str, Any] = {}
         self._byte_views: dict[int, tuple[np.ndarray, int]] = {}
+        self._open_sequences: dict[int, bool] | None = None
 
     def _collect_record_payload(self, payload: Any) -> Any:
         already_changed = self._needs_payload_replacement
@@ -1784,6 +1812,13 @@ class _InputOwnershipPreparation(_PayloadPreparation):
                     copy if leaf.flags.writeable else _InlineNumpy(copy, writable=False)
                 )
             return leaf
+        leaf_type = type(leaf)
+        if leaf_type is list or leaf_type is tuple:
+            # A scalar at each end is enough for transport to leave a sequence
+            # opaque. At retention time, check for shared values in the middle.
+            if _PRIMITIVE_TYPE_SET.issuperset(map(type, leaf)):
+                return leaf
+            return self._collect_opaque_sequence(leaf)
         if _is_struct(leaf):
             already_changed = self._needs_payload_replacement
             self._needs_payload_replacement = False
@@ -1797,6 +1832,53 @@ class _InputOwnershipPreparation(_PayloadPreparation):
             return leaf
         self._needs_payload_replacement = True
         return _inline_buffer(leaf, value.slot, shared=True, copy_shared=True)
+
+    def _collect_opaque_sequence(self, sequence: list[Any] | tuple[Any, ...]) -> Any:
+        open_sequences = self._open_sequences
+        if open_sequences is None:
+            open_sequences = self._open_sequences = {}
+        identity = id(sequence)
+        if identity in open_sequences:
+            # Optree works with trees. Preserve a cyclic sequence as supplied.
+            open_sequences[identity] = True
+            return sequence
+
+        # Visit only non-scalar children. Copy the sequence once, on the first
+        # replacement, and record just the indices that the worker must resolve.
+        already_changed = self._needs_payload_replacement
+        items: list[Any] | None = None
+        deferred: list[int] = []
+        open_sequences[identity] = False
+        try:
+            for index, item_type in enumerate(map(type, sequence)):
+                if item_type in _PRIMITIVE_TYPE_SET:
+                    continue
+                value = sequence[index]
+                if isinstance(value, dict):
+                    self._needs_payload_replacement = False
+                    tree = self._collect_tree(value)
+                    if not self._needs_payload_replacement:
+                        continue
+                    replacement = tree.bind({})
+                else:
+                    replacement = self._collect_leaf(value)
+                    if replacement is value:
+                        continue
+                if items is None:
+                    items = list(sequence)
+                items[index] = replacement
+                if isinstance(replacement, (_LeafDescriptor, LazyPayload)):
+                    deferred.append(index)
+        finally:
+            cyclic = open_sequences.pop(identity)
+        if items is None or cyclic:
+            self._needs_payload_replacement = already_changed
+            return sequence
+        self._needs_payload_replacement = True
+        as_tuple = type(sequence) is tuple
+        if deferred:
+            return _OwnedSequenceSlot(items, deferred, as_tuple)
+        return tuple(items) if as_tuple else items
 
 
 def own_shared_payloads(

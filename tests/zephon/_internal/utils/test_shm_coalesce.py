@@ -2753,6 +2753,58 @@ def test_coalesced_tensor_slots_copy_distinct_ranges_to_wire_bytes() -> None:
         assert not actual.is_shared()
 
 
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("payload_form", ["root", "nested", "lazy"])
+@pytest.mark.parametrize("for_process_queue", [False, True], ids=["local", "process"])
+def test_input_ownership_copies_shared_values_in_opaque_sequences(
+    container: type[list] | type[tuple], payload_form: str, for_process_queue: bool
+) -> None:
+    storage = torch.arange(128, dtype=torch.int32).share_memory_()
+    array = shm_coalesce._shared_numpy_view(storage)[7:9]
+    array.flags.writeable = False
+    mixed = container((0, storage[2:4], {"nested": [None, array, True]}, 0))
+    if payload_form == "lazy":
+        records = _round_trip(
+            _prepare({"other": torch.arange(4), "mixed": mixed}, torch.arange(4))
+        )
+        assert isinstance(records[0].payload, ShmLazyPayload)
+        assert any(type(slot) is container for slot in records[0].payload._slots)
+    else:
+        payload = mixed if payload_form == "root" else {"mixed": mixed}
+        records = [SampleRecord(_meta(0), payload)]
+
+    shm_coalesce.own_shared_payloads(records, for_process_queue=for_process_queue)
+    if for_process_queue:
+        records = _round_trip(records)
+        resolve_lazy_payloads(records)
+
+    payload = records[0].payload
+    result = payload if payload_form == "root" else payload["mixed"]
+    assert type(result) is container
+    assert result[0] == result[-1] == 0
+    tensor = result[1]
+    assert not tensor.is_shared()
+    torch.testing.assert_close(tensor, torch.tensor([2, 3], dtype=torch.int32))
+    nested = result[2]["nested"]
+    assert nested[0] is None and nested[2] is True
+    actual_array = nested[1]
+    assert shm_coalesce._shared_numpy_storage(actual_array) is None
+    assert not actual_array.flags.writeable
+    np.testing.assert_array_equal(actual_array, [7, 8])
+
+
+def test_input_ownership_preserves_opaque_cyclic_sequence() -> None:
+    shared = torch.arange(8).share_memory_()
+    payload: list[Any] = [0, None, shared[:1], 0]
+    payload[1] = payload
+    record = SampleRecord(_meta(0), payload)
+
+    shm_coalesce.own_shared_payloads([record])
+
+    assert record.payload is payload
+    assert record.payload[1] is payload
+
+
 @pytest.mark.parametrize("kind", ["numpy", "torch"])
 def test_reused_storage_is_detached_and_leaf_copies_are_independent(kind: str) -> None:
     storage = torch.arange(32).share_memory_()
