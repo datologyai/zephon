@@ -374,6 +374,15 @@ def test_workchunk_state_dict_roundtrip_preserves_components_and_seed():
     assert restored._component_order == chunk._component_order
 
 
+def test_workchunk_state_dict_preserves_target_mixture_exactly():
+    # Normalizing 1/6, 4/6, 1/6 again rounds each weight down by an ulp.
+    chunk = WorkChunk(
+        components={"A": make_ids(0, 0, 1)}, target_mixture={"A": 1, "B": 4, "C": 1}
+    )
+    restored = WorkChunk.from_state(chunk.state_dict())
+    assert restored.target_mixture == chunk.target_mixture
+
+
 def test_workchunk_state_dict_preserves_none_seed():
     chunk = WorkChunk(components={"A": make_ids(0, 0, 1)}, seed=None)
     state = chunk.state_dict()
