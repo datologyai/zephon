@@ -85,7 +85,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         self,
         datasets: list[Dataset],
         schedule: MixtureSchedule | StepMixturePlan,
-        chunk_size: int = 16384,
+        chunk_size: int | None = None,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,

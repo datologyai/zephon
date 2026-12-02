@@ -242,9 +242,9 @@ def _build(
     }
     if api in SINGLE_PASS_APIS and datasets is _default_datasets:
         datasets = _single_pass_datasets
-    work_source = ScheduledMixtureWorkSource(
-        datasets(), _schedule(api), chunk_size=CHUNK_SIZE, **work_kwargs
-    )
+    if "chunk_tokens" not in work_kwargs:
+        work_kwargs["chunk_size"] = CHUNK_SIZE
+    work_source = ScheduledMixtureWorkSource(datasets(), _schedule(api), **work_kwargs)
     pipe = ops(Pipeline(work_source))
     if batch is not None:
         pipe = pipe.batch(batch)

@@ -179,8 +179,8 @@ than a round of short ones, and phases of equal length in rounds hold unequal to
 volumes. Set `chunk_tokens` to make every chunk an estimated token budget instead: a chunk
 draws records until it reaches the budget, and its overshoot comes off the next chunk.
 Rounds then carry about the same number of estimated tokens, so a phase boundary at round
-`r` falls at about the same fraction of the run's tokens whichever dataset leads. With `chunk_tokens`,
-`chunk_size` no longer bounds a chunk's record count.
+`r` falls at about the same fraction of the run's tokens whichever dataset leads. `chunk_tokens` replaces
+`chunk_size`, and must be at least the estimated token count of the longest record.
 
 ```python
 def lead(name):

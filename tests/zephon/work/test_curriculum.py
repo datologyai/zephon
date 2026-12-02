@@ -511,6 +511,23 @@ def test_chunk_tokens_validation() -> None:
             chunk_tokens=True,
             token_estimation=TokenEstimation(primer=1.0),
         )
+    with pytest.raises(ValueError, match="chunk_size or chunk_tokens, not both"):
+        ScheduledMixtureWorkSource(
+            datasets,
+            schedule,
+            chunk_size=32,
+            chunk_tokens=1000,
+            token_estimation=TokenEstimation(primer=1.0),
+        )
+    # Each record costs several tokens, so one draw alone overshoots a budget of 2.
+    work = ScheduledMixtureWorkSource(
+        datasets,
+        schedule,
+        chunk_tokens=2,
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    with pytest.raises(ValueError, match="largest estimated record cost"):
+        work.prime()
 
 
 def test_peak_shares_checks_position_before_step_jump() -> None:

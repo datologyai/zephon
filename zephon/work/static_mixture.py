@@ -38,6 +38,8 @@ from zephon.work.token_estimation import (
 )
 
 _GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15  # Used to decorrelate derived seeds.
+# chunk_size when neither chunk_size nor chunk_tokens is given.
+_DEFAULT_CHUNK_SIZE = 16384
 
 #: Multiplier applied to the largest shard when ``shuffle_block_size="auto"``.
 _AUTO_BLOCK_SIZE_FACTOR = 8
@@ -1972,7 +1974,7 @@ class TokenAwareStrategy(AllocationStrategy):
         budget = (
             float(cfg.chunk_size)
             if chunk_tokens is None
-            else max(1.0, chunk_tokens - self._token_carry)
+            else chunk_tokens - self._token_carry
         )
         drawn_budget = 0.0
         early_stop = False
@@ -2009,11 +2011,10 @@ class TokenAwareStrategy(AllocationStrategy):
             best = rr.charge_and_select(best, sample_cost)
 
         if chunk_tokens is not None:
-            self._token_carry = (
-                0.0
-                if early_stop
-                else min(max(0.0, drawn_budget - budget), float(chunk_tokens - 1))
-            )
+            self._token_carry = 0.0 if early_stop else drawn_budget - budget
+            # The loop stops on the draw that crosses the budget, and
+            # validate_chunk_tokens() keeps every draw within chunk_tokens.
+            assert 0.0 <= self._token_carry < chunk_tokens
 
         # Checkpoint validation requires deficit keys for retired components too.
         self._deficits.update(zip(order, rr.deficits))
@@ -2120,6 +2121,23 @@ class TokenAwareStrategy(AllocationStrategy):
         }
         total = sum(raw.values())
         return {name: value / total for name, value in raw.items()}
+
+    def validate_chunk_tokens(self) -> None:
+        """Reject a ``chunk_tokens`` budget that one record could overshoot by itself."""
+        chunk_tokens = self._config.chunk_tokens
+        if chunk_tokens is None or not self.is_primed:
+            return
+        costs = self._ensure_cost_table()
+        for name in self._config.component_order:
+            largest = costs.max_cost(name)
+            if largest > chunk_tokens:
+                raise ValueError(
+                    f"chunk_tokens={chunk_tokens} is smaller than the largest "
+                    f"estimated record cost of dataset {name!r} "
+                    f"({largest:.1f} tokens); the overshoot could not be carried "
+                    f"into the next chunk. Use a chunk_tokens of at least "
+                    f"{math.ceil(largest)}."
+                )
 
     def validate_liveness(self, cursors: dict[str, _DatasetCursor]) -> None:
         """Reject repeat datasets that are clearly too small for token draws."""
@@ -2322,7 +2340,7 @@ class _MixtureWorkSource(WorkSource):
         self,
         datasets: list[Dataset],
         mixture: MixtureSpec,
-        chunk_size: int = 16384,
+        chunk_size: int | None = None,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,
@@ -2335,6 +2353,13 @@ class _MixtureWorkSource(WorkSource):
         token_estimation: TokenEstimation | None = None,
         chunk_tokens: int | None = None,
     ) -> None:
+        if chunk_size is not None and chunk_tokens is not None:
+            raise ValueError(
+                "Pass chunk_size or chunk_tokens, not both: with chunk_tokens a "
+                "chunk holds as many records as its token budget needs."
+            )
+        if chunk_size is None:
+            chunk_size = _DEFAULT_CHUNK_SIZE
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         if chunk_tokens is not None:
@@ -2739,6 +2764,8 @@ class _MixtureWorkSource(WorkSource):
             pre_tokenize_replay=pre_tokenize_replay,
             mp_context=mp_context,
         )
+        if isinstance(self._strategy, TokenAwareStrategy):
+            self._strategy.validate_chunk_tokens()
         self._validate_mixture()
         self._recompute_total_samples()
 
@@ -3180,19 +3207,20 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
     (see :meth:`_lane_for_chunk`); ``"modulo"`` is plain
     ``g % canonical_replicas`` and reproduces pre-fix routing.
 
-    ``chunk_tokens`` (requires ``token_estimation``) sizes each chunk by an
-    estimated token budget instead of a record count: a chunk draws until it
-    reaches the budget, and the overshoot is subtracted from the next chunk's
-    budget, so chunks average ``chunk_tokens`` tokens. ``chunk_size`` then no
-    longer bounds how many records a chunk holds. A chunk cut short by a
-    redistributing dataset running dry carries no overshoot forward.
+    ``chunk_tokens`` (requires ``token_estimation``) replaces ``chunk_size``:
+    each chunk is an estimated token budget instead of a record count. A
+    chunk draws until it reaches the budget, and the overshoot is subtracted
+    from the next chunk's budget, so chunks average ``chunk_tokens`` tokens.
+    It must be at least the largest estimated cost of a single record. A
+    chunk cut short by a redistributing dataset running dry carries no
+    overshoot forward.
     """
 
     def __init__(
         self,
         datasets: list[Dataset],
         mixture: MixtureSpec | Mapping[str, float],
-        chunk_size: int = 16384,
+        chunk_size: int | None = None,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,
