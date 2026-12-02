@@ -99,7 +99,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         chunk_tokens: int | None = None,
     ) -> None:
         names = tuple(ds.name for ds in datasets)
-        if isinstance(schedule, StepMixturePlan):
+        # Exact types: a subclass could train on weights other than the ones the
+        # repeat guard checked and the checkpoint stored.
+        if type(schedule) is StepMixturePlan:
             if token_estimation is not None or chunk_tokens is not None:
                 raise ValueError(
                     "A StepMixturePlan does not support token_estimation or chunk_tokens: "
@@ -110,7 +112,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             # Placeholder weights: the compiled plan replaces them from the
             # first chunk and is checked for liveness when it is compiled.
             peaks = schedule.peak_proportions
-        elif isinstance(schedule, MixtureSchedule):
+        elif type(schedule) is MixtureSchedule:
             if set(schedule.component_names) != set(names):
                 raise ValueError(
                     "MixtureSchedule components must match work source dataset "
