@@ -1280,6 +1280,21 @@ def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
     assert plan.peak_proportions == pytest.approx({"a": 1.4 / 2.4, "b": 100 / 101.5})
 
 
+def test_interpolation_to_zero_into_a_jump_compiles() -> None:
+    # Extended to step 5, a's interpolation and b's held 0 total 0, but every
+    # step of the plan has a positive total.
+    plan = StepMixturePlan(
+        schedules={
+            "a": PhaseLinearSchedule([(0, 1.0), (5, 0.0)]),
+            "b": PhaseConstantSchedule([(0, 0.0), (5, 1.0)]),
+        },
+        total_steps=20,
+    )
+    compiled = plan._compile(samples_per_step=4, chunk_size=4, canonical_replicas=1)
+    assert compiled.weights_at(4) == {"a": 1.0, "b": 0.0}
+    assert compiled.weights_at(5) == {"a": 0.0, "b": 1.0}
+
+
 def _random_plan(rng: random.Random, policy: str) -> StepMixturePlan:
     schedules: dict[str, Any] = {}
     for name in ("a", "b", "c"):
