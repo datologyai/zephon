@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from zephon.work.mixture import MixtureSpec
@@ -65,3 +67,16 @@ def test_empty_weights_raise() -> None:
         ValueError, match="MixtureSpec must contain at least one component"
     ):
         MixtureSpec({})
+
+
+def test_decimal_weights_are_accepted() -> None:
+    spec = MixtureSpec({"alpha": Decimal("1"), "beta": Decimal("3")})
+    assert spec.normalized == {"alpha": 0.25, "beta": 0.75}
+
+
+def test_spec_keeps_the_weights_it_validated() -> None:
+    raw = {"alpha": 1, "beta": 1}
+    spec = MixtureSpec(raw)
+    raw["alpha"] = 9
+    assert spec.weights == {"alpha": 1, "beta": 1}
+    assert spec.normalized == {"alpha": 0.5, "beta": 0.5}
