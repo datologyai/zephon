@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import numbers
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -254,12 +254,15 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
-def _normalize(raw: Sequence[float], *, position: int, unit: str) -> tuple[float, ...]:
-    try:
-        # fsum: plain float sum() rounds differently from Python 3.12 on.
-        total = math.fsum(raw)
-    except OverflowError:
-        total = math.inf
+def _normalize(
+    raw: Sequence[float], *, order: Sequence[int], position: int, unit: str
+) -> tuple[float, ...]:
+    # Left to right in ``order`` (component names sorted), exactly as a compiled
+    # step plan sums its rows, so both units give the same mixture bit for bit.
+    # sum() compensates from Python 3.12 on and numpy sums pairwise.
+    total = 0.0
+    for index in order:
+        total += raw[index]
     if not math.isfinite(total) or total <= 0.0:
         raise ValueError(
             f"mixture weights at {unit} position {position} must have a positive "
@@ -297,10 +300,13 @@ class _Curriculum:
     varies: bool = field(init=False, compare=False)
     held: Mapping[int, tuple[float, ...]] = field(init=False, compare=False)
     _breakpoints: tuple[int, ...] = field(init=False, compare=False, repr=False)
+    sum_order: tuple[int, ...] = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         merged = {0}.union(*(_breakpoint_positions(s) for s in self.schedules))
         object.__setattr__(self, "_breakpoints", tuple(sorted(merged)))
+        order = sorted(range(len(self.names)), key=self.names.__getitem__)
+        object.__setattr__(self, "sum_order", tuple(order))
         object.__setattr__(self, "held", self._find_held_segments())
         peaks, varies = self._scan()
         object.__setattr__(self, "peaks", peaks)
@@ -309,6 +315,7 @@ class _Curriculum:
     def normalized_at(self, position: int) -> tuple[float, ...]:
         return _normalize(
             [schedule.value(position) for schedule in self.schedules],
+            order=self.sum_order,
             position=position,
             unit=self.unit,
         )
@@ -338,8 +345,8 @@ class _Curriculum:
         if start == end:
             return True
         return _same_mixture(
-            _normalize(start, position=left, unit=self.unit),
-            _normalize(end, position=last, unit=self.unit),
+            _normalize(start, order=self.sum_order, position=left, unit=self.unit),
+            _normalize(end, order=self.sum_order, position=last, unit=self.unit),
         )
 
     def _find_held_segments(self) -> dict[int, tuple[float, ...]]:
@@ -348,14 +355,22 @@ class _Curriculum:
         Normalizing each position separately can round an interior position of
         a constant segment above :attr:`peaks`; every position of the segment
         uses this mixture instead. The segment after the last breakpoint never
-        changes.
+        changes. A constant segment with the same mixture as the constant
+        segment before it reuses that mixture, so rounding cannot make a
+        mixture that holds across a breakpoint look like a change.
         """
+        held: dict[int, tuple[float, ...]] = {}
+        previous: tuple[float, ...] | None = None
         starts = self._breakpoints
-        return {
-            left: self.normalized_at(left)
-            for left, right in zip(starts, (*starts[1:], None))
-            if right is None or self.is_constant_between(left, right)
-        }
+        for left, right in zip(starts, (*starts[1:], None)):
+            if right is not None and not self.is_constant_between(left, right):
+                previous = None
+                continue
+            mixture = self.normalized_at(left)
+            if previous is not None and _same_mixture(previous, mixture):
+                mixture = previous
+            held[left] = previous = mixture
+        return held
 
     def _scan(self) -> tuple[tuple[float, ...], bool]:
         """Each component's peak normalized weight, and whether any weight changes."""
@@ -644,8 +659,8 @@ _LISTED_BOUNDARIES = 10
 _STEP_BLOCK = 1 << 15
 
 
-def _list_blended(blended: Sequence[_BlendedBoundary]) -> str:
-    shown = [b.describe() for b in blended[:_LISTED_BOUNDARIES]]
+def _list_blended(blended: Sequence[_BlendedBoundary], *, rejected: bool) -> str:
+    shown = [b.describe(rejected=rejected) for b in blended[:_LISTED_BOUNDARIES]]
     if len(blended) > _LISTED_BOUNDARIES:
         shown.append(f"... and {len(blended) - _LISTED_BOUNDARIES} more")
     return "".join(f"\n  {line}" for line in shown)
@@ -680,9 +695,9 @@ class StepMixturePlan:
 
     def __init__(
         self,
-        phases: _Phases | None = None,
-        *,
         schedules: Mapping[str, _Schedule | float] | None = None,
+        *,
+        phases: _Phases | None = None,
         total_steps: int,
         on_misaligned_breakpoint: _MisalignedPolicy = "split",
     ) -> None:
@@ -779,9 +794,10 @@ class StepMixturePlan:
                     )
         else:
             blended = {b.step: b for b in self._blended_boundaries(**layout_args)}
+            rejected = self._policy == "error"
             for step in self._breakpoint_steps():
                 if step in blended:
-                    lines.append(f"  {blended[step].describe()}")
+                    lines.append(f"  {blended[step].describe(rejected=rejected)}")
                 else:
                     chunk_round = step * global_batch_size // per_round
                     lines.append(
@@ -860,15 +876,21 @@ class StepMixturePlan:
     def _neighbours(self, step: int) -> tuple[int, int]:
         """Open bounds on moving ``step`` without passing its own components' breakpoints."""
         lower, upper = -1, self._total_steps
+        ends_only_interpolations = True
         for schedule in self._curriculum.schedules:
             positions = _breakpoint_positions(schedule)
-            if step not in positions:
+            index = bisect_left(positions, step)
+            if index == len(positions) or positions[index] != step:
                 continue
-            index = positions.index(step)
             if index:
                 lower = max(lower, positions[index - 1])
             if index + 1 < len(positions):
                 upper = min(upper, positions[index + 1])
+            elif not isinstance(schedule, PhaseLinearSchedule):
+                ends_only_interpolations = False
+        if upper == self._total_steps and ends_only_interpolations:
+            # As the constructor allows, an interpolation may end at total_steps.
+            upper += 1
         return lower, upper
 
     def _blended_boundaries(
@@ -924,7 +946,7 @@ class StepMixturePlan:
                 raise ValueError(
                     "StepMixturePlan: these breakpoints fall inside a chunk round. "
                     "Move them to an aligned step, or set on_misaligned_breakpoint "
-                    "to 'split' or 'warn':" + _list_blended(blended)
+                    "to 'split' or 'warn':" + _list_blended(blended, rejected=True)
                 )
         layout = self._layout(
             samples_per_step=samples_per_step,
@@ -946,14 +968,15 @@ class StepMixturePlan:
 
         A constant segment is one piece; a varying segment has one piece per
         step, normalized on its own because normalized ratios of independent
-        interpolations are not linear.
+        interpolations are not linear. Each step gets exactly the mixture a
+        :class:`MixtureSchedule` with the same inputs gives that position.
         """
         curriculum = self._curriculum
         order = [curriculum.names.index(name) for name in names]
         schedules = [curriculum.schedules[i] for i in order]
 
-        def normalized(step: int) -> np.ndarray:
-            return np.asarray(curriculum.normalized_at(step))[order]
+        def held(step: int) -> np.ndarray:
+            return np.asarray(curriculum.mixture_at(step))[order]
 
         def piece(start: int, length: int, row: np.ndarray) -> Pieces:
             return Pieces(
@@ -964,19 +987,24 @@ class StepMixturePlan:
 
         steps = curriculum.breakpoints()
         for left, right in zip(steps, steps[1:]):
-            if curriculum.is_constant_between(left, right):
+            if left in curriculum.held:
                 yield piece(
                     left * samples_per_step,
                     (right - left) * samples_per_step,
-                    normalized(left),
+                    held(left),
                 )
                 continue
             for begin in range(left, right, _STEP_BLOCK):
                 block = np.arange(
                     begin, min(right, begin + _STEP_BLOCK), dtype=np.int64
                 )
-                raw = np.stack([_step_values(s, block) for s in schedules], axis=1)
-                totals = raw.sum(axis=1)
+                raw = np.stack(
+                    [_segment_values(s, left, block) for s in schedules], axis=1
+                )
+                # ``names`` is sorted, so this is _normalize's order.
+                totals = raw[:, 0].copy()
+                for column in range(1, raw.shape[1]):
+                    totals += raw[:, column]
                 if not np.all(np.isfinite(totals)) or np.any(totals <= 0.0):
                     raise ValueError(
                         f"StepMixturePlan weights between steps {begin} and "
@@ -990,9 +1018,7 @@ class StepMixturePlan:
         # Hold the final mixture through the round it starts in and one more.
         start = steps[-1] * samples_per_step
         _, end = layout.bounds(layout.round_of(np.asarray([start], dtype=np.int64)))
-        yield piece(
-            start, int(end[0]) - start + layout.round_size, normalized(steps[-1])
-        )
+        yield piece(start, int(end[0]) - start + layout.round_size, held(steps[-1]))
 
     def _checkpoint_config(
         self, *, samples_per_step: int, chunk_size: int, canonical_replicas: int
@@ -1013,7 +1039,7 @@ class _BlendedBoundary:
     last_step: int
     aligned_steps: tuple[int, ...]
 
-    def describe(self) -> str:
+    def describe(self, *, rejected: bool) -> str:
         if not self.aligned_steps:
             hint = "no nearby step is aligned; lower chunk_size to make one"
         elif len(self.aligned_steps) == 1:
@@ -1023,18 +1049,29 @@ class _BlendedBoundary:
                 f"the nearest aligned steps are {self.aligned_steps[0]} and "
                 f"{self.aligned_steps[1]}"
             )
-        return (
-            f"step {self.step}: averaged over steps {self.first_step}-"
-            f"{self.last_step}; {hint}"
+        fate = (
+            "rejected: it falls inside the round of steps"
+            if rejected
+            else "averaged over steps"
         )
+        return f"step {self.step}: {fate} {self.first_step}-{self.last_step}; {hint}"
 
 
-def _step_values(schedule: _Schedule, steps: np.ndarray) -> np.ndarray:
-    if isinstance(schedule, ConstantSchedule):
-        return np.full(len(steps), schedule.weight)
-    positions = np.asarray(schedule._positions, dtype=np.float64)
-    weights = np.asarray([w for _, w in schedule.breakpoints], dtype=np.float64)
-    if isinstance(schedule, PhaseLinearSchedule):
-        return np.interp(steps, positions, weights)
-    index = np.searchsorted(positions, steps, side="right") - 1
-    return weights[np.maximum(index, 0)]
+def _segment_values(schedule: _Schedule, left: int, steps: np.ndarray) -> np.ndarray:
+    """Raw weights at ``steps``, which lie between merged breakpoints from ``left`` on.
+
+    No breakpoint of ``schedule`` lies strictly inside the steps' segment, so
+    one pair of breakpoints covers them all; the arithmetic is
+    :meth:`PhaseLinearSchedule.value`'s, element by element.
+    """
+    if not isinstance(schedule, PhaseLinearSchedule):
+        return np.full(len(steps), schedule.value(left))
+    index = bisect_right(schedule._positions, left) - 1
+    if index < 0 or index >= len(schedule.breakpoints) - 1:
+        return np.full(len(steps), schedule.value(left))
+    lo, lo_weight = schedule.breakpoints[index]
+    hi, hi_weight = schedule.breakpoints[index + 1]
+    if lo_weight == hi_weight:
+        return np.full(len(steps), lo_weight)
+    progress = (steps - lo) / (hi - lo)
+    return (1.0 - progress) * lo_weight + progress * hi_weight
