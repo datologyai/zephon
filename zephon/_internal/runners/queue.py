@@ -539,7 +539,11 @@ class NamedQueue(mp_queues.Queue):
                         # No selector calls when a frame is already buffered.
                         # Only the first receive is nonblocking; once any bytes
                         # arrive we own the transaction and finish it normally.
-                        frame = read_frame(self._reader.socket, nonblocking_start=True)
+                        frame = read_frame(
+                            self._reader.socket,
+                            nonblocking_start=True,
+                            connection=self._reader,
+                        )
                         if state[_BROKEN]:
                             _check_transport(state)
                         if frame is not None:
