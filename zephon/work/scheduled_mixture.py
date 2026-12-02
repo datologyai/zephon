@@ -19,6 +19,7 @@ from zephon.work.static_mixture import (
     _accumulator_quota_bound,
     _is_unbounded,
     _MixtureWorkSource,
+    _ReweightableStrategy,
     _Sentinel,
     _validate_repeat_liveness,
 )
@@ -139,6 +140,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         )
         self._compiled_for: dict[str, int] | None = None
         self._last_scheduled_round = -1
+        self._final_mixture_checked = False
         super().__init__(
             datasets,
             MixtureSpec(peaks),
@@ -249,10 +251,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         if self._strategy._active_weights(self._cursors):
             # A stop policy or pass limit ended the source, not the schedule.
             return
+        weights = self._strategy.weights
         stranded = [
             name
             for name in cfg.redistributing
-            if cfg.weights[name] <= 0.0 and self._cursors[name].remaining > 0
+            if weights[name] <= 0.0 and self._cursors[name].remaining > 0
         ]
         if stranded:
             raise ValueError(
@@ -327,6 +330,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     _list_blended(blended),
                 )
         self._last_scheduled_round = -1
+        self._final_mixture_checked = False
         self._compiled_for = layout
 
     def _apply_round_weights(self, chunk_round: int) -> None:
@@ -334,14 +338,20 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             return
         rounds = self._rounds
         assert rounds is not None, "lanes are cloned after compiling"
-        self._strategy.set_weights(rounds.weights_at(chunk_round))
+        strategy = self._strategy
+        # A fresh or restored scheduled source never uses the legacy allocator.
+        assert isinstance(strategy, _ReweightableStrategy)
+        strategy.set_weights(rounds.weights_at(chunk_round))
         chunk_size = rounds._chunk_size_at(chunk_round)
-        self._strategy.set_chunk_size(
+        strategy.set_chunk_size(
             self._alloc_config.chunk_size if chunk_size is None else chunk_size
         )
-        self._last_scheduled_round = chunk_round
-        if chunk_round >= rounds._final_round():
+        if not self._final_mixture_checked and chunk_round >= rounds._final_round():
+            # Datasets at weight 0 never draw again, so one passing check holds
+            # for the rest of the run; a failing one repeats on every retry.
             self._check_final_mixture_can_stop(chunk_round)
+            self._final_mixture_checked = True
+        self._last_scheduled_round = chunk_round
 
     def _check_final_mixture_can_stop(self, chunk_round: int) -> None:
         """Raise if the final mixture leaves this source unable to stop.
@@ -351,7 +361,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         draws, so this runs once the weights stop changing, not at construction.
         """
         cfg = self._alloc_config
-        idle = {name for name in cfg.component_order if cfg.weights[name] <= 0.0}
+        weights = self._strategy.weights
+        idle = {name for name in cfg.component_order if weights[name] <= 0.0}
         stranded = [
             name
             for name in cfg.component_order
@@ -443,13 +454,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         clone._compiled_for = self._compiled_for
         # The clone's strategy starts at the full chunk size.
         clone._last_scheduled_round = -1
+        clone._final_mixture_checked = self._final_mixture_checked
         return clone
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore a checkpoint written with the same schedule."""
         super().load_state_dict(state)
-        # Re-evaluate the schedule for the restored round.
+        # Re-evaluate the schedule, and the final-mixture check, for the
+        # restored round.
         self._last_scheduled_round = -1
+        self._final_mixture_checked = False
 
 
 __all__ = ["ScheduledMixtureWorkSource"]

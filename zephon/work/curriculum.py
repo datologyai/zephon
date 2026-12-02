@@ -382,7 +382,7 @@ class _Curriculum:
             normalized = self.mixture_at(position)
             if first is None:
                 first = normalized
-            varies = varies or normalized != first
+            varies = varies or not _same_mixture(normalized, first)
             peaks = [max(peak, weight) for peak, weight in zip(peaks, normalized)]
         return tuple(peaks), varies
 
