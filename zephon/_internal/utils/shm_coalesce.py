@@ -1813,7 +1813,7 @@ def own_shared_payloads(
     in inline descriptors so the queue sends tensor bytes without moving them
     back into SHM. The worker resolves the descriptors after dequeue, or the
     runner resolves them before ``push_many()`` if the accumulator reads payloads.
-    Local runners receive materialized copies.
+    Thread, inline, and Ray runners receive materialized copies.
     """
     if _get_torch() is None:
         return

@@ -81,6 +81,8 @@ class BaseOperatorState:
     and ``flush()`` methods to determine when batches are ready.
     """
 
+    # Process workers can resolve inline copies after dequeue. Keeping the
+    # copies inline until then bypasses Torch's shared-memory tensor reducer.
     USES_PROCESS_TASK_QUEUE: ClassVar[bool] = False
 
     node: Node
