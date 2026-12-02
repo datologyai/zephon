@@ -56,7 +56,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
     ) -> None:
-        if not isinstance(schedule, MixtureSchedule):
+        # Exact type: a subclass could train on weights other than the ones the
+        # repeat guard checked and the checkpoint stored.
+        if type(schedule) is not MixtureSchedule:
             raise TypeError(
                 f"schedule must be a MixtureSchedule, got {type(schedule).__name__}"
             )

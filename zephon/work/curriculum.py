@@ -201,6 +201,9 @@ class PhaseLinearSchedule:
             return self.breakpoints[-1][1]
         left, left_weight = self.breakpoints[index]
         right, right_weight = self.breakpoints[index + 1]
+        if left_weight == right_weight:
+            # Interpolating would round a flat segment away from its weight.
+            return left_weight
         progress = (position - left) / (right - left)
         return (1.0 - progress) * left_weight + progress * right_weight
 
@@ -251,20 +254,12 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
-def _breakpoint_value_after(schedule: _Schedule, left: int, right: int) -> float:
-    """Raw weight just before ``right`` when no breakpoint lies in ``(left, right)``.
-
-    The affine continuation of the segment that starts at ``left``: a linear
-    schedule reaches its value at ``right``; the others hold their value.
-    """
-    if isinstance(schedule, PhaseLinearSchedule):
-        return schedule.value(right)
-    return schedule.value(left)
-
-
 def _normalize(raw: Sequence[float], *, position: int, unit: str) -> tuple[float, ...]:
-    # fsum: plain float sum() rounds differently from Python 3.12 on.
-    total = math.fsum(raw)
+    try:
+        # fsum: plain float sum() rounds differently from Python 3.12 on.
+        total = math.fsum(raw)
+    except OverflowError:
+        total = math.inf
     if not math.isfinite(total) or total <= 0.0:
         raise ValueError(
             f"mixture weights at {unit} position {position} must have a positive "
@@ -300,8 +295,13 @@ class _Curriculum:
     phases: tuple[tuple[int, tuple[float, ...]], ...] | None
     peaks: tuple[float, ...] = field(init=False, compare=False)
     varies: bool = field(init=False, compare=False)
+    held: Mapping[int, tuple[float, ...]] = field(init=False, compare=False)
+    _breakpoints: tuple[int, ...] = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        merged = {0}.union(*(_breakpoint_positions(s) for s in self.schedules))
+        object.__setattr__(self, "_breakpoints", tuple(sorted(merged)))
+        object.__setattr__(self, "held", self._find_held_segments())
         peaks, varies = self._scan()
         object.__setattr__(self, "peaks", peaks)
         object.__setattr__(self, "varies", varies)
@@ -313,49 +313,67 @@ class _Curriculum:
             unit=self.unit,
         )
 
+    def mixture_at(self, position: int) -> tuple[float, ...]:
+        """The normalized mixture, one stored mixture across a constant segment."""
+        starts = self.breakpoints()
+        held = self.held.get(starts[bisect_right(starts, position) - 1])
+        return self.normalized_at(position) if held is None else held
+
     def breakpoints(self) -> tuple[int, ...]:
         """Every component's breakpoint positions, merged, with 0."""
-        return tuple(
-            sorted(
-                {0}.union(
-                    *(_breakpoint_positions(schedule) for schedule in self.schedules)
-                )
-            )
-        )
+        return self._breakpoints
 
     def is_constant_between(self, left: int, right: int) -> bool:
-        """Whether the mixture stays the same from ``left`` up to ``right``.
+        """Whether the mixture is the same at every position from ``left`` to ``right - 1``.
 
-        Decided from the segment's end weights, not by evaluating every
-        position: between merged breakpoints every raw weight is affine, so
-        the mixture is constant exactly when it matches at both ends.
+        ``left`` and ``right`` are consecutive breakpoints. Between them every
+        raw weight is affine, so each normalized weight is monotone: equal
+        mixtures at the first and last position hold across the segment.
         """
+        last = right - 1
+        if last == left:
+            return True
         start = [schedule.value(left) for schedule in self.schedules]
-        end = [_breakpoint_value_after(s, left, right) for s in self.schedules]
+        end = [schedule.value(last) for schedule in self.schedules]
         if start == end:
             return True
         return _same_mixture(
             _normalize(start, position=left, unit=self.unit),
-            _normalize(end, position=right, unit=self.unit),
+            _normalize(end, position=last, unit=self.unit),
         )
+
+    def _find_held_segments(self) -> dict[int, tuple[float, ...]]:
+        """The one mixture of every constant segment, by its start.
+
+        Normalizing each position separately can round an interior position of
+        a constant segment above :attr:`peaks`; every position of the segment
+        uses this mixture instead. The segment after the last breakpoint never
+        changes.
+        """
+        starts = self._breakpoints
+        return {
+            left: self.normalized_at(left)
+            for left, right in zip(starts, (*starts[1:], None))
+            if right is None or self.is_constant_between(left, right)
+        }
 
     def _scan(self) -> tuple[tuple[float, ...], bool]:
         """Each component's peak normalized weight, and whether any weight changes."""
-        positions: set[int] = {0}
+        positions: set[int] = set(self._breakpoints)
         for schedule in self.schedules:
-            breakpoints = _breakpoint_positions(schedule)
-            positions.update(breakpoints)
-            positions.update(p - 1 for p in breakpoints if p > 0)
-        # Between breakpoints every raw weight is affine, so each normalized
-        # weight is monotone and peaks at an interval end; ``p - 1`` is the
-        # last position before a jump. The total is affine there too, so a
-        # positive total at every scanned position holds at every position, and
-        # equal mixtures at both ends of an interval hold across it.
+            if isinstance(schedule, PhaseConstantSchedule):
+                positions.update(p - 1 for p in schedule._positions if p > 0)
+        # Each normalized weight is monotone between breakpoints, so it peaks
+        # at an end of its segment. A linear or constant weight continues
+        # through the next breakpoint, so that breakpoint bounds the segment;
+        # only a PhaseConstantSchedule jump needs the position before it. The
+        # total is affine on each segment too, so a positive total at every
+        # scanned position holds at every position.
         peaks = [0.0] * len(self.names)
         first: tuple[float, ...] | None = None
         varies = False
         for position in sorted(positions):
-            normalized = self.normalized_at(position)
+            normalized = self.mixture_at(position)
             if first is None:
                 first = normalized
             varies = varies or normalized != first
@@ -538,6 +556,7 @@ def _check_payload_fields(
 _Phases = Sequence[tuple[int, Mapping[str, float] | MixtureSpec]]
 
 
+@final
 class MixtureSchedule:
     """A mixture that changes over chunk rounds.
 
@@ -574,7 +593,7 @@ class MixtureSchedule:
     def weights_at(self, chunk_round: int) -> dict[str, float]:
         """Return the normalized mixture at ``chunk_round``."""
         curriculum = self._curriculum
-        return dict(zip(curriculum.names, curriculum.normalized_at(chunk_round)))
+        return dict(zip(curriculum.names, curriculum.mixture_at(chunk_round)))
 
     def max_weight(self, name: str) -> float:
         """Return the largest normalized weight ``name`` reaches."""
@@ -632,6 +651,7 @@ def _list_blended(blended: Sequence[_BlendedBoundary]) -> str:
     return "".join(f"\n  {line}" for line in shown)
 
 
+@final
 class StepMixturePlan:
     """A predetermined curriculum in optimizer steps.
 
