@@ -171,7 +171,7 @@ def _schedule(api: str) -> MixtureSchedule | StepMixturePlan:
 def _step_plan(api: str) -> StepMixturePlan:
     if api == "step_phases":
         return StepMixturePlan(
-            [
+            phases=[
                 (0, {"alpha": 0.8, "beta": 0.1, "gamma": 0.1}),
                 (5, {"alpha": 0.2, "beta": 0.7, "gamma": 0.1}),
                 (16, {"alpha": 0.1, "beta": 0.2, "gamma": 0.7}),
