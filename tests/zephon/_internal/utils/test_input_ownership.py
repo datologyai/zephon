@@ -55,7 +55,7 @@ def test_fresh_shared_payload_releases_old_owner(kind: str) -> None:
     shm.own_shared_payloads(records)
     gc.collect()
     assert owner() is None
-    if kind in ("torch", "numpy"):
+    if kind == "torch":
         assert isinstance(records[0].payload, LazyPayload)
         assert records[0].payload._buffers == {}
     else:
@@ -87,6 +87,20 @@ def test_private_tensor_stays_private_across_repeated_dispatch(protocol: int) ->
         value = records[0].payload.resolve_payload()
         assert not value.is_shared()
         torch.testing.assert_close(value, source)
+
+
+def test_coalesced_tensor_slots_copy_distinct_ranges_to_wire_bytes() -> None:
+    first = torch.arange(12, dtype=torch.bfloat16).reshape(3, 4).requires_grad_()
+    second = first.detach() + 20
+    records = _transport(first, second)
+    shm.own_shared_payloads(records)
+    records = _round_trip(records)
+    resolve_lazy_payloads(records)
+    for record, expected in zip(records, (first, second), strict=True):
+        actual = record.payload
+        torch.testing.assert_close(actual, expected)
+        assert actual.requires_grad == expected.requires_grad
+        assert not actual.is_shared()
 
 
 @pytest.mark.parametrize("kind", ["numpy", "torch"])

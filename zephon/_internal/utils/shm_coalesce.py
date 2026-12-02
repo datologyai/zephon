@@ -989,7 +989,8 @@ def _inline_buffer(
         return _InlineTensor(source)
     if isinstance(slot, _NdarraySlot) and (shared or not source.flags.writeable):
         if shared and copy_shared:
-            return _InlineNumpy(source.copy(), writable=slot.writable)
+            copy = source.copy()
+            return copy if slot.writable else _InlineNumpy(copy, writable=False)
         return _InlineNumpy(source)
     if isinstance(source, memoryview):
         return source.tobytes() if source.readonly else bytearray(source)
@@ -1043,17 +1044,20 @@ class _PayloadPreparation:
     ) -> _PayloadPreparation:
         """Collect candidates and record descriptions without replacing payloads."""
         preparation = cls(policy)
+        preparation._collect_items(items)
+        return preparation
+
+    def _collect_items(self, items: list[StreamItem]) -> None:
         for item in items:
             if isinstance(item, SampleRecord):
-                preparation._record_payloads.append(
-                    (item, preparation._collect_record_payload(item.payload))
+                self._record_payloads.append(
+                    (item, self._collect_record_payload(item.payload))
                 )
             elif isinstance(item, SampleBatch):
                 for record in item.records:
-                    preparation._record_payloads.append(
-                        (record, preparation._collect_record_payload(record.payload))
+                    self._record_payloads.append(
+                        (record, self._collect_record_payload(record.payload))
                     )
-        return preparation
 
     def prepare_destinations(self) -> dict[str, Any]:
         """Select backing, validate fresh values, then allocate each final group.
@@ -1710,6 +1714,11 @@ class _InputOwnershipPreparation(_PayloadPreparation):
 
     _source_buffers: dict[str, Any]
 
+    def __init__(self, *, wire_tensors: bool) -> None:
+        super().__init__(DEFAULT_PAYLOAD_MEMORY_POLICY)
+        self._wire_tensors = wire_tensors
+        self._byte_views: dict[int, tuple[np.ndarray, int]] = {}
+
     def _collect_record_payload(self, payload: Any) -> Any:
         already_changed = self._needs_payload_replacement
         self._needs_payload_replacement = False
@@ -1727,7 +1736,11 @@ class _InputOwnershipPreparation(_PayloadPreparation):
         changed = self._needs_payload_replacement
         self._needs_payload_replacement = already_changed or changed
         self._source_buffers = {}
-        return prepared if changed else payload
+        if not changed:
+            return payload
+        return (
+            prepared.bind({}) if isinstance(prepared, _PayloadDescriptor) else prepared
+        )
 
     def _collect_leaf(self, leaf: Any) -> Any:
         if type(leaf) in _PRIMITIVE_TYPES:
@@ -1745,6 +1758,28 @@ class _InputOwnershipPreparation(_PayloadPreparation):
                 return leaf
             # Lists and legacy byte wrappers already copy during restoration.
             self._needs_payload_replacement = True
+            if self._wire_tensors and isinstance(leaf, _TensorSlot):
+                buffer = self._source_buffers.get(leaf.buffer_key or leaf.dtype_key)
+                if buffer is not None:
+                    # Slots index dense one-dimensional transport buffers. Copy
+                    # directly into the bytes the worker will unpickle.
+                    key = id(buffer)
+                    entry = self._byte_views.get(key)
+                    if entry is None:
+                        entry = (
+                            buffer.view(_get_torch().uint8).numpy(),
+                            buffer.element_size(),
+                        )
+                        self._byte_views[key] = entry
+                    view, width = entry
+                    start = leaf.offset * width
+                    end = start + _numel(leaf.shape) * width
+                    return _InlineTensorData(
+                        view[start:end].tobytes(),
+                        buffer.dtype,
+                        leaf.shape,
+                        leaf.requires_grad,
+                    )
             return _inline_buffer(
                 leaf.restore(self._source_buffers), leaf, shared=True, copy_shared=True
             )
@@ -1753,7 +1788,10 @@ class _InputOwnershipPreparation(_PayloadPreparation):
             # into a Torch buffer, including structured and datetime arrays.
             if _shared_numpy_storage(leaf) is not None:
                 self._needs_payload_replacement = True
-                return _InlineNumpy(leaf.copy(), writable=leaf.flags.writeable)
+                copy = leaf.copy()
+                return (
+                    copy if leaf.flags.writeable else _InlineNumpy(copy, writable=False)
+                )
             return leaf
         if _is_struct(leaf):
             already_changed = self._needs_payload_replacement
@@ -1770,7 +1808,9 @@ class _InputOwnershipPreparation(_PayloadPreparation):
         return _inline_buffer(leaf, value.slot, shared=True, copy_shared=True)
 
 
-def own_shared_payloads(items: list[Any], *, lazy: bool = True) -> None:
+def own_shared_payloads(
+    items: list[Any], *, lazy: bool = True, reads_payload: bool = False
+) -> None:
     """Detach supported shared inputs before an accumulator retains them.
 
     Copy shared leaves independently, including forwarded storage, just as fresh
@@ -1783,11 +1823,9 @@ def own_shared_payloads(items: list[Any], *, lazy: bool = True) -> None:
     """
     if _get_torch() is None:
         return
-    preparation = _InputOwnershipPreparation.collect(
-        items, DEFAULT_PAYLOAD_MEMORY_POLICY
-    )
+    preparation = _InputOwnershipPreparation(wire_tensors=lazy and not reads_payload)
+    preparation._collect_items(items)
     preparation.replace_record_payloads()
-    _reconstruct_microbatch_lazy(items, {})
     if not lazy:
         resolve_lazy_payloads(
             [

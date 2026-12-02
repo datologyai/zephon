@@ -316,7 +316,11 @@ class BaseOperatorState:
                 # Flush preceding regular elements into the accumulator.
                 if pre_sentinel:
                     if self._retains_inputs:
-                        own_shared_payloads(pre_sentinel, lazy=self.SHIPS_PAYLOADS)
+                        own_shared_payloads(
+                            pre_sentinel,
+                            lazy=self.SHIPS_PAYLOADS,
+                            reads_payload=self.accumulator_impl.reads_payload,
+                        )
                     if self.accumulator_impl.reads_payload:
                         resolve_lazy_payloads(pre_sentinel)
                     self._update_epoch_floor(pre_sentinel)
@@ -407,7 +411,11 @@ class BaseOperatorState:
         # Process remaining regular elements after the last sentinel.
         if pre_sentinel:
             if self._retains_inputs:
-                own_shared_payloads(pre_sentinel, lazy=self.SHIPS_PAYLOADS)
+                own_shared_payloads(
+                    pre_sentinel,
+                    lazy=self.SHIPS_PAYLOADS,
+                    reads_payload=self.accumulator_impl.reads_payload,
+                )
             if self.accumulator_impl.reads_payload:
                 resolve_lazy_payloads(pre_sentinel)
             self._update_epoch_floor(pre_sentinel)
