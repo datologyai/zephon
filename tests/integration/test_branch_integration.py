@@ -34,25 +34,33 @@ RUNNERS = ["inline"]
 
 _ROWS = 96
 _SHARDS = 4
-# Roles of each chat in turn: one answer, two answers, and none.
-_CHATS = (
-    ["user", "assistant"],
-    ["user", "assistant"] * 2,
-    ["assistant", "user"],
+# Each chat's roles, and the children expand_chat() gives it: how many
+# messages each child holds, and its lineage under the chat's cursor. A chat
+# with one answer keeps its own cursor; a chat with none is dropped.
+_CHATS: tuple[tuple[tuple[str, ...], tuple[tuple[int, tuple[int, ...]], ...]], ...] = (
+    (("user", "assistant"), ((2, ()),)),
+    (("user", "assistant") * 2, ((2, (0,)), (4, (1,)))),
+    (("assistant", "user"), ()),
 )
+_CHILDREN = dict(_CHATS)
 _PREFETCH = pytest.mark.parametrize(
     "prefetch", [(0, 0), (4, 16)], ids=["no-prefetch", "prefetch"]
 )
+# A record as its id, message count and lineage.
+Summary = list[tuple[int, int, tuple[int, ...]]]
 
 
-def _rows() -> list[dict[str, Any]]:
+def _chat(i: int, roles: tuple[str, ...]) -> dict[str, Any]:
+    messages = [{"role": r, "content": f"{i}.{j}"} for j, r in enumerate(roles)]
+    return {"id": i, "messages": messages}
+
+
+def _rows(start: int = 0, count: int = _ROWS) -> list[dict[str, Any]]:
     """A chat, a text, then a text or an image, over and over."""
     rows: list[dict[str, Any]] = []
-    for i in range(_ROWS):
+    for i in range(start, start + count):
         if i % 3 == 0:
-            roles = _CHATS[i // 3 % len(_CHATS)]
-            messages = [{"role": r, "content": f"{i}.{j}"} for j, r in enumerate(roles)]
-            rows.append({"id": i, "messages": messages})
+            rows.append(_chat(i, _CHATS[i // 3 % len(_CHATS)][0]))
         elif i % 6 == 5:
             rows.append({"id": i, "image": f"image {i}"})
         else:
@@ -67,9 +75,21 @@ def _route(payload: Any) -> str:
     return "text" if "text" in payload else "image"
 
 
-def _drop_first(payload: Any) -> Any:
-    """Drop every sixteenth row, whatever its kind, before the branches."""
-    return None if payload["id"] % 16 == 5 else payload
+def _prepare(payload: Any) -> Any:
+    """Drop some rows and change the kind of others, before the branches.
+
+    Every sixteenth row is dropped, so tombstones reach the branch point. Two
+    more rows in sixteen change kind: a text becomes a chat and an image
+    becomes a text, so a record must take the branch of what this map gave.
+    """
+    i = payload["id"]
+    if i % 16 == 5:
+        return None
+    if i % 16 == 7 and "text" in payload:
+        return _chat(i, _CHATS[0][0])
+    if i % 16 == 7 and "image" in payload:
+        return {"id": i, "text": f"image {i} as text"}
+    return payload
 
 
 def _shout(payload: Any) -> Any:
@@ -99,10 +119,32 @@ def _seen_by_j(payload: Any) -> Any:
     return {**payload, "j": True}
 
 
+def _unchanged(payload: Any) -> Any:
+    return payload
+
+
 def _fail_on_40(payload: Any) -> Any:
     if payload["id"] == 40:
         raise ValueError("branch op failed on record 40")
     return payload
+
+
+def _prepared_rows() -> list[dict[str, Any]]:
+    """The rows as ``_prepare`` leaves them."""
+    return [row for row in map(_prepare, _rows()) if row is not None]
+
+
+def _expected(rows: Iterable[dict[str, Any]]) -> Summary:
+    """What ``_expanded`` gives for ``rows``, as ``_summary`` puts it."""
+    records: Summary = []
+    for row in rows:
+        kind = _route(row)
+        if kind == "chat":
+            roles = tuple(message["role"] for message in row["messages"])
+            records.extend((row["id"], n, lineage) for n, lineage in _CHILDREN[roles])
+        elif kind == "image" or _shout(row) is not None:
+            records.append((row["id"], 0, ()))
+    return sorted(records)
 
 
 def _dataset(jsonl: bool, tmp_path: Path) -> Dataset:
@@ -119,32 +161,9 @@ def _dataset(jsonl: bool, tmp_path: Path) -> Dataset:
     return Dataset.from_path("mixed", str(root), fmt="jsonl")
 
 
-def _pipeline(
-    runner: str,
-    tmp_path: Path,
-    *,
-    u: str = "map",
-    lanes: int = 2,
-    prefetch: tuple[int, int] = (0, 0),
+def _options(
+    pipe: Pipeline, runner: str, lanes: int, prefetch: tuple[int, int]
 ) -> Pipeline:
-    """Return a pipeline up to the op before the branches (U).
-
-    U is the fetch from memory, ``decode_text()`` on JSONL files, or
-    ``_drop_first``, whose tombstones then reach the branch point.
-    """
-    work = StaticMixtureWorkSource(
-        [_dataset(u == "decode", tmp_path)],
-        {"mixed": 1.0},
-        chunk_size=4,
-        seed=3,
-        shuffle_shards=False,
-        shuffle_within_shard=False,
-    )
-    pipe = Pipeline(work)
-    if u == "decode":
-        pipe.decode_text()
-    elif u == "map":
-        pipe.map_transform(_drop_first)
     stage_prefetch, final_prefetch = prefetch
     return pipe.options(
         runner=runner,
@@ -156,11 +175,50 @@ def _pipeline(
     )
 
 
-def _branch(pipe: Pipeline, chat: Callable[[Branch], Branch]) -> Pipeline:
+def _pipeline(
+    runner: str,
+    tmp_path: Path,
+    *,
+    u: str = "map",
+    lanes: int = 2,
+    prefetch: tuple[int, int] = (0, 0),
+    endless: bool = False,
+) -> Pipeline:
+    """Return a pipeline up to the op before the branches (U).
+
+    U is the fetch from memory, ``decode_text()`` on JSONL files, or
+    ``_prepare``. A fetch takes four rows at a time, so later work is still
+    pending while the first records come out. An endless source starts over
+    each time it runs out.
+    """
+    work = StaticMixtureWorkSource(
+        [_dataset(u == "decode", tmp_path)],
+        {"mixed": 1.0},
+        chunk_size=4,
+        seed=3,
+        shuffle_shards=False,
+        shuffle_within_shard=False,
+        exhausted_policy="repeat" if endless else None,
+    )
+    pipe = Pipeline(work).fetch(max_batch=4)
+    if u == "decode":
+        pipe.decode_text()
+    elif u.startswith("map"):
+        pipe.map_transform(_prepare)
+    return _options(pipe, runner, lanes, prefetch)
+
+
+def _branch(
+    pipe: Pipeline, chat: Callable[[Branch], Branch], *, placement: str = "auto"
+) -> Pipeline:
+    """Add the branches; a placement other than U's starts a stage at them.
+
+    The planner gives every branch op the placement that one of them asks for.
+    """
     return pipe.branch(
         _route,
         {
-            "text": lambda b: b.map_transform(_shout),
+            "text": lambda b: b.map_transform(_shout, placement=placement),
             "chat": chat,
             "other": lambda b: b,
         },
@@ -202,34 +260,16 @@ def _identities(pipe: Pipeline) -> list[tuple[Any, ...]]:
     return [_identity(item) for item in pipe]
 
 
-def _summary(identities: list[tuple[Any, ...]]) -> list[tuple[int, int]]:
-    """Each record as its id and message count, sorted."""
+def _summary(identities: list[tuple[Any, ...]]) -> Summary:
+    """Each record as its id, message count and lineage, sorted.
+
+    A cursor key is (chunk, offset, lineage, sample id).
+    """
     return sorted(
-        (payload["id"], len(payload.get("messages", ())))
+        (payload["id"], len(payload.get("messages", ())), key[2])
         for identity in identities
-        for _, payload in identity
+        for key, payload in identity
     )
-
-
-def _expanded_summary() -> list[tuple[int, int]]:
-    """What ``_expanded`` after ``_drop_first`` gives, as ``_summary`` puts it."""
-    records: list[tuple[int, int]] = []
-    for row in _rows():
-        if _drop_first(row) is None:
-            continue
-        kind = _route(row)
-        if kind == "image" or (kind == "text" and _shout(row) is not None):
-            records.append((row["id"], 0))
-        if kind != "chat":
-            continue
-        # A child per answer to a user turn, holding the chat up to it.
-        roles = [message["role"] for message in row["messages"]]
-        records.extend(
-            (row["id"], j + 1)
-            for j, role in enumerate(roles)
-            if role == "assistant" and "user" in roles[:j]
-        )
-    return sorted(records)
 
 
 @contextmanager
@@ -245,7 +285,9 @@ def _iterating(pipe: Pipeline) -> Iterator[Iterator[Any]]:
         close()
 
 
-def _run(pipe: Pipeline, checkpoint_at: int) -> tuple[list[tuple[Any, ...]], Any]:
+def _run(
+    pipe: Pipeline, checkpoint_at: int | None = None
+) -> tuple[list[tuple[Any, ...]], Any]:
     """Run ``pipe`` to the end, taking a checkpoint after ``checkpoint_at`` items."""
     items: list[tuple[Any, ...]] = []
     checkpoint: Any = None
@@ -254,7 +296,8 @@ def _run(pipe: Pipeline, checkpoint_at: int) -> tuple[list[tuple[Any, ...]], Any
             items.append(_identity(item))
             if len(items) == checkpoint_at:
                 checkpoint = pipe.checkpoint()
-    assert checkpoint is not None, f"the run gave fewer than {checkpoint_at} items"
+    if checkpoint_at is not None:
+        assert checkpoint is not None, f"the run gave fewer than {checkpoint_at} items"
     return items, checkpoint
 
 
@@ -281,7 +324,17 @@ def _oldest_in_flight(checkpoint: Any) -> dict[int, int | None]:
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
-@pytest.mark.parametrize("u", ["fetch", "decode", "map"])
+@pytest.mark.parametrize(
+    "u",
+    [
+        "fetch",
+        "decode",
+        "map",
+        # The branch ops run in the next stage, so the branch each record
+        # takes is the one U's stage gave it.
+        "map-then-new-stage",
+    ],
+)
 @pytest.mark.parametrize("lanes", [1, 4])
 @_PREFETCH
 @pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
@@ -296,26 +349,29 @@ def test_branches_match_one_if_else_map(
     def build(with_branches: bool) -> Pipeline:
         pipe = _pipeline(runner, tmp_path, u=u, lanes=lanes, prefetch=prefetch)
         if with_branches:
-            _branch(pipe, lambda b: b.map_transform(_count_answers))
+            placement = "branches" if u == "map-then-new-stage" else "auto"
+            _branch(
+                pipe, lambda b: b.map_transform(_count_answers), placement=placement
+            )
         else:
             pipe.map_transform(_either)
         return _finish(pipe, after)
 
-    kept = [
-        row["id"]
-        for row in _rows()
-        if (u != "map" or _drop_first(row) is not None) and _either(row) is not None
-    ]
-    cut = _cut(len(kept), after, 0.5, lanes)
+    rows = _prepared_rows() if u.startswith("map") else _rows()
+    kept = [row["id"] for row in rows if _either(row) is not None]
+    # Only a shuffle waits for flush sentinels, and for tombstones before it
+    # releases a chunk; before a map, chunks go in cursor order.
+    cut = _cut(len(kept), after, 0.5, lanes) if after == "shuffle" else None
 
     branched, with_branches = _run(build(with_branches=True), cut)
     chained, without = _run(build(with_branches=False), cut)
 
     assert branched == chained
-    assert [record_id for record_id, _ in _summary(branched)] == kept
-    # Halfway through, the branches have released the same chunks as the map:
-    # every dropped record's tombstone and every flush came through them.
-    assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
+    assert [record_id for record_id, _, _ in _summary(branched)] == kept
+    if after == "shuffle":
+        # Halfway through, the branches have released the same chunks as the
+        # map: every tombstone and every flush came through them.
+        assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -349,9 +405,11 @@ def test_branches_resume_from_a_checkpoint(
         pipe = _pipeline(runner, tmp_path, prefetch=prefetch)
         return _finish(_expanded(pipe), after)
 
-    cut = _cut(len(_expanded_summary()), after, fraction, 2) + ahead
+    expected = _expected(_prepared_rows())
+    cut = _cut(len(expected), after, fraction, 2) + ahead
     baseline, checkpoint = _run(build(), cut)
-    assert _summary(baseline) == _expanded_summary()
+    # Each chat's children, with the lineage expand_chat() gave them.
+    assert _summary(baseline) == expected
 
     resumed = build()
     resumed.restore(checkpoint)
@@ -405,22 +463,63 @@ def test_branches_continue_on_more_ranks(
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("lanes", [1, 2])
+@_PREFETCH
+def test_branches_pass_on_that_a_source_ran_out(
+    runner: str, lanes: int, prefetch: tuple[int, int]
+) -> None:
+    short, long = _rows(0, 16), _rows(1000, 64)
+    work = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict("short", {0: InMemoryShard(short)}),
+            Dataset.from_dict("long", {0: InMemoryShard(long)}),
+        ],
+        {"short": 0.5, "long": 0.5},
+        chunk_size=4,
+        # When "short" runs out, its share goes to "long", and the source
+        # sends a notice that it ran out.
+        exhausted_policy="redistribute",
+        shuffle_shards=False,
+        seed=0,
+    )
+    pipe = _expanded(Pipeline(work).fetch(max_batch=4))
+    # Holding the mix at half and half, this keeps "long" back until the
+    # notice that "short" ran out reaches it through the branches.
+    pipe.ensure_mixture(
+        weight_by="samples",
+        mixture={"short": 0.5, "long": 0.5},
+        max_buffer_size=None,
+    )
+    # A flush every four chunks gives strict mixing room to keep every record.
+    _options(pipe, runner, lanes, prefetch).options(flush_every_k_chunks=4)
+
+    assert _summary(_identities(pipe)) == _expected(short + long)
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
 @_PREFETCH
 @pytest.mark.timeout(60)
 def test_a_failing_branch_op_ends_the_run(
     runner: str, prefetch: tuple[int, int], tmp_path: Path
 ) -> None:
-    pipe = _pipeline(runner, tmp_path, prefetch=prefetch)
-    pipe.branch(
-        _route,
-        {"text": lambda b: b.map_transform(_fail_on_40), "chat": lambda b: b},
-        default="chat",
-    )
+    def build(text_op: Callable[[Any], Any]) -> Pipeline:
+        pipe = _pipeline(runner, tmp_path, u="fetch", prefetch=prefetch)
+        return pipe.branch(
+            _route,
+            {"text": lambda b: b.map_transform(text_op), "chat": lambda b: b},
+            default="chat",
+        )
+
+    expected = _identities(build(_unchanged))
+    delivered: list[tuple[Any, ...]] = []
 
     # Runners report the op's error in their own way; the message survives.
     with pytest.raises(Exception, match="branch op failed on record 40"):
-        for _ in pipe:
-            pass
+        with _iterating(build(_fail_on_40)) as iterator:
+            for item in iterator:
+                delivered.append(_identity(item))
+    # Whatever came out before the error is what a run without it gives.
+    assert delivered == expected[: len(delivered)]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -429,14 +528,18 @@ def test_a_failing_branch_op_ends_the_run(
 def test_closing_a_branched_run_early_stops_it(
     runner: str, prefetch: tuple[int, int], tmp_path: Path
 ) -> None:
-    pipe = _expanded(_pipeline(runner, tmp_path, prefetch=prefetch))
-    with _iterating(pipe) as iterator:
+    def build() -> Pipeline:
+        pipe = _pipeline(runner, tmp_path, u="fetch", prefetch=prefetch, endless=True)
+        return _expanded(pipe)
+
+    with _iterating(build()) as iterator:
         first = [_identity(next(iterator)) for _ in range(3)]
 
+    # The source never runs out, so only close() can have ended the run.
     with pytest.raises(StopIteration):
         next(iterator)
-    again = _expanded(_pipeline(runner, tmp_path, prefetch=prefetch))
-    assert _identities(again)[:3] == first
+    with _iterating(build()) as again:
+        assert [_identity(next(again)) for _ in range(3)] == first
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -446,4 +549,4 @@ def test_branches_without_determinism_give_every_record_once(
     pipe = _expanded(_pipeline(runner, tmp_path, lanes=4, prefetch=(4, 16)))
     pipe.options(deterministic=False)
 
-    assert _summary(_identities(pipe)) == _expanded_summary()
+    assert _summary(_identities(pipe)) == _expected(_prepared_rows())
