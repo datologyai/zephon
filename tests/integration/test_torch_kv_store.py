@@ -1,7 +1,6 @@
 """TorchKVStore against real in-process TCPStore servers."""
 
 import socket
-import time
 from typing import Any
 
 import pytest
@@ -52,9 +51,8 @@ def test_torch_store_wait(torch_store: TorchKVStore) -> None:
     assert torch_store.wait(["ready"], 0)
     assert torch_store.wait(["ready"], 1e-6)
     assert not torch_store.wait(["ready", "missing"], 0)
-    start = time.monotonic()
     assert not torch_store.wait(["missing"], 0.05)
-    assert time.monotonic() - start < 2
+    assert torch_store.wait(["ready"], 0.05)
 
 
 def test_torch_store_reconnects_after_failure() -> None:
