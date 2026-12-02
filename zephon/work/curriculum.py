@@ -10,8 +10,6 @@ mixture however the lanes are spread over workers and ranks.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import numbers
 from bisect import bisect_right
@@ -186,6 +184,9 @@ class PhaseLinearSchedule:
             return self.breakpoints[-1][1]
         left, left_weight = self.breakpoints[index]
         right, right_weight = self.breakpoints[index + 1]
+        if left_weight == right_weight:
+            # Interpolating would round a flat segment away from its weight.
+            return left_weight
         progress = (position - left) / (right - left)
         return (1.0 - progress) * left_weight + progress * right_weight
 
@@ -236,6 +237,19 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
+# Relative tolerance for treating a segment's mixture as constant. Proportional
+# interpolations (1 -> 3 and 2 -> 6) normalize to the same mixture up to rounding.
+_SAME_MIXTURE_REL_TOL = 1e-12
+
+
+def _same_mixture(left: Sequence[float], right: Sequence[float]) -> bool:
+    return all(
+        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL, abs_tol=1e-15)
+        for a, b in zip(left, right)
+    )
+
+
+@final
 class MixtureSchedule:
     """Per-dataset weight schedules normalized together into a mixture.
 
@@ -275,6 +289,10 @@ class MixtureSchedule:
                     f"got {type(raw).__name__}"
                 )
         self._schedules = parsed
+        self._breakpoints = tuple(
+            sorted({0}.union(*(_breakpoint_positions(s) for s in parsed.values())))
+        )
+        self._held = self._find_held_segments()
         self._peaks = self._compute_peaks()
 
     @property
@@ -284,12 +302,20 @@ class MixtureSchedule:
 
     def weights_at(self, chunk_round: int) -> dict[str, float]:
         """Return the normalized mixture at ``chunk_round``."""
-        return dict(zip(self._schedules, self._normalized_at(chunk_round)))
+        return dict(zip(self._schedules, self._mixture_at(chunk_round)))
+
+    def _mixture_at(self, position: int) -> tuple[float, ...]:
+        segment = self._breakpoints[bisect_right(self._breakpoints, position) - 1]
+        held = self._held.get(segment)
+        return self._normalized_at(position) if held is None else held
 
     def _normalized_at(self, position: int) -> tuple[float, ...]:
         raw = tuple(schedule.value(position) for schedule in self._schedules.values())
-        # fsum: plain float sum() rounds differently from Python 3.12 on.
-        total = math.fsum(raw)
+        try:
+            # fsum: plain float sum() rounds differently from Python 3.12 on.
+            total = math.fsum(raw)
+        except OverflowError:
+            total = math.inf
         if not math.isfinite(total) or total <= 0.0:
             raise ValueError(
                 f"MixtureSchedule weights at position {position} must have a "
@@ -301,32 +327,39 @@ class MixtureSchedule:
         """Return the largest normalized weight ``name`` reaches."""
         return self._peaks[name]
 
-    def _final_weights(self) -> dict[str, float]:
-        """The mixture held after the last breakpoint."""
-        last = max(
-            max(_breakpoint_positions(schedule))
-            for schedule in self._schedules.values()
-        )
-        return self.weights_at(last)
+    def _find_held_segments(self) -> dict[int, tuple[float, ...]]:
+        """The mixture of every segment whose mixture does not change, by start.
 
-    def _fingerprint(self) -> str:
-        """A stable digest of the configuration, for checkpoint compatibility."""
-        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode()).hexdigest()
+        Between breakpoints every raw weight is affine, so each normalized
+        weight is monotone: equal mixtures at a segment's first and last
+        position hold across it. Returning that one mixture for the whole
+        segment keeps rounding from lifting an interior round above
+        :meth:`max_weight`. The segment after the last breakpoint never changes.
+        """
+        held: dict[int, tuple[float, ...]] = {}
+        starts = self._breakpoints
+        for start, end in zip(starts, (*starts[1:], None)):
+            first = self._normalized_at(start)
+            if end is None or end - 1 == start:
+                held[start] = first
+            elif _same_mixture(first, self._normalized_at(end - 1)):
+                held[start] = first
+        return held
 
     def _compute_peaks(self) -> dict[str, float]:
-        positions: set[int] = {0}
+        positions: set[int] = set(self._breakpoints)
         for schedule in self._schedules.values():
-            breakpoints = _breakpoint_positions(schedule)
-            positions.update(breakpoints)
-            positions.update(p - 1 for p in breakpoints if p > 0)
-        # Between breakpoints every raw weight is affine, so each normalized
-        # weight is monotone and peaks at an interval end; ``p - 1`` is the
-        # last position before a jump. The total is affine there too, so a
-        # positive total at every scanned position holds at every position.
+            if isinstance(schedule, PhaseConstantSchedule):
+                positions.update(p - 1 for p in schedule._positions if p > 0)
+        # Each normalized weight is monotone between breakpoints, so it peaks
+        # at an end of its segment. A linear or constant weight continues
+        # through the next breakpoint, so that breakpoint bounds the segment;
+        # only a PhaseConstantSchedule jump needs the round before it. The
+        # total is affine on each segment too, so a positive total at every
+        # scanned position holds at every position.
         peaks = dict.fromkeys(self._schedules, 0.0)
         for position in sorted(positions):
-            for name, weight in zip(self._schedules, self._normalized_at(position)):
+            for name, weight in zip(self._schedules, self._mixture_at(position)):
                 peaks[name] = max(peaks[name], weight)
         return peaks
 

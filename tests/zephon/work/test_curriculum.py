@@ -128,6 +128,55 @@ def test_mixture_schedule_max_weight_is_normalized_peak() -> None:
     assert ramp.max_weight("alpha") == pytest.approx(0.5)
 
 
+def test_flat_interpolation_returns_its_stored_weight() -> None:
+    schedule = MixtureSchedule(
+        {"a": PhaseLinearSchedule([(0, 0.1), (10, 0.1)]), "b": 0.1}
+    )
+    # Interpolating 0.1 to 0.1 gives 0.5000000000000001 at round 2, and a
+    # 16-record share of 8.000000000000002 rounds up to 9.
+    assert {schedule.weights_at(r)["a"] for r in range(12)} == {0.5}
+    assert schedule.max_weight("a") == 0.5
+
+
+@pytest.mark.parametrize(
+    "start,scale,rounds",
+    [(0.1, 3.0, 10), (0.31791893133823645, 0.8327564571490031, 6), (0.7, 0.2, 50)],
+)
+def test_max_weight_bounds_proportional_interpolations(
+    start: float, scale: float, rounds: int
+) -> None:
+    # Both weights change by the same factor, so the mixture never changes;
+    # normalizing each round separately would round it up and down by an ulp.
+    schedule = MixtureSchedule(
+        {
+            "a": PhaseLinearSchedule([(0, start), (rounds, start * scale)]),
+            "b": PhaseLinearSchedule([(0, 2 * start), (rounds, 2 * start * scale)]),
+        }
+    )
+    mixtures = {tuple(schedule.weights_at(r).values()) for r in range(rounds + 2)}
+    assert len(mixtures) == 1
+    for name in ("a", "b"):
+        assert all(
+            schedule.weights_at(r)[name] <= schedule.max_weight(name)
+            for r in range(rounds + 2)
+        )
+
+
+@pytest.mark.parametrize(
+    "components,position",
+    [
+        ({"a": 1e308, "b": 1e308}, 0),
+        ({"a": PhaseConstantSchedule([(0, 1.0), (7, 1e308)]), "b": 1e308}, 7),
+    ],
+    ids=["from-start", "later-breakpoint"],
+)
+def test_mixture_schedule_rejects_overflowing_totals(
+    components: dict[str, Any], position: int
+) -> None:
+    with pytest.raises(ValueError, match=f"position {position} must have a positive"):
+        MixtureSchedule(components)
+
+
 def test_schedule_to_dict_round_trip() -> None:
     original = MixtureSchedule(
         {
