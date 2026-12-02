@@ -1428,15 +1428,25 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
         # Every terminal None rolls back the accumulator advance, so a checkpoint
         # taken after a prefetched None never stores unfulfilled debits.
         saved = dict(self._accumulators)
-        if any(
-            name not in weights and self._accumulators[name] != 0.0
+        dropped = [
+            name
             for name in cfg.component_order
-        ):
-            # Dropping a component with nonzero fractional debt unbalances the
-            # survivors' rounding ledger, so restart all rounding. Zeroed entries
-            # prevent another reset on checkpoint restore, and a component that
-            # becomes active again rejoins with no debt.
-            self._accumulators = dict.fromkeys(cfg.component_order, 0.0)
+            if name not in weights and self._accumulators[name] != 0.0
+        ]
+        if dropped:
+            # Hand a dropped component's fractional debt to the survivors by
+            # weight: the accumulators keep their zero-sum balance, and each
+            # survivor keeps the fraction it has earned toward its next sample.
+            # The zeroed entry is not handed on again after a checkpoint restore,
+            # and a component that becomes active again rejoins with no debt.
+            accumulators = dict(self._accumulators)
+            debt = 0.0
+            for name in dropped:
+                debt += accumulators[name]
+                accumulators[name] = 0.0
+            for name, weight in weights.items():
+                accumulators[name] += debt * weight
+            self._accumulators = accumulators
         quotas = self._advance_accumulators(weights)
         wrapping: list[str] = []
         for name in cfg.component_order:

@@ -5,6 +5,7 @@ import copy
 import functools
 import math
 import operator
+from collections import Counter
 from typing import Any, cast
 
 import pytest
@@ -428,6 +429,35 @@ def test_proportional_interpolations_size_repeats_like_fixed_weights() -> None:
     ScheduledMixtureWorkSource(
         datasets, schedule, chunk_size=3, exhausted_policy="repeat"
     )
+
+
+def test_a_dataset_dropping_out_does_not_starve_an_unchanged_one() -> None:
+    # C alternates between 5% and 0 while B stays at 2%. Each time C drops
+    # out, B must keep the fraction it has earned toward its next sample.
+    phases = [
+        (r, {"A": 93.0, "B": 2.0, "C": 5.0} if r % 2 == 0 else {"A": 98.0, "B": 2.0})
+        for r in range(100)
+    ]
+    schedule = MixtureSchedule(
+        {
+            name: PhaseConstantSchedule([(r, w.get(name, 0.0)) for r, w in phases])
+            for name in "ABC"
+        }
+    )
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset(name, 1_000) for name in "ABC"],
+        schedule,
+        chunk_size=10,
+        exhausted_policy="repeat",
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    counts: Counter[str] = Counter()
+    for _ in range(100):
+        chunk = lane.next_chunk()
+        assert chunk is not None
+        for name, ids in chunk.components.items():
+            counts[name] += len(ids)
+    assert counts == {"A": 955, "B": 20, "C": 25}
 
 
 def test_scheduled_source_has_no_length() -> None:
