@@ -19,8 +19,9 @@ A branch point runs in three places:
 
 Only :func:`tag_branches` reads a payload, and it runs in workers. The routing
 edge and the aggregator read metadata alone, so payloads that reach a pump
-still encoded (lazy) stay that way. Runners wire these pieces in later
-changes; this module owns no thread or queue.
+still encoded (lazy) stay that way. This module owns no thread or queue: the
+inline runner wires these pieces in, and the other runners follow in later
+changes.
 """
 
 from __future__ import annotations
