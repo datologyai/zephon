@@ -47,6 +47,13 @@ split the input sample into any number of output records that will each be at mo
 :caption: examples/guide/pipelines/tokenize_max_length.py
 ```
 
+To give every row in a batch the same length, set `padding=True`. Each row is padded to
+the longest row of the batch that `batch()` puts it in. Ops between `tokenize` and
+`batch` therefore see unpadded rows, and batch widths are the same after a restore. For a
+fixed width, set `padding="max_length"` together with `max_length`. Without `batch()`,
+`padding=True` pads to the longest row in each group of up to 64 records that `tokenize`
+processes together.
+
 If the underlying data format you are reading from returns text as bytes instead of as a
 Python string, you can insert a `decode_text` operation in order to handle converting the
 raw bytes into a string prior to tokenization:

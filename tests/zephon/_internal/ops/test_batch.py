@@ -360,3 +360,33 @@ def test_batch_produces_consistent_sizes_with_parallelism() -> None:
     # With drop_last=True and batch_size=7, 1024 records -> 146 batches of 7 (1022 used)
     expected_batches = num_records // 7
     assert all_sizes[0] == [7] * expected_batches
+
+
+def test_batch_pads_deferred_padding_records_to_batch_longest() -> None:
+    from zephon._internal.ops.deferred_padding import (
+        DEFERRED_PADDING_TAG,
+        DeferredPadding,
+    )
+
+    spec = DeferredPadding((("input_ids", 0),))
+    records = [
+        SampleRecord(
+            meta=SampleMeta(
+                sample_id=(0, 0, i),
+                lane_id=0,
+                chunk_id=0,
+                tags={DEFERRED_PADDING_TAG: spec},
+            ),
+            payload={"input_ids": [1] * (i + 1)},
+        )
+        for i in range(3)
+    ]
+    (batch,) = Batch(3).process_many(records)
+
+    assert isinstance(batch, SampleBatch)
+    assert [r.payload["input_ids"] for r in batch.records] == [
+        [1, 0, 0],
+        [1, 1, 0],
+        [1, 1, 1],
+    ]
+    assert all(DEFERRED_PADDING_TAG not in r.meta.tags for r in batch.records)

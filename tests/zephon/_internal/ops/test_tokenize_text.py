@@ -9,6 +9,11 @@ from typing import Any
 
 import pytest
 
+from zephon._internal.ops.deferred_padding import (
+    DEFERRED_PADDING_TAG,
+    PAD_AT_BATCH_SERVICE,
+    DeferredPadding,
+)
 from zephon._internal.ops.tokenize_text import TokenizeText
 from zephon.ops.base import OpContext, StageInfo
 from zephon.ops.config import SpecialTokensMode
@@ -2458,3 +2463,95 @@ def test_traits_report_padding_to_the_batch_as_batch_shape_sensitive(
     # padding=True/"longest" pads each row to the longest row in its batch.
     assert traits.batch_shape_sensitive is pads_to_batch
     assert traits.calibration_replayable is not pads_to_batch
+
+
+# A downstream Batch pads padding=True rows to the longest row of each batch.
+
+
+def test_longest_padding_defers_to_batch_when_plan_batches() -> None:
+    op = _setup(
+        TokenizeText(tokenizer_id="__fallback__", field="text", padding=True),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    out = op.process_many([_rec("a b"), _rec("c d e f")])
+
+    # Bracketed but unpadded: 2 + 2 specials and 4 + 2 specials.
+    assert [len(_payload_dict(r)["input_ids"]) for r in out] == [4, 6]
+    assert [len(_payload_dict(r)["attention_mask"]) for r in out] == [4, 6]
+    spec = DeferredPadding((("input_ids", 0), ("attention_mask", 0)), left=False)
+    assert [r.meta.tags[DEFERRED_PADDING_TAG] for r in out] == [spec, spec]
+
+
+def test_deferred_padding_spec_omits_disabled_attention_mask() -> None:
+    op = _setup(
+        TokenizeText(
+            tokenizer_id="__fallback__",
+            field="text",
+            padding=True,
+            add_attention_mask=False,
+        ),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    (out,) = op.process_many([_rec("a b")])
+    assert out.meta.tags[DEFERRED_PADDING_TAG].pad_values == (("input_ids", 0),)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"padding": "max_length", "max_length": 8},
+        {"padding": True, "split_long_samples": True, "max_length": 8},
+        {"padding": False},
+    ],
+)
+def test_only_longest_padding_is_deferred(kwargs: dict[str, Any]) -> None:
+    op = _setup(
+        TokenizeText(tokenizer_id="__fallback__", field="text", **kwargs),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    out = op.process_many([_rec("a b"), _rec("c d e f")])
+    assert all(DEFERRED_PADDING_TAG not in r.meta.tags for r in out)
+
+
+def test_longest_padding_without_batch_pads_each_call() -> None:
+    op = _setup(TokenizeText(tokenizer_id="__fallback__", field="text", padding=True))
+    out = op.process_many([_rec("a b"), _rec("c d e f")])
+
+    assert [len(_payload_dict(r)["input_ids"]) for r in out] == [6, 6]
+    assert all(DEFERRED_PADDING_TAG not in r.meta.tags for r in out)
+
+
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_tokenizer_default_defers_hf_padding_on_its_padding_side(side: str) -> None:
+    class SideTok:
+        name_or_path = "side-tokenizer"
+        pad_token = "<pad>"
+        pad_token_id = 7
+        eos_token = "<eos>"
+        padding_side = side
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def __call__(self, texts: list[str], **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(kwargs)
+            ids = [[5] * len(text.split()) for text in texts]
+            return {"input_ids": ids, "attention_mask": [[1] * len(r) for r in ids]}
+
+    tok = SideTok()
+    op = _setup(
+        TokenizeText(
+            tokenizer=tok,
+            field="text",
+            padding=True,
+            special_tokens="tokenizer_default",
+        ),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    out = op.process_many([_rec("a"), _rec("b c")])
+
+    assert tok.calls[-1]["padding"] is False
+    assert [len(_payload_dict(r)["input_ids"]) for r in out] == [1, 2]
+    assert out[0].meta.tags[DEFERRED_PADDING_TAG] == DeferredPadding(
+        (("input_ids", 7), ("attention_mask", 0)), left=side == "left"
+    )

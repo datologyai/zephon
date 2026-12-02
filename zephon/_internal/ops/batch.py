@@ -6,6 +6,7 @@
 from collections.abc import Iterable
 from typing import Any
 
+from zephon._internal.ops.deferred_padding import pad_deferred
 from zephon.ops.accumulators import Accumulator, CountingAccumulator
 from zephon.ops.base import BaseOp
 from zephon.ops.traits import OpTraits
@@ -56,6 +57,9 @@ class Batch(BaseOp):
 
     Since batch formation happens in the accumulator (on the serial pump thread),
     the process_many method is stateless and can safely run with multiple workers.
+
+    Records that ``tokenize(padding=True)`` left unpadded carry a deferred-padding
+    tag; process_many pads them to the longest row of the batch before wrapping.
     """
 
     def __init__(
@@ -94,7 +98,8 @@ class Batch(BaseOp):
     ) -> list[SampleBatch | SampleRecord]:
         """Wrap lane-pure batch into SampleBatch.
 
-        The accumulator provides lane-pure batches of regular records.
+        The accumulator provides lane-pure batches of regular records. Records
+        with deferred padding are padded to the batch's longest row first.
         """
         if not elems:
             return []
@@ -104,5 +109,6 @@ class Batch(BaseOp):
             lane_ids = {r.meta.lane_id for r in elems}
             assert len(lane_ids) == 1, f"mixed lanes in batch: {lane_ids}"
 
+        pad_deferred(elems)
         batch = SampleBatch(records=tuple(elems))
         return [batch]

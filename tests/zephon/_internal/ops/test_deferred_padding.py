@@ -1,0 +1,125 @@
+# Copyright 2025 DatologyAI
+# SPDX-License-Identifier: Apache-2.0
+
+from typing import Any
+
+import pytest
+
+from zephon._internal.ops.deferred_padding import (
+    DEFERRED_PADDING_TAG,
+    DeferredPadding,
+    pad_deferred,
+    pad_sequence,
+)
+from zephon.types import SampleMeta, SampleRecord
+
+_SPEC = DeferredPadding((("input_ids", 9), ("attention_mask", 0)))
+
+
+def _rec(
+    i: int, ids: Any, *, spec: DeferredPadding | None = _SPEC, **extra: Any
+) -> SampleRecord:
+    tags = {DEFERRED_PADDING_TAG: spec} if spec is not None else {}
+    meta = SampleMeta(sample_id=(0, 0, i), lane_id=0, chunk_id=0, tags=tags)
+    mask = [1] * len(ids)
+    return SampleRecord(
+        meta=meta, payload={"input_ids": ids, "attention_mask": mask, **extra}
+    )
+
+
+def test_pads_each_field_to_longest_row_and_drops_tag() -> None:
+    records = [_rec(0, [1, 2]), _rec(1, [3, 4, 5, 6]), _rec(2, [7])]
+    pad_deferred(records)
+
+    assert [r.payload["input_ids"] for r in records] == [
+        [1, 2, 9, 9],
+        [3, 4, 5, 6],
+        [7, 9, 9, 9],
+    ]
+    assert [r.payload["attention_mask"] for r in records] == [
+        [1, 1, 0, 0],
+        [1, 1, 1, 1],
+        [1, 0, 0, 0],
+    ]
+    assert all(DEFERRED_PADDING_TAG not in r.meta.tags for r in records)
+
+
+def test_left_padding_prepends() -> None:
+    spec = DeferredPadding((("input_ids", 9), ("attention_mask", 0)), left=True)
+    records = [_rec(0, [1], spec=spec), _rec(1, [2, 3, 4], spec=spec)]
+    pad_deferred(records)
+
+    assert records[0].payload["input_ids"] == [9, 9, 1]
+    assert records[0].payload["attention_mask"] == [0, 0, 1]
+
+
+def test_untagged_records_are_left_alone() -> None:
+    plain = _rec(0, [1, 2, 3, 4, 5], spec=None)
+    plain_meta = plain.meta
+    tagged = [_rec(1, [1]), _rec(2, [1, 2])]
+    pad_deferred([plain, *tagged])
+
+    # The target is the longest tagged row; the untagged row neither sets it
+    # nor changes.
+    assert plain.payload["input_ids"] == [1, 2, 3, 4, 5]
+    assert plain.meta is plain_meta
+    assert [r.payload["input_ids"] for r in tagged] == [[1, 9], [1, 2]]
+
+
+def test_no_tags_is_a_no_op() -> None:
+    records = [_rec(0, [1], spec=None), _rec(1, [1, 2], spec=None)]
+    before = [(r.meta, r.payload) for r in records]
+    pad_deferred(records)
+    assert [(r.meta, r.payload) for r in records] == before
+
+
+def test_does_not_mutate_aliased_lists_or_shared_payloads() -> None:
+    ids = [1, 2]
+    short = _rec(0, ids, labels=ids)
+    original_payload = short.payload
+    pad_deferred([short, _rec(1, [1, 2, 3])])
+
+    assert short.payload["input_ids"] == [1, 2, 9]
+    # The labels list was the same object as input_ids; padding copies.
+    assert short.payload["labels"] == [1, 2]
+    assert original_payload["input_ids"] == [1, 2]
+
+
+def test_keeps_other_tags() -> None:
+    record = _rec(0, [1])
+    record.meta = SampleMeta(
+        sample_id=(0, 0, 0),
+        lane_id=0,
+        chunk_id=0,
+        tags={DEFERRED_PADDING_TAG: _SPEC, "_other": 1},
+    )
+    pad_deferred([record])
+    assert record.meta.tags == {"_other": 1}
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_pad_sequence_numpy_keeps_dtype(left: bool) -> None:
+    np = pytest.importorskip("numpy")
+    row = np.asarray([1, 2], dtype=np.uint32)
+    out = pad_sequence(row, 2, 9, left=left)
+
+    assert out.dtype == np.uint32
+    assert out.tolist() == ([9, 9, 1, 2] if left else [1, 2, 9, 9])
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_pad_sequence_torch_keeps_dtype(left: bool) -> None:
+    torch = pytest.importorskip("torch")
+    row = torch.tensor([1, 2], dtype=torch.int32)
+    out = pad_sequence(row, 1, 9, left=left)
+
+    assert out.dtype == torch.int32
+    assert out.tolist() == ([9, 1, 2] if left else [1, 2, 9])
+
+
+def test_pad_sequence_extends_list_in_place_only_when_asked() -> None:
+    row = [1]
+    assert pad_sequence(row, 1, 9) == [1, 9]
+    assert row == [1]
+    assert pad_sequence(row, 1, 9, extend_list=True) is row
+    assert row == [1, 9]
