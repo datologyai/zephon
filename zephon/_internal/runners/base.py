@@ -81,10 +81,6 @@ class BaseOperatorState:
     and ``flush()`` methods to determine when batches are ready.
     """
 
-    # Process workers can resolve inline copies after dequeue. Keeping the
-    # copies inline until then bypasses Torch's shared-memory tensor reducer.
-    USES_PROCESS_TASK_QUEUE: ClassVar[bool] = False
-
     node: Node
     deterministic: bool
     ctx_proto: dict[str, Any]
@@ -244,17 +240,16 @@ class BaseOperatorState:
         self._source_exhaustion.clear()
         self._create_accumulator()
 
+    def _own_retained_inputs(self, items: list[RunnerStreamIn]) -> None:
+        own_shared_payloads(items, for_process_queue=False)
+
     def _push_regular_inputs(
         self,
         items: list[RunnerStreamIn],
         ready: list[tuple[list[RunnerStreamIn], int]],
     ) -> None:
         if self._retains_inputs:
-            own_shared_payloads(
-                items,
-                for_process_queue=self.USES_PROCESS_TASK_QUEUE,
-                reads_payload=self.accumulator_impl.reads_payload,
-            )
+            self._own_retained_inputs(items)
         if self.accumulator_impl.reads_payload:
             resolve_lazy_payloads(items)
         self._update_epoch_floor(items)
