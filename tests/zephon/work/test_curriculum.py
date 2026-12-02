@@ -1264,6 +1264,37 @@ def test_describe_reports_fractional_steps_per_round() -> None:
     ]
 
 
+def test_describe_says_error_rejects_a_misaligned_breakpoint() -> None:
+    layout = {"samples_per_step": 3, "chunk_size": 2, "canonical_replicas": 2}
+    plan = _two_phase_plan(7, on_misaligned_breakpoint="error")
+    line = "  step 7: rejected: it falls inside the round of steps 6-7; the nearest aligned steps are 4 and 8"
+    assert plan.describe(**_public(layout)).splitlines()[1] == line
+    with pytest.raises(ValueError) as raised:
+        plan._compile(**layout)
+    assert line in str(raised.value)
+
+
+def test_hint_lets_an_interpolation_end_at_total_steps() -> None:
+    # The constructor accepts a ramp ending at total_steps, so step 32 is a
+    # valid aligned endpoint for one ending at step 30.
+    plan = StepMixturePlan(
+        schedules={"a": PhaseLinearSchedule([(0, 1.0), (30, 0.0)]), "b": 1.0},
+        total_steps=32,
+        on_misaligned_breakpoint="error",
+    )
+    layout = {"samples_per_step": 1, "chunk_size": 32, "canonical_replicas": 1}
+    (boundary,) = plan._blended_boundaries(**layout)
+    assert boundary.aligned_steps == (32,)
+    # A phase cannot start at total_steps, and step 0 is its previous phase.
+    phase = StepMixturePlan(
+        phases=[(0, {"a": 1.0, "b": 0.0}), (30, {"a": 0.0, "b": 1.0})],
+        total_steps=32,
+        on_misaligned_breakpoint="error",
+    )
+    (boundary,) = phase._blended_boundaries(**layout)
+    assert boundary.aligned_steps == ()
+
+
 def test_describe_explains_ramp_averaging_even_when_aligned() -> None:
     plan = StepMixturePlan(
         schedules={"a": PhaseLinearSchedule([(0, 1.0), (64, 0.0)]), "b": 1.0},
@@ -1298,7 +1329,7 @@ def test_aligned_step_hints_stay_between_the_components_own_breakpoints() -> Non
     )
     blended = crowded._blended_boundaries(**layout)
     assert [b.aligned_steps for b in blended] == [(), ()]
-    assert "no nearby step is aligned" in blended[0].describe()
+    assert "no nearby step is aligned" in blended[0].describe(rejected=False)
     # Different components may switch together: A's hint may land on B's step.
     separate = StepMixturePlan(
         schedules={
@@ -1506,24 +1537,93 @@ def test_plan_serialization_preserves_compiled_weights() -> None:
 
 def test_large_constant_ranges_stay_sparse() -> None:
     plan = StepMixturePlan(
-        [(0, {"a": 0.3, "b": 0.7}), (100_000_001, {"a": 0.6, "b": 0.4})],
+        phases=[(0, {"a": 0.3, "b": 0.7}), (100_000_001, {"a": 0.6, "b": 0.4})],
         total_steps=200_000_000,
         on_misaligned_breakpoint="warn",
     )
     assert _compile(plan).mixtures.change_rounds() == [0, 3_125_000, 3_125_001]
 
 
-def test_proportional_ramps_compile_to_one_mixture() -> None:
+@pytest.mark.parametrize("a,b", [((1.0, 3.0), (2.0, 6.0)), ((0.1, 0.3), (0.2, 0.6))])
+def test_proportional_ramps_compile_to_one_mixture(
+    a: tuple[float, float], b: tuple[float, float]
+) -> None:
+    # The final hold must reuse the ramp's mixture, not round it anew.
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 1.0), (4096, 3.0)]),
-            "b": PhaseLinearSchedule([(0, 2.0), (4096, 6.0)]),
+            "a": PhaseLinearSchedule([(0, a[0]), (4096, a[1])]),
+            "b": PhaseLinearSchedule([(0, b[0]), (4096, b[1])]),
         },
         total_steps=4096,
     )
     compiled = plan._compile(samples_per_step=1024, chunk_size=16, canonical_replicas=1)
-    assert len(compiled.mixtures) == 1
+    assert compiled.mixtures.stored_rows == 1
+    assert not compiled._varies
     assert compiled.weights_at(10**6) == pytest.approx({"a": 1 / 3, "b": 2 / 3})
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {
+            "schedules": {
+                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+            }
+        },
+        {
+            "schedules": {
+                "c": PhaseLinearSchedule([(0, 0.3), (3, 0.1), (9, 0.7)]),
+                "a": PhaseConstantSchedule([(0, 0.2), (4, 0.5)]),
+                "b": 0.35,
+            }
+        },
+        {"phases": [(0, {"x": 1, "y": 8, "z": 1}), (3, {"x": 1, "y": 1, "z": 8})]},
+    ],
+    ids=["two-ramps", "mixed", "phases"],
+)
+def test_step_plan_matches_schedule_when_one_step_is_one_round(
+    inputs: dict[str, Any],
+) -> None:
+    schedule = MixtureSchedule(**inputs)
+    plan = StepMixturePlan(**inputs, total_steps=12)
+    compiled = plan._compile(samples_per_step=5, chunk_size=5, canonical_replicas=1)
+    for chunk_round in range(14):
+        assert compiled.weights_at(chunk_round) == schedule.weights_at(chunk_round)
+
+
+def test_a_component_constant_across_an_averaged_breakpoint_stays_exact() -> None:
+    # A stays at 10% while B and C swap at step 41, inside the round of steps
+    # 40-49. Averaging A's two equal pieces would give 0.10000000000000005.
+    plan = StepMixturePlan(
+        phases=[(0, {"A": 1, "B": 8, "C": 1}), (41, {"A": 1, "B": 1, "C": 8})],
+        total_steps=100,
+        on_misaligned_breakpoint="warn",
+    )
+    compiled = plan._compile(samples_per_step=1, chunk_size=10, canonical_replicas=1)
+    assert compiled.max_weight("A") == 0.1
+    assert compiled.weights_at(4)["A"] == 0.1
+    assert compiled.weights_at(4)["B"] == pytest.approx(0.17)
+
+
+def test_compiled_mixtures_are_indexed_not_iterated() -> None:
+    compiled = _compile(_two_phase_plan(8_192, on_misaligned_breakpoint="warn"))
+    with pytest.raises(TypeError, match="not iterated"):
+        list(compiled.mixtures)
+    assert compiled.mixtures.stored_rows == 2
+
+
+def test_step_plan_takes_schedules_positionally_like_mixture_schedule() -> None:
+    schedules = {"a": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]), "b": 1.0}
+    assert StepMixturePlan(schedules, total_steps=10).component_names == ("a", "b")
+    assert MixtureSchedule(schedules).component_names == ("a", "b")
+
+
+def test_phase_reads_the_weights_its_mixture_spec_validated() -> None:
+    raw = {"a": 1.0, "b": 1.0}
+    spec = MixtureSpec(raw)
+    raw["a"] = 9.0
+    assert MixtureSchedule(phases=[(0, spec)]).weights_at(0) == spec.normalized
 
 
 def test_flat_linear_segment_compiles_as_a_hold() -> None:
@@ -1550,7 +1650,7 @@ def test_rounds_inside_one_step_are_compiled_in_bulk() -> None:
     compiled = plan._compile(
         samples_per_step=65_536, chunk_size=128, canonical_replicas=1
     )
-    assert len(compiled.mixtures) <= 40_001
+    assert compiled.mixtures.stored_rows <= 40_001
     assert compiled.weights_at(512 * 7 + 3) == pytest.approx(
         dict(zip("abcdefgh", plan._curriculum.normalized_at(7)))
     )
@@ -1732,3 +1832,57 @@ def test_chunk_size_changes_order_but_not_per_round_totals() -> None:
         orders.append(drawn[:256])
     assert totals[0] == totals[1] == totals[2] == {"a": 128, "b": 128}
     assert orders[0] != orders[2]
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {
+            "schedules": {
+                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+            }
+        },
+        {
+            "phases": [
+                (0, {"A": 1, "B": 8, "C": 1}),
+                (3, {"A": 1, "B": 1, "C": 8}),
+                (6, {"A": 4, "B": 4, "C": 2}),
+            ]
+        },
+    ],
+    ids=["two-ramps", "phases"],
+)
+def test_one_step_per_round_draws_the_same_chunks_in_both_units(
+    inputs: dict[str, Any],
+) -> None:
+    # Five records per step and per chunk on one lane: step s is round s, so
+    # both units must hand the allocator the same weights and draw the same.
+    names = sorted(inputs.get("schedules") or inputs["phases"][0][1])
+
+    def chunks(schedule: MixtureSchedule | StepMixturePlan) -> list[Any]:
+        work = ScheduledMixtureWorkSource(
+            [_make_dataset(name, 1_000) for name in names],
+            schedule,
+            chunk_size=5,
+            exhausted_policy="repeat",
+        )
+        if isinstance(schedule, StepMixturePlan):
+            _prepare_like_the_engine(
+                work,
+                canonical_replicas=1,
+                output_batch_size=5,
+                preserves_cursor_order=True,
+                global_batch_size=5,
+            )
+        lane = work.clone_for_lane(0, canonical_replicas=1)
+        drawn = []
+        for _ in range(12):
+            chunk = lane.next_chunk()
+            assert chunk is not None
+            drawn.append(dict(chunk.components))
+        return drawn
+
+    assert chunks(StepMixturePlan(**inputs, total_steps=12)) == chunks(
+        MixtureSchedule(**inputs)
+    )

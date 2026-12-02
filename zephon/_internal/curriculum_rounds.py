@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from typing import NoReturn
 
 import numpy as np
 
@@ -120,8 +121,14 @@ class MixturePerRound:
         row = self._rows[np.searchsorted(self._starts, chunk_round, side="right") - 1]
         return dict(zip(self.names, row.tolist()))
 
-    def __len__(self) -> int:
-        """Stored rows: the rounds where the mixture changes."""
+    def __iter__(self) -> NoReturn:
+        # Indexing holds the last mixture for every later round, so iterating
+        # by index would never end.
+        raise TypeError("MixturePerRound is indexed by chunk round, not iterated")
+
+    @property
+    def stored_rows(self) -> int:
+        """Rounds where the mixture changes, counting round 0."""
         return len(self._starts)
 
     def max_weight(self, name: str) -> float:
@@ -154,15 +161,20 @@ def average_rounds(
     must hold the final mixture long enough to fill one round after the last
     one it touches. A round inside a single piece takes that piece's mixture
     unchanged; any other round takes the record-weighted mean of the pieces it
-    overlaps. Memory stays proportional to one block: rounds that lie inside
-    one piece are never enumerated.
+    overlaps. A component with the same weight in every piece a round overlaps
+    keeps that weight exactly. Memory stays proportional to one block: rounds
+    that lie inside one piece are never enumerated.
     """
     width = len(names)
     out_rounds: list[np.ndarray] = []
     out_rows: list[np.ndarray] = []
-    # The round that ended past the previous block, and its sum so far.
+    last_row: np.ndarray | None = None
+    # The round that ended past the previous block: its sum so far, its first
+    # piece's row, and which components kept that row's weight.
     pending_round = -1
     pending_sum = np.zeros(width)
+    pending_row = np.zeros(width)
+    pending_same = np.ones(width, dtype=bool)
     for block in blocks:
         starts, lengths, rows = block.starts, block.lengths, block.rows
         x0 = int(starts[0])
@@ -170,6 +182,10 @@ def average_rounds(
         cumulative = np.vstack(
             [np.zeros(width), np.cumsum(lengths[:, None] * rows, axis=0)]
         )
+        # Per component, how often its weight has changed by each piece.
+        changes = np.zeros(rows.shape, dtype=np.int64)
+        changes[1:] = rows[1:] != rows[:-1]
+        changes = np.cumsum(changes, axis=0)
 
         def filled(x: np.ndarray) -> np.ndarray:
             # Weighted records from x0 to each x in [x0, x1].
@@ -200,33 +216,45 @@ def average_rounds(
         lo = np.maximum(round_starts, x0)
         hi = np.minimum(round_ends, x1)
         sums = filled(hi) - filled(lo)
+        first_piece = np.clip(
+            np.searchsorted(starts, round_starts, side="right") - 1, 0, None
+        )
+        last_piece = (
+            np.searchsorted(starts, np.minimum(round_ends, x1) - 1, side="right") - 1
+        )
+        first_rows = rows[first_piece]
+        same = changes[last_piece] == changes[first_piece]
         if round_starts[0] < x0:
             if rounds[0] != pending_round:
                 raise AssertionError("round layout skipped a pending round")
             sums[0] += pending_sum
-        first_piece = np.searchsorted(starts, round_starts, side="right") - 1
-        last_piece = np.searchsorted(starts, round_ends - 1, side="right") - 1
-        inside = (round_starts >= x0) & (round_ends <= x1) & (first_piece == last_piece)
+            same[0] &= pending_same & (rows[0] == pending_row)
+            first_rows[0] = pending_row
         averaged = sums / (round_ends - round_starts)[:, None]
-        mixtures = np.where(
-            inside[:, None], rows[np.clip(first_piece, 0, None)], averaged
-        )
+        # Averaging a weight that never changes can still move it by an ulp,
+        # which would look like a new peak or a new mixture.
+        mixtures = np.where(same, first_rows, averaged)
         done = round_ends <= x1
         if not done[-1]:
             pending_round = int(rounds[-1])
             pending_sum = sums[-1]
+            pending_row = first_rows[-1]
+            pending_same = same[-1]
         else:
             pending_round = -1
             pending_sum = np.zeros(width)
-        out_rounds.append(rounds[done])
-        out_rows.append(mixtures[done])
+        kept_rounds, kept_rows = rounds[done], mixtures[done]
+        if len(kept_rounds):
+            changed = np.ones(len(kept_rounds), dtype=bool)
+            changed[1:] = np.any(kept_rows[1:] != kept_rows[:-1], axis=1)
+            if last_row is not None:
+                changed[0] = bool(np.any(kept_rows[0] != last_row))
+            last_row = kept_rows[-1]
+            out_rounds.append(kept_rounds[changed])
+            out_rows.append(kept_rows[changed])
     if pending_round >= 0:
         raise AssertionError("the last piece must close every round it touches")
-    all_rounds = np.concatenate(out_rounds)
-    all_rows = np.vstack(out_rows)
-    changed = np.ones(len(all_rounds), dtype=bool)
-    changed[1:] = np.any(all_rows[1:] != all_rows[:-1], axis=1)
-    return MixturePerRound(names, all_rounds[changed], all_rows[changed])
+    return MixturePerRound(names, np.concatenate(out_rounds), np.vstack(out_rows))
 
 
 @dataclass(frozen=True)
@@ -249,7 +277,7 @@ class CompiledStepPlan:
     @property
     def _varies(self) -> bool:
         # A short round changes the quota size even when the mixture holds.
-        return len(self.mixtures) > 1 or self.layout.has_short_rounds
+        return self.mixtures.stored_rows > 1 or self.layout.has_short_rounds
 
     def _final_round(self) -> int:
         return self.mixtures.final_round
