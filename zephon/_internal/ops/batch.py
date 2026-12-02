@@ -6,9 +6,9 @@
 from collections.abc import Iterable
 from typing import Any
 
-from zephon._internal.ops.deferred_padding import pad_deferred
+from zephon._internal.ops.deferred_padding import PAD_AT_BATCH_SERVICE, pad_deferred
 from zephon.ops.accumulators import Accumulator, CountingAccumulator
-from zephon.ops.base import BaseOp
+from zephon.ops.base import BaseOp, OpContext
 from zephon.ops.traits import OpTraits
 from zephon.types import SampleBatch, SampleRecord
 
@@ -76,6 +76,12 @@ class Batch(BaseOp):
         self.microbatch_size = int(microbatch_size)
         self.drop_last = drop_last
         self._parallelism = parallelism
+        # Set in setup(): True when a tokenize op leaves padding to this Batch.
+        self._pads_deferred = False
+
+    def setup(self, ctx: OpContext) -> None:
+        super().setup(ctx)
+        self._pads_deferred = bool(ctx.get(PAD_AT_BATCH_SERVICE, False))
 
     def traits(self) -> OpTraits:
         return OpTraits(
@@ -109,6 +115,7 @@ class Batch(BaseOp):
             lane_ids = {r.meta.lane_id for r in elems}
             assert len(lane_ids) == 1, f"mixed lanes in batch: {lane_ids}"
 
-        pad_deferred(elems)
+        if self._pads_deferred:
+            pad_deferred(elems)
         batch = SampleBatch(records=tuple(elems))
         return [batch]

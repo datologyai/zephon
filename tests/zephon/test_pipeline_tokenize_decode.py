@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
 from zephon import Pipeline as PublicPipeline
 from zephon.types import SampleBatch, SampleRecord
@@ -261,3 +263,47 @@ def test_retokenizing_without_padding_keeps_row_widths() -> None:
 
     # "p q" and "p q r s" plus BOS/EOS: 4 and 6 ids, left unpadded.
     assert [len(_payload_dict(r)["input_ids"]) for r in batch.records] == [4, 6]
+
+
+def test_longest_padding_is_masked_in_labels_and_padding_mask() -> None:
+    """Batch records the right padding it adds; to_training masks it.
+
+    No caller-supplied loss_mask is needed.
+    """
+    rows = [{"text": "a"}, {"text": "a b c"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("pad", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(tokenizer_id="__fallback__", field="text", padding=True)
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    # [BOS, a, EOS, PAD, PAD] next to [BOS, a, b, c, EOS].
+    out = batch.to_training(return_labels=True, return_padding_mask=True, dtype=None)
+    assert out["labels"][0][-2:] == [-100, -100]
+    assert -100 not in out["labels"][0][:-2]
+    assert -100 not in out["labels"][1]
+    assert out["padding_mask"][0] == [False, False, False, True]
+    assert out["padding_mask"][1] == [False] * 4
+
+
+def test_longest_padding_pads_payloads_reduced_to_the_token_row() -> None:
+    """A map op may return the token array itself; Batch still pads it."""
+    np = pytest.importorskip("numpy")
+    rows = [{"text": "a"}, {"text": "a b c"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("pad", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(
+            tokenizer_id="__fallback__", field="text", padding=True, return_tensors="np"
+        )
+        .map_transform(lambda row: row["input_ids"])  # type: ignore[index]
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    assert all(isinstance(r.payload, np.ndarray) for r in batch.records)
+    assert batch.to_training(dtype=None)["input_ids"][0][-2:] == [0, 0]

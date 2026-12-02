@@ -73,6 +73,7 @@ from zephon._internal.notify import (
 from zephon._internal.observability.collector import CollectorConfig, PipelineCollector
 from zephon._internal.observability.emitter import MetricsReporter
 from zephon._internal.ops.deferred_padding import PAD_AT_BATCH_SERVICE
+from zephon._internal.ops.tokenize_text import TokenizeText
 from zephon._internal.replay import ReplayConfigService
 from zephon._internal.runners.inline import InlineStageRunner
 from zephon._internal.runners.process import ProcessStageRunner
@@ -288,8 +289,14 @@ class Engine:
         base_ctx: dict[str, Any] = {
             "datasets_by_id": work.datasets_by_id,
             "io_options": opts.io_options,
-            # A Batch in the plan pads longest-padded tokenizer rows per batch.
-            PAD_AT_BATCH_SERVICE: plan.batch_size_hint is not None,
+            # A Batch pads tokenize(padding=True) rows per batch; when no
+            # tokenizer pads that way, Batch skips looking for its tags.
+            PAD_AT_BATCH_SERVICE: plan.batch_size_hint is not None
+            and any(
+                isinstance(nd.op, TokenizeText) and nd.op.pads_to_longest()
+                for stage in plan.stages
+                for nd in stage.nodes
+            ),
         }
         if has_cacheable_dataset(work.datasets_by_id):
             validate_store_cache_disk_space(work.datasets_by_id, opts.io_options)

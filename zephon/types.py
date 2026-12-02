@@ -213,6 +213,11 @@ class ContributorRef:
     is_last_child: bool = True
 
 
+# ``SampleMeta.tags`` key ``batch()`` sets on a record it padded for
+# ``tokenize(padding=True)``: ``{"padding_length": int, "left": bool}``.
+_BATCH_PADDING_TAG = "_batch_padding"
+
+
 @dataclass(frozen=True, slots=True)
 class SampleMeta:
     """Lightweight metadata that uniquely identifies a sample in a shard.
@@ -331,11 +336,18 @@ class SampleMeta:
 
     @property
     def padding_length(self) -> int | None:
-        """Trailing pad-token count of a flat ``pack_flat`` record, else ``None``."""
+        """Trailing pad-token count, else ``None``.
+
+        Set for a flat ``pack_flat`` record, and for a record that ``batch()``
+        padded on the right for ``tokenize(padding=True)``.
+        """
         packing = self.tags.get("_packing_metadata")
-        if not packing:
-            return None
-        return packing.get("padding_length")
+        if packing:
+            return packing.get("padding_length")
+        padded = self.tags.get(_BATCH_PADDING_TAG)
+        if padded and not padded["left"]:
+            return padded["padding_length"]
+        return None
 
     def with_contributors(self, value: Iterable[ContributorRef] | None) -> "SampleMeta":
         """Return a new ``SampleMeta`` with contributors set/cleared in tags."""

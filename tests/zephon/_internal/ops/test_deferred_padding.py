@@ -10,6 +10,7 @@ from zephon._internal.ops.deferred_padding import (
     DeferredPadding,
     pad_deferred,
     pad_sequence,
+    retag_padding,
 )
 from zephon.types import SampleMeta, SampleRecord
 
@@ -157,3 +158,64 @@ def test_width_comes_from_the_token_field_only() -> None:
 
     assert a.payload["input_ids"] == [1, 2, 9]
     assert b.payload["input_ids"] == [3, 4, 5]
+
+
+def test_records_right_padding_as_padding_length() -> None:
+    short, longest = _rec(0, [1, 2]), _rec(1, [3, 4, 5])
+    pad_deferred([short, longest])
+
+    assert short.meta.padding_length == 1
+    assert short.meta.tags["_batch_padding"] == {"padding_length": 1, "left": False}
+    # The longest row gets no padding and no record of it.
+    assert longest.meta.padding_length is None
+    assert "_batch_padding" not in longest.meta.tags
+
+
+def test_left_padding_is_recorded_but_not_reported_as_trailing() -> None:
+    spec = DeferredPadding((("input_ids", 9),), left=True)
+    short = _rec(0, [1], spec=spec)
+    pad_deferred([short, _rec(1, [2, 3], spec=spec)])
+
+    assert short.meta.tags["_batch_padding"] == {"padding_length": 1, "left": True}
+    assert short.meta.padding_length is None
+
+
+def _bare(i: int, row: Any) -> SampleRecord:
+    meta = SampleMeta(
+        sample_id=(0, 0, i), lane_id=0, chunk_id=0, tags={DEFERRED_PADDING_TAG: _SPEC}
+    )
+    return SampleRecord(meta=meta, payload=row)
+
+
+def test_pads_a_payload_that_is_a_bare_token_list() -> None:
+    records = [_bare(0, [1, 2, 3]), _bare(1, [4, 5, 6, 7, 8])]
+    pad_deferred(records)
+
+    assert [r.payload for r in records] == [[1, 2, 3, 9, 9], [4, 5, 6, 7, 8]]
+    assert records[0].meta.padding_length == 2
+
+
+def test_pads_a_payload_that_is_a_bare_numpy_row() -> None:
+    np = pytest.importorskip("numpy")
+    records = [_bare(0, np.asarray([1, 2, 3])), _bare(1, np.asarray([4, 5, 6, 7, 8]))]
+    pad_deferred(records)
+
+    assert [r.payload.tolist() for r in records] == [[1, 2, 3, 9, 9], [4, 5, 6, 7, 8]]
+
+
+def test_ignores_payloads_that_are_not_token_rows() -> None:
+    text = _bare(0, "not tokens")
+    pad_deferred([text, _bare(1, [1, 2, 3])])
+
+    assert text.payload == "not tokens"
+    assert DEFERRED_PADDING_TAG not in text.meta.tags
+
+
+def test_retag_padding_sets_replaces_or_drops_the_tag() -> None:
+    record = _rec(0, [1])
+    other = DeferredPadding((("input_ids", 1),))
+
+    retag_padding([record], other)
+    assert record.meta.tags[DEFERRED_PADDING_TAG] is other
+    retag_padding([record], None)
+    assert DEFERRED_PADDING_TAG not in record.meta.tags

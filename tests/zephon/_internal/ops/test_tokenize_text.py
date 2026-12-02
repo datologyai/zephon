@@ -2607,3 +2607,44 @@ def test_retokenizing_with_longest_padding_replaces_the_tag() -> None:
 
     assert out.meta.tags[DEFERRED_PADDING_TAG].pad_values[0] == ("input_ids", 0)
     assert out.meta.tags["_other"] == 1
+
+
+@pytest.mark.parametrize("padding", ["longset", "true", 2])
+def test_unknown_padding_mode_raises(padding: Any) -> None:
+    with pytest.raises(ValueError, match="padding must be one of"):
+        TokenizeText(tokenizer_id="__fallback__", field="text", padding=padding)
+
+
+@pytest.mark.parametrize(
+    "padding", [False, True, "longest", "max_length", "do_not_pad"]
+)
+def test_supported_padding_modes_construct(padding: Any) -> None:
+    TokenizeText(
+        tokenizer_id="__fallback__", field="text", padding=padding, max_length=8
+    )
+
+
+def test_tokenizer_default_deferral_requires_a_pad_or_eos_token() -> None:
+    """Hugging Face refuses to pad without PAD or EOS; deferring must too."""
+
+    class NoPadTok:
+        name_or_path = "no-pad"
+        pad_token = None
+        pad_token_id = None
+        eos_token = None
+
+        def __call__(self, texts: list[str], **kwargs: Any) -> dict[str, Any]:
+            ids = [[5] * len(text.split()) for text in texts]
+            return {"input_ids": ids, "attention_mask": [[1] * len(r) for r in ids]}
+
+    op = _setup(
+        TokenizeText(
+            tokenizer=NoPadTok(),
+            field="text",
+            padding=True,
+            special_tokens="tokenizer_default",
+        ),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    with pytest.raises(ValueError, match="PAD token or an EOS token"):
+        op.process_many([_rec("a")])

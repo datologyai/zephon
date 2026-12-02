@@ -362,14 +362,14 @@ def test_batch_produces_consistent_sizes_with_parallelism() -> None:
     assert all_sizes[0] == [7] * expected_batches
 
 
-def test_batch_pads_deferred_padding_records_to_batch_longest() -> None:
+def _deferred_padding_records() -> list[SampleRecord]:
     from zephon._internal.ops.deferred_padding import (
         DEFERRED_PADDING_TAG,
         DeferredPadding,
     )
 
     spec = DeferredPadding((("input_ids", 0),))
-    records = [
+    return [
         SampleRecord(
             meta=SampleMeta(
                 sample_id=(0, 0, i),
@@ -381,7 +381,30 @@ def test_batch_pads_deferred_padding_records_to_batch_longest() -> None:
         )
         for i in range(3)
     ]
-    (batch,) = Batch(3).process_many(records)
+
+
+def _set_up_batch(*, pads_deferred: bool) -> Batch:
+    from zephon._internal.ops.deferred_padding import PAD_AT_BATCH_SERVICE
+    from zephon.ops.base import OpContext
+
+    op = Batch(3)
+    op.setup(OpContext({PAD_AT_BATCH_SERVICE: pads_deferred}))
+    return op
+
+
+def test_batch_skips_padding_when_no_tokenizer_defers_it() -> None:
+    records = _deferred_padding_records()
+    (batch,) = _set_up_batch(pads_deferred=False).process_many(records)
+
+    assert isinstance(batch, SampleBatch)
+    assert [len(r.payload["input_ids"]) for r in batch.records] == [1, 2, 3]
+
+
+def test_batch_pads_deferred_padding_records_to_batch_longest() -> None:
+    from zephon._internal.ops.deferred_padding import DEFERRED_PADDING_TAG
+
+    records = _deferred_padding_records()
+    (batch,) = _set_up_batch(pads_deferred=True).process_many(records)
 
     assert isinstance(batch, SampleBatch)
     assert [r.payload["input_ids"] for r in batch.records] == [

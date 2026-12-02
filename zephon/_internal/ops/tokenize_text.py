@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import typing
-from dataclasses import replace
 from types import ModuleType
 from typing import (
     TYPE_CHECKING,
@@ -22,10 +21,10 @@ from typing import (
 )
 
 from zephon._internal.ops.deferred_padding import (
-    DEFERRED_PADDING_TAG,
     PAD_AT_BATCH_SERVICE,
     DeferredPadding,
     pad_sequence,
+    retag_padding,
     seq_len,
 )
 from zephon._internal.ops.tokenize_base import _MISSING, TokenizeBase
@@ -61,6 +60,13 @@ log = logging.getLogger(__name__)
 
 _VALID_SPECIAL_TOKENS_MODES: tuple[str, ...] = typing.get_args(SpecialTokensMode)
 _VALID_MISSING_FIELD_MODES: tuple[str, ...] = typing.get_args(MissingFieldMode)
+_VALID_PADDING_MODES: tuple[bool | str, ...] = (
+    False,
+    True,
+    "longest",
+    "max_length",
+    "do_not_pad",
+)
 
 TokenSeq: TypeAlias = Union[
     "np.ndarray", "torch.Tensor", "tf.Tensor", Sequence[int], list[int]
@@ -141,12 +147,21 @@ class TokenizeText(TokenizeBase):
                 unpadded and ``Batch`` pads each batch to its own longest row
                 (on the tokenizer's ``padding_side`` under
                 ``tokenizer_default``). Ops between ``tokenize()`` and
-                ``batch()`` therefore see unpadded rows. ``Batch`` pads
+                ``batch()`` therefore see unpadded rows, and must keep the
+                ``input_ids`` key (or reduce the payload to the token row
+                itself) for ``Batch`` to pad it. ``Batch`` pads
                 ``input_ids``, ``attention_mask``, and a ``loss_mask`` as long
                 as ``input_ids`` (with 0); other per-token fields such ops add
-                are not padded. Without ``batch()``,
+                are not padded. ``Batch`` records the right padding it adds in
+                ``meta.padding_length``, so ``to_training()`` sets those labels
+                to ``ignore_index`` and marks them in ``padding_mask``; left
+                padding is not masked. Under ``tokenizer_default`` the
+                tokenizer must have a PAD or EOS token, as Hugging Face
+                requires. Without ``batch()``,
                 rows are padded to the longest row in each group of up to
-                ``max_batch`` records this op processes together.
+                ``max_batch`` records this op processes together. Any other
+                value than ``False``, ``True``, ``"longest"``,
+                ``"max_length"`` or ``"do_not_pad"`` raises ``ValueError``.
                 Note: ``padding="max_length"`` does not imply truncation. Rows
                 whose bracketed length exceeds ``max_length`` pass through
                 unchanged; only shorter rows are padded up. Matches HF.
@@ -208,6 +223,12 @@ class TokenizeText(TokenizeBase):
                 + f"got {missing_field!r}"
             )
 
+        # HF's padding modes. A misspelled string is truthy, so without this
+        # check it would silently pad as if it were "longest".
+        if padding not in _VALID_PADDING_MODES:
+            raise ValueError(
+                f"padding must be one of {_VALID_PADDING_MODES}, got {padding!r}"
+            )
         # HF accepts ``"do_not_pad"`` as a no-pad string; collapse to ``False``
         # so downstream ``if self.padding`` checks don't have to handle both.
         if padding == "do_not_pad":
@@ -308,7 +329,7 @@ class TokenizeText(TokenizeBase):
         # A downstream Batch pads longest-padded rows to its own longest row,
         # so this op's groups (which neither match batch() nor survive a
         # restore) never decide a row's width.
-        self._defer_padding = self._pads_to_longest() and bool(
+        self._defer_padding = self.pads_to_longest() and bool(
             ctx.get(PAD_AT_BATCH_SERVICE, False)
         )
 
@@ -345,6 +366,14 @@ class TokenizeText(TokenizeBase):
         self._ensure_padding_token()
         self._pad_token_id_cached = self._compute_pad_token_id()
         if self._defer_padding:
+            if not self._zephon_owns_brackets and self._configured_pad_id() is None:
+                # The tokenizer would have refused to pad; do not fall back to
+                # the placeholder id 0 just because Batch pads instead.
+                raise ValueError(
+                    "padding=True with special_tokens='tokenizer_default' needs a "
+                    + "PAD token or an EOS token to use as padding, and the "
+                    + "tokenizer has neither"
+                )
             pad_values: tuple[tuple[str, int], ...] = (
                 ("input_ids", self._pad_token_id_cached),
             )
@@ -387,7 +416,7 @@ class TokenizeText(TokenizeBase):
     def _num_specials_total(self) -> int:
         return self._num_specials_to_prepend() + self._num_specials_to_append()
 
-    def _pads_to_longest(self) -> bool:
+    def pads_to_longest(self) -> bool:
         """True for padding=True/"longest"; split mode pads each chunk itself."""
         return not (self.split_long_samples or self.padding in (False, "max_length"))
 
@@ -395,7 +424,7 @@ class TokenizeText(TokenizeBase):
         # padding=True/"longest" pads to the longest row in the batch, so a row's
         # output depends on its batch. A downstream Batch takes the padding
         # over at run time, but traits describe the op on its own.
-        pads_to_batch = self._pads_to_longest()
+        pads_to_batch = self.pads_to_longest()
         return OpTraits(
             calibration_replayable=not pads_to_batch,
             batch_shape_sensitive=pads_to_batch,
@@ -764,7 +793,7 @@ class TokenizeText(TokenizeBase):
                     self._set_payload_tensors(payload, ids, mask)
                     elem.payload = payload
 
-            self._retag_padding(elems)
+            retag_padding(elems, self._deferred_padding)
 
             # Return the original list structure
             return elems
@@ -776,24 +805,8 @@ class TokenizeText(TokenizeBase):
             ids = input_ids[idx]
             mask = attention_mask[idx] if attention_mask is not None else None
             results.extend(self._maybe_split_outputs(meta, payload, ids, mask))
-        self._retag_padding(results)
+        retag_padding(results, self._deferred_padding)
         return results
-
-    def _retag_padding(self, records: list[SampleRecord]) -> None:
-        """Replace any deferred-padding tag with this op's own, or drop it.
-
-        This op rewrites ``input_ids``, so a tag left by an earlier tokenize op
-        no longer describes the record and must not make ``Batch`` pad it.
-        """
-        spec = self._deferred_padding
-        for record in records:
-            tags = record.meta.tags
-            if tags.get(DEFERRED_PADDING_TAG) is spec:
-                continue
-            new_tags = {k: v for k, v in tags.items() if k != DEFERRED_PADDING_TAG}
-            if spec is not None:
-                new_tags[DEFERRED_PADDING_TAG] = spec
-            record.meta = replace(record.meta, tags=new_tags)
 
     def process_one(self, elem: SampleRecord) -> list[SampleRecord]:
         return self._process([elem])
@@ -919,16 +932,21 @@ class TokenizeText(TokenizeBase):
         return self._pad_token_id_cached
 
     def _compute_pad_token_id(self) -> int:
+        pad_id = self._configured_pad_id()
+        return 0 if pad_id is None else pad_id
+
+    def _configured_pad_id(self) -> int | None:
+        """Return the tokenizer's pad id, or None when it has no usable one."""
         tok = self.tok
         if tok is None:
-            return 0
+            return None
         pad_id = getattr(tok, "pad_token_id", None)
         if pad_id is None:
             pad_id = getattr(tok, "pad_token", None)
         try:
-            return int(pad_id) if pad_id is not None else 0
+            return int(pad_id) if pad_id is not None else None
         except Exception:
-            return 0
+            return None
 
     def _split_segments(
         self, ids: T_TokenSeq, mask: T_TokenSeq | None

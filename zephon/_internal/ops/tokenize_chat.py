@@ -23,6 +23,7 @@ from typing import (
 
 import numpy as np
 
+from zephon._internal.ops.deferred_padding import retag_padding
 from zephon._internal.ops.tokenize_base import _MISSING, TokenizeBase
 from zephon._internal.token_counting import (
     CountPlan,
@@ -1105,6 +1106,8 @@ class TokenizeChat(TokenizeBase):
         payload["input_ids"] = np.asarray(ids, dtype=np.int64)
         payload[self.mask_field_out] = mask
         record.payload = payload
+        # New input_ids: a padding tag from an earlier tokenize op is stale.
+        retag_padding([record], None)
         return [record]
 
     def process_one(self, elem: SampleRecord) -> list[SampleRecord]:
