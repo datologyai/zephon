@@ -566,6 +566,13 @@
 
 
 
+<span class="c1"># ``SampleMeta.tags`` key ``batch()`` sets on a record it padded for</span>
+<span class="c1"># ``tokenize(padding=True)``: ``{"field": str | None, "padding_length": int,</span>
+<span class="c1"># "left": bool}``. ``field`` is the padded token field, or ``None`` when the</span>
+<span class="c1"># payload is itself the token row.</span>
+<span class="n">_BATCH_PADDING_TAG</span> <span class="o">=</span> <span class="s2">"_batch_padding"</span>
+
+
 <div class="viewcode-block" id="SampleMeta">
 <a class="viewcode-back" href="../../api/records.html#zephon.types.SampleMeta">[docs]</a>
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">slots</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
@@ -731,6 +738,23 @@
         <span class="k">return</span> <span class="n">replace</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tags</span><span class="o">=</span><span class="n">tags</span><span class="p">)</span></div>
 </div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_token_padding</span><span class="p">(</span><span class="n">meta</span><span class="p">:</span> <span class="n">SampleMeta</span><span class="p">,</span> <span class="n">tokens_field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">"""Return the (left, right) pad counts of a record's token row.</span>
+
+<span class="sd">    Right padding includes a flat ``pack_flat`` record's ``padding_length``.</span>
+<span class="sd">    Padding ``batch()`` added for ``tokenize(padding=True)`` counts only when</span>
+<span class="sd">    it went into ``tokens_field`` (``None`` for a payload that is itself the</span>
+<span class="sd">    token row), so another field read as tokens is not masked.</span>
+<span class="sd">    """</span>
+    <span class="n">right</span> <span class="o">=</span> <span class="n">meta</span><span class="o">.</span><span class="n">padding_length</span> <span class="ow">or</span> <span class="mi">0</span>
+    <span class="n">padded</span> <span class="o">=</span> <span class="n">meta</span><span class="o">.</span><span class="n">tags</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">_BATCH_PADDING_TAG</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">padded</span> <span class="ow">or</span> <span class="n">padded</span><span class="p">[</span><span class="s2">"field"</span><span class="p">]</span> <span class="o">!=</span> <span class="n">tokens_field</span><span class="p">:</span>
+        <span class="k">return</span> <span class="mi">0</span><span class="p">,</span> <span class="n">right</span>
+    <span class="k">if</span> <span class="n">padded</span><span class="p">[</span><span class="s2">"left"</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="n">padded</span><span class="p">[</span><span class="s2">"padding_length"</span><span class="p">],</span> <span class="n">right</span>
+    <span class="k">return</span> <span class="mi">0</span><span class="p">,</span> <span class="n">right</span> <span class="o">+</span> <span class="n">padded</span><span class="p">[</span><span class="s2">"padding_length"</span><span class="p">]</span>
 
 
 <div class="viewcode-block" id="SampleRecord">
@@ -1039,8 +1063,12 @@
 <span class="sd">                zero. Callbacks must return their empty result or raise a clear</span>
 <span class="sd">                ValueError when they do not support empty batches.</span>
 <span class="sd">            ignore_index: Loss-ignore sentinel (default ``-100``). With</span>
-<span class="sd">                ``return_labels``, each record's trailing pad labels</span>
-<span class="sd">                (``meta.padding_length``) are set to this value.</span>
+<span class="sd">                ``return_labels``, each record's pad labels are set to this</span>
+<span class="sd">                value: trailing ones from ``meta.padding_length``, and those</span>
+<span class="sd">                ``batch()`` added to ``tokens_field`` for</span>
+<span class="sd">                ``tokenize(padding=True)`` on either side. With n leading pads</span>
+<span class="sd">                the first n labels are masked, which includes the first real</span>
+<span class="sd">                token, as nothing real precedes it.</span>
 <span class="sd">            rename_fields: Optional ``{emitted_key: new_key}`` mapping applied to</span>
 <span class="sd">                the output dict before exclusion (e.g. ``{"input_ids":</span>
 <span class="sd">                "input"}``). Source keys must be present in the output, except</span>
@@ -1062,8 +1090,10 @@
 <span class="sd">                and exclude_fields like other sequence fields.</span>
 <span class="sd">            return_padding_mask: Include a boolean input-aligned "padding_mask",</span>
 <span class="sd">                True only for trailing padding described by each record's</span>
-<span class="sd">                ``meta.padding_length`` plus padding added by pad_to_length</span>
-<span class="sd">                (missing metadata means no pre-existing padding).</span>
+<span class="sd">                ``meta.padding_length``, padding ``batch()`` added to</span>
+<span class="sd">                ``tokens_field`` for ``tokenize(padding=True)`` (leading or</span>
+<span class="sd">                trailing), plus padding added by pad_to_length (missing</span>
+<span class="sd">                metadata means no pre-existing padding).</span>
 <span class="sd">                Uses bool tensors/arrays or Python bools for lists. With labels,</span>
 <span class="sd">                drops the last token like input_ids; then follows flatten,</span>
 <span class="sd">                rename_fields, and exclude_fields. Independent of loss_mask:</span>
@@ -1371,10 +1401,18 @@
                 <span class="s2">"field_collators require mapping payloads with named fields"</span>
             <span class="p">)</span>
         <span class="n">custom_values</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">extra_data</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">collators</span><span class="p">}</span>
-        <span class="n">pad_lengths</span> <span class="o">=</span> <span class="p">[</span><span class="n">r</span><span class="o">.</span><span class="n">meta</span><span class="o">.</span><span class="n">padding_length</span> <span class="ow">or</span> <span class="mi">0</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">items</span><span class="p">]</span>
+        <span class="c1"># batch() padding for tokenize(padding=True) applies only to the field</span>
+        <span class="c1"># it padded; a bare token-row payload has no field name.</span>
+        <span class="n">row_field</span> <span class="o">=</span> <span class="n">resolved_tokens_field</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">payloads</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="nb">dict</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="n">pad_counts</span> <span class="o">=</span> <span class="p">[</span><span class="n">_token_padding</span><span class="p">(</span><span class="n">r</span><span class="o">.</span><span class="n">meta</span><span class="p">,</span> <span class="n">row_field</span><span class="p">)</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">items</span><span class="p">]</span>
+        <span class="n">left_pad_lengths</span> <span class="o">=</span> <span class="p">[</span><span class="n">lead</span> <span class="k">for</span> <span class="n">lead</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">pad_counts</span><span class="p">]</span>
+        <span class="n">pad_lengths</span> <span class="o">=</span> <span class="p">[</span><span class="n">pad</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">pad</span> <span class="ow">in</span> <span class="n">pad_counts</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">pad_to_length</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">lengths</span> <span class="o">=</span> <span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">values</span><span class="p">)</span> <span class="k">for</span> <span class="n">values</span> <span class="ow">in</span> <span class="n">token_lists</span><span class="p">]</span>
-            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="ow">not</span> <span class="mi">0</span> <span class="o">&lt;=</span> <span class="n">pad</span> <span class="o">&lt;=</span> <span class="n">length</span> <span class="k">for</span> <span class="n">pad</span><span class="p">,</span> <span class="n">length</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">pad_lengths</span><span class="p">,</span> <span class="n">lengths</span><span class="p">)):</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
+                <span class="ow">not</span> <span class="mi">0</span> <span class="o">&lt;=</span> <span class="n">lead</span> <span class="o">+</span> <span class="n">pad</span> <span class="o">&lt;=</span> <span class="n">length</span>
+                <span class="k">for</span> <span class="n">lead</span><span class="p">,</span> <span class="n">pad</span><span class="p">,</span> <span class="n">length</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">,</span> <span class="n">pad_lengths</span><span class="p">,</span> <span class="n">lengths</span><span class="p">)</span>
+            <span class="p">):</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                     <span class="s2">"padding_length must lie within its token document's length"</span>
                 <span class="p">)</span>
@@ -1421,6 +1459,7 @@
                 <span class="n">pad_lengths</span><span class="p">,</span>
                 <span class="n">framework</span><span class="p">,</span>
                 <span class="n">shifted</span><span class="o">=</span><span class="n">return_labels</span><span class="p">,</span>
+                <span class="n">left_pad_lengths</span><span class="o">=</span><span class="n">left_pad_lengths</span><span class="p">,</span>
             <span class="p">)</span>
             <span class="k">if</span> <span class="n">return_padding_mask</span><span class="p">:</span>
                 <span class="n">result</span><span class="p">[</span><span class="s2">"padding_mask"</span><span class="p">]</span> <span class="o">=</span> <span class="n">padding_mask</span>
@@ -1430,20 +1469,29 @@
             <span class="n">result</span><span class="p">[</span><span class="s2">"input_ids"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_slice_last_dim</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">),</span> <span class="n">framework</span><span class="p">)</span>
             <span class="n">labels</span> <span class="o">=</span> <span class="n">_slice_last_dim</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="nb">slice</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="kc">None</span><span class="p">),</span> <span class="n">framework</span><span class="p">)</span>
             <span class="c1"># After the shift, a record's trailing padding_length labels are</span>
-            <span class="c1"># exactly its right-pad tokens; mask by position, not by id.</span>
-            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">pad_lengths</span><span class="p">):</span>
+            <span class="c1"># exactly its right-pad tokens; mask by position, not by id. With n</span>
+            <span class="c1"># left pads, the first n labels are pads or the first real token,</span>
+            <span class="c1"># which has no real token before it to predict it from.</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="n">pad_lengths</span><span class="p">)</span> <span class="ow">or</span> <span class="nb">any</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">):</span>
                 <span class="c1"># An all-padding row loses one padding label in the shift too.</span>
+                <span class="n">row_lengths</span> <span class="o">=</span> <span class="p">[</span>
+                    <span class="n">pad_to_length</span> <span class="k">if</span> <span class="n">pad_to_length</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="n">row</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">token_lists</span>
+                <span class="p">]</span>
                 <span class="n">label_pad_lengths</span> <span class="o">=</span> <span class="p">[</span>
-                    <span class="n">n</span>
-                    <span class="o">-</span> <span class="nb">int</span><span class="p">(</span>
-                        <span class="n">n</span> <span class="o">&gt;</span> <span class="mi">0</span>
-                        <span class="ow">and</span> <span class="n">n</span>
-                        <span class="o">==</span> <span class="p">(</span><span class="n">pad_to_length</span> <span class="k">if</span> <span class="n">pad_to_length</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">len</span><span class="p">(</span><span class="n">row</span><span class="p">))</span>
-                    <span class="p">)</span>
-                    <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">row</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">pad_lengths</span><span class="p">,</span> <span class="n">token_lists</span><span class="p">)</span>
+                    <span class="n">n</span> <span class="o">-</span> <span class="nb">int</span><span class="p">(</span><span class="n">n</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">n</span> <span class="o">==</span> <span class="n">length</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">length</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">pad_lengths</span><span class="p">,</span> <span class="n">row_lengths</span><span class="p">)</span>
+                <span class="p">]</span>
+                <span class="n">label_lead_lengths</span> <span class="o">=</span> <span class="p">[</span>
+                    <span class="n">n</span> <span class="o">-</span> <span class="nb">int</span><span class="p">(</span><span class="n">n</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">n</span> <span class="o">==</span> <span class="n">length</span><span class="p">)</span>
+                    <span class="k">for</span> <span class="n">n</span><span class="p">,</span> <span class="n">length</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">left_pad_lengths</span><span class="p">,</span> <span class="n">row_lengths</span><span class="p">)</span>
                 <span class="p">]</span>
                 <span class="n">labels</span> <span class="o">=</span> <span class="n">_mask_padding_labels</span><span class="p">(</span>
-                    <span class="n">labels</span><span class="p">,</span> <span class="n">label_pad_lengths</span><span class="p">,</span> <span class="n">ignore_index</span><span class="p">,</span> <span class="n">framework</span>
+                    <span class="n">labels</span><span class="p">,</span>
+                    <span class="n">label_pad_lengths</span><span class="p">,</span>
+                    <span class="n">ignore_index</span><span class="p">,</span>
+                    <span class="n">framework</span><span class="p">,</span>
+                    <span class="n">left_pad_lengths</span><span class="o">=</span><span class="n">label_lead_lengths</span><span class="p">,</span>
                 <span class="p">)</span>
             <span class="n">result</span><span class="p">[</span><span class="s2">"labels"</span><span class="p">]</span> <span class="o">=</span> <span class="n">labels</span>
         <span class="k">else</span><span class="p">:</span>

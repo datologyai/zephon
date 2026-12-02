@@ -563,8 +563,12 @@ call each callback with empty values and length=pad_to_length or
 zero. Callbacks must return their empty result or raise a clear
 ValueError when they do not support empty batches.</p></li>
 <li><p><strong>ignore_index</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Loss-ignore sentinel (default <code class="docutils literal notranslate"><span class="pre">-100</span></code>). With
-<code class="docutils literal notranslate"><span class="pre">return_labels</span></code>, each record’s trailing pad labels
-(<code class="docutils literal notranslate"><span class="pre">meta.padding_length</span></code>) are set to this value.</p></li>
+<code class="docutils literal notranslate"><span class="pre">return_labels</span></code>, each record’s pad labels are set to this
+value: trailing ones from <code class="docutils literal notranslate"><span class="pre">meta.padding_length</span></code>, and those
+<code class="docutils literal notranslate"><span class="pre">batch()</span></code> added to <code class="docutils literal notranslate"><span class="pre">tokens_field</span></code> for
+<code class="docutils literal notranslate"><span class="pre">tokenize(padding=True)</span></code> on either side. With n leading pads
+the first n labels are masked, which includes the first real
+token, as nothing real precedes it.</p></li>
 <li><p><strong>rename_fields</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>] </em><em>| </em><em>None</em>) – Optional <code class="docutils literal notranslate"><span class="pre">{emitted_key:</span> <span class="pre">new_key}</span></code> mapping applied to
 the output dict before exclusion (e.g. <code class="docutils literal notranslate"><span class="pre">{&quot;input_ids&quot;:</span>
 <span class="pre">&quot;input&quot;}</span></code>). Source keys must be present in the output, except
@@ -586,8 +590,10 @@ an empty list for empty batches. Follows flatten, rename_fields,
 and exclude_fields like other sequence fields.</p></li>
 <li><p><strong>return_padding_mask</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Include a boolean input-aligned “padding_mask”,
 True only for trailing padding described by each record’s
-<code class="docutils literal notranslate"><span class="pre">meta.padding_length</span></code> plus padding added by pad_to_length
-(missing metadata means no pre-existing padding).
+<code class="docutils literal notranslate"><span class="pre">meta.padding_length</span></code>, padding <code class="docutils literal notranslate"><span class="pre">batch()</span></code> added to
+<code class="docutils literal notranslate"><span class="pre">tokens_field</span></code> for <code class="docutils literal notranslate"><span class="pre">tokenize(padding=True)</span></code> (leading or
+trailing), plus padding added by pad_to_length (missing
+metadata means no pre-existing padding).
 Uses bool tensors/arrays or Python bools for lists. With labels,
 drops the last token like input_ids; then follows flatten,
 rename_fields, and exclude_fields. Independent of loss_mask:
