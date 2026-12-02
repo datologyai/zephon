@@ -34,7 +34,7 @@ class _SlowQueue:
 
 
 def _drain(
-    runner_cls: type[QueueDrainStageRunner[Any]],
+    runner_cls: type[QueueDrainStageRunner[Any, Any]],
     items: list[Any],
     first_s: float = _READ_S,
 ) -> tuple[PumpTimer, list[Any]]:
@@ -85,7 +85,7 @@ def test_thread_drain_times_reads_after_the_first() -> None:
 @pytest.mark.parametrize("runner_cls", [ThreadStageRunner, ProcessStageRunner])
 @pytest.mark.parametrize("wait", [False, True])
 def test_result_reads_use_queue_replacement_hook(
-    runner_cls: type[QueueDrainStageRunner[Any]], wait: bool
+    runner_cls: type[QueueDrainStageRunner[Any, Any]], wait: bool
 ) -> None:
     items: list[Any] = ["replacement result"]
     handled: list[Any] = []

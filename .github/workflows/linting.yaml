@@ -46,6 +46,9 @@ jobs:
     - name: Run ruff lint
       run: |
         uv run ruff check . --exclude zephon/_version.py --exclude docs/
+    - name: Run ty type check (dev-only)
+      run: |
+        uv run ty check
     - name: Check overlapping overloads (pyright)
       run: |
         uv run pyright

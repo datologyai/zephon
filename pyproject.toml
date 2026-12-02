@@ -116,7 +116,7 @@ dev = [
     "pytest-cov>=4,<8",
     "ruff>=0.1.0",
     "ty>=1.0.0",
-    "pyright>=1.1.0",  # Kept solely for tests/packaging/test_verifytypes.py (--verifytypes)
+    "pyright>=1.1.0",
     "pre-commit>=3.0.0",
 ]
 test = [
@@ -239,6 +239,7 @@ allowed-unresolved-imports = [
     "cramjam.**",
     "datasets.**",
     "huggingface_hub.**",
+    "jinja2.**",
     "lance.**",
     "litdata.**",
     "lz4.**",
