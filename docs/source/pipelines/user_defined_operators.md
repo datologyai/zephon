@@ -193,13 +193,7 @@ Configuring `traits` is essential to get the operator to work the way you want i
 - `parallelism` notes the preference for how many workers should be given to the operator.
 - `requires_serial_state` causes the operator to run with parallelism 1 in deterministic
   mode.
-- `retains_inputs` requests copies of supported local SHM payloads before the
-  accumulator receives them. Use it for long-lived retention that could pin producer
-  allocations. Streaming shuffle enables it automatically. Private and unsupported
-  values remain unchanged; shared leaves are copied independently, so storage aliases
-  are not preserved. Worker outputs still follow the normal SHM policy. Accumulators
-  with `reads_payload=True` receive materialized copies; their subsequent process
-  dispatch uses the normal reducers.
+- Use `retains_inputs=True` if your accumulator holds on to records for a while. Zephon copies supported payloads out of local shared memory before passing them to your accumulator, so one small record doesn't keep the storage for a whole upstream batch alive. The built-in streaming shuffle sets this for you when it buffers records.
 - `batch_shape_sensitive` indicates your output depends on how records were grouped. It is
   descriptive only. In deterministic mode the runner already drops `max_latency_ms` from
   any `CountingAccumulator` your operator returns; a custom `Accumulator` that flushes on
