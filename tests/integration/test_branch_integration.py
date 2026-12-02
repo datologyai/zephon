@@ -6,14 +6,16 @@
 A runner joins ``RUNNERS`` in the change that gives it branch support, when it
 joins ``SUPPORTED_RUNNERS``. Ray runs branches in ``test_ray_integration.py``.
 
-The rows mix texts and chats. Texts go through a map that drops some of them;
-chats go through a map that counts answers, or through ``expand_chat()``,
-which gives a chat one child per answer and drops a chat with none.
+The rows mix texts, chats and images. Texts go through a map that drops some
+of them. Chats go through a map that counts answers, or through
+``expand_chat()``, which gives a chat one child per answer and drops a chat
+with none. Images name no branch, so ``default=`` sends them to a passthrough
+branch, which has no op.
 """
 
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -44,24 +46,29 @@ _PREFETCH = pytest.mark.parametrize(
 
 
 def _rows() -> list[dict[str, Any]]:
-    """Two texts, then a chat, over and over."""
+    """A chat, a text, then a text or an image, over and over."""
     rows: list[dict[str, Any]] = []
     for i in range(_ROWS):
-        if i % 3:
+        if i % 3 == 0:
+            roles = _CHATS[i // 3 % len(_CHATS)]
+            messages = [{"role": r, "content": f"{i}.{j}"} for j, r in enumerate(roles)]
+            rows.append({"id": i, "messages": messages})
+        elif i % 6 == 5:
+            rows.append({"id": i, "image": f"image {i}"})
+        else:
             rows.append({"id": i, "text": f"text {i}"})
-            continue
-        roles = _CHATS[i // 3 % len(_CHATS)]
-        messages = [{"role": r, "content": f"{i}.{j}"} for j, r in enumerate(roles)]
-        rows.append({"id": i, "messages": messages})
     return rows
 
 
 def _route(payload: Any) -> str:
-    return "chat" if "messages" in payload else "text"
+    """Name the row's kind; ``image`` names no branch."""
+    if "messages" in payload:
+        return "chat"
+    return "text" if "text" in payload else "image"
 
 
 def _drop_first(payload: Any) -> Any:
-    """Drop every sixteenth row, text or chat, before the branches."""
+    """Drop every sixteenth row, whatever its kind, before the branches."""
     return None if payload["id"] % 16 == 5 else payload
 
 
@@ -81,8 +88,11 @@ def _count_answers(payload: Any) -> Any:
 
 
 def _either(payload: Any) -> Any:
-    """One map that does what the two branches do."""
-    return _shout(payload) if _route(payload) == "text" else _count_answers(payload)
+    """One map that does what the branches do."""
+    kind = _route(payload)
+    if kind == "text":
+        return _shout(payload)
+    return _count_answers(payload) if kind == "chat" else payload
 
 
 def _seen_by_j(payload: Any) -> Any:
@@ -148,7 +158,13 @@ def _pipeline(
 
 def _branch(pipe: Pipeline, chat: Callable[[Branch], Branch]) -> Pipeline:
     return pipe.branch(
-        _route, {"text": lambda b: b.map_transform(_shout), "chat": chat}
+        _route,
+        {
+            "text": lambda b: b.map_transform(_shout),
+            "chat": chat,
+            "other": lambda b: b,
+        },
+        default="other",
     )
 
 
@@ -201,9 +217,10 @@ def _expanded_summary() -> list[tuple[int, int]]:
     for row in _rows():
         if _drop_first(row) is None:
             continue
-        if _route(row) == "text":
-            if _shout(row) is not None:
-                records.append((row["id"], 0))
+        kind = _route(row)
+        if kind == "image" or (kind == "text" and _shout(row) is not None):
+            records.append((row["id"], 0))
+        if kind != "chat":
             continue
         # A child per answer to a user turn, holding the chat up to it.
         roles = [message["role"] for message in row["messages"]]
@@ -219,22 +236,38 @@ def _expanded_summary() -> list[tuple[int, int]]:
 def _iterating(pipe: Pipeline) -> Iterator[Iterator[Any]]:
     """Iterate ``pipe``, and close the iterator on the way out."""
     iterator = iter(pipe)
+    close = getattr(iterator, "close", None)
+    # Without close(), stopping a run early would silently do nothing.
+    assert callable(close), f"{type(iterator).__name__} has no close()"
     try:
         yield iterator
     finally:
-        close = getattr(iterator, "close", None)
-        if close is not None:
-            close()
+        close()
 
 
-def _take(pipe: Pipeline, count: int) -> tuple[list[tuple[Any, ...]], dict[str, Any]]:
-    """Return the first ``count`` items and a checkpoint taken right after."""
+def _run(pipe: Pipeline, checkpoint_at: int) -> tuple[list[tuple[Any, ...]], Any]:
+    """Run ``pipe`` to the end, taking a checkpoint after ``checkpoint_at`` items."""
+    items: list[tuple[Any, ...]] = []
+    checkpoint: Any = None
     with _iterating(pipe) as iterator:
-        items = [_identity(next(iterator)) for _ in range(count)]
-        return items, pipe.checkpoint()
+        for item in iterator:
+            items.append(_identity(item))
+            if len(items) == checkpoint_at:
+                checkpoint = pipe.checkpoint()
+    assert checkpoint is not None, f"the run gave fewer than {checkpoint_at} items"
+    return items, checkpoint
 
 
-def _oldest_in_flight(checkpoint: dict[str, Any]) -> dict[int, int | None]:
+def _cut(records: int, after: str, fraction: float, lanes: int) -> int:
+    """Return an item count about ``fraction`` through, where lanes are even.
+
+    ``batch(4)`` gives at least a quarter as many items as there are records.
+    """
+    items = records // 4 if after == "batch" else records
+    return int(items * fraction) // lanes * lanes
+
+
+def _oldest_in_flight(checkpoint: Any) -> dict[int, int | None]:
     """Each lane's oldest chunk still in flight; older ones were released.
 
     A chunk is released once each of its records was delivered or dropped.
@@ -268,42 +301,62 @@ def test_branches_match_one_if_else_map(
             pipe.map_transform(_either)
         return _finish(pipe, after)
 
-    branched = _identities(build(with_branches=True))
-
-    assert branched == _identities(build(with_branches=False))
     kept = [
         row["id"]
         for row in _rows()
         if (u != "map" or _drop_first(row) is not None) and _either(row) is not None
     ]
+    cut = _cut(len(kept), after, 0.5, lanes)
+
+    branched, with_branches = _run(build(with_branches=True), cut)
+    chained, without = _run(build(with_branches=False), cut)
+
+    assert branched == chained
     assert [record_id for record_id, _ in _summary(branched)] == kept
     # Halfway through, the branches have released the same chunks as the map:
     # every dropped record's tombstone and every flush came through them.
-    cut = len(branched) // 2 // lanes * lanes
-    _, with_branches = _take(build(with_branches=True), cut)
-    _, without = _take(build(with_branches=False), cut)
     assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
 @pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
-@pytest.mark.parametrize("fraction", [0.25, 0.5, 0.75])
+@pytest.mark.parametrize(
+    ("fraction", "ahead"),
+    [
+        pytest.param(0.25, 0, id="quarter"),
+        pytest.param(
+            0.5,
+            1,
+            id="half-one-lane-ahead",
+            # Expected: the lanes have given different numbers of items.
+            marks=pytest.mark.filterwarnings(
+                "ignore:.*Checkpoint taken mid-window:RuntimeWarning"
+            ),
+        ),
+        pytest.param(0.75, 0, id="three-quarters"),
+    ],
+)
+@_PREFETCH
 def test_branches_resume_from_a_checkpoint(
-    runner: str, after: str, fraction: float, tmp_path: Path
+    runner: str,
+    after: str,
+    fraction: float,
+    ahead: int,
+    prefetch: tuple[int, int],
+    tmp_path: Path,
 ) -> None:
     def build() -> Pipeline:
-        return _finish(_expanded(_pipeline(runner, tmp_path)), after)
+        pipe = _pipeline(runner, tmp_path, prefetch=prefetch)
+        return _finish(_expanded(pipe), after)
 
-    baseline = _identities(build())
+    cut = _cut(len(_expanded_summary()), after, fraction, 2) + ahead
+    baseline, checkpoint = _run(build(), cut)
     assert _summary(baseline) == _expanded_summary()
-    # Cut where both lanes have given the same number of items.
-    cut = int(len(baseline) * fraction) // 2 * 2
 
-    prefix, checkpoint = _take(build(), cut)
     resumed = build()
     resumed.restore(checkpoint)
 
-    assert prefix + _identities(resumed) == baseline
+    assert _identities(resumed) == baseline[cut:]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -315,7 +368,7 @@ def test_branches_continue_on_more_ranks(
         pipe = _finish(_expanded(_pipeline(runner, tmp_path, lanes=4)), "map")
         return pipe.options(**options)
 
-    def by_lane(*runs: Pipeline | list[Any]) -> dict[int, list[tuple[Any, ...]]]:
+    def by_lane(*runs: Iterable[Any]) -> dict[int, list[tuple[Any, ...]]]:
         lanes: dict[int, list[tuple[Any, ...]]] = defaultdict(list)
         for run in runs:
             for item in run:
@@ -330,7 +383,8 @@ def test_branches_continue_on_more_ranks(
         prefix = [next(iterator) for _ in range(24)]
         checkpoint = pipe.checkpoint()
 
-    resumed: list[Pipeline] = []
+    resumed: list[list[Any]] = []
+    per_rank = 4 // ranks
     for rank in range(ranks):
         pipe = build(
             world_size=ranks,
@@ -340,7 +394,11 @@ def test_branches_continue_on_more_ranks(
             aggregate_dir=str(tmp_path / "aggregate"),
         )
         pipe.restore(checkpoint)
-        resumed.append(pipe)
+        items = list(pipe)
+        # The default mapping gives each rank a contiguous block of lanes.
+        lanes = {int(r.meta.lane_id) for item in items for r in _records(item)}
+        assert lanes == set(range(rank * per_rank, (rank + 1) * per_rank))
+        resumed.append(items)
 
     # Each lane runs on one rank, so its records keep their order.
     assert by_lane(prefix, *resumed) == baseline
@@ -356,6 +414,7 @@ def test_a_failing_branch_op_ends_the_run(
     pipe.branch(
         _route,
         {"text": lambda b: b.map_transform(_fail_on_40), "chat": lambda b: b},
+        default="chat",
     )
 
     # Runners report the op's error in their own way; the message survives.
@@ -374,6 +433,8 @@ def test_closing_a_branched_run_early_stops_it(
     with _iterating(pipe) as iterator:
         first = [_identity(next(iterator)) for _ in range(3)]
 
+    with pytest.raises(StopIteration):
+        next(iterator)
     again = _expanded(_pipeline(runner, tmp_path, prefetch=prefetch))
     assert _identities(again)[:3] == first
 
