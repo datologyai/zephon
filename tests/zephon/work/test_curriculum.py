@@ -6,6 +6,7 @@ import functools
 import math
 import operator
 import random
+from collections import Counter
 from typing import Any, cast
 
 import pytest
@@ -24,7 +25,6 @@ from zephon.work import (
     static_mixture,
 )
 from zephon.work.curriculum import CompiledStepPlan
-from zephon.work.static_mixture import LegacyFixedStrategy, _AllocationConfig
 
 
 def _make_dataset(name: str, n: int) -> Dataset:
@@ -185,7 +185,12 @@ def test_flat_interpolation_returns_its_stored_weight() -> None:
 
 @pytest.mark.parametrize(
     "start,scale,rounds",
-    [(0.1, 3.0, 10), (0.31791893133823645, 0.8327564571490031, 6), (0.7, 0.2, 50)],
+    [
+        (1.0, 2.0, 7),
+        (0.1, 3.0, 10),
+        (0.31791893133823645, 0.8327564571490031, 6),
+        (0.7, 0.2, 50),
+    ],
 )
 def test_max_weight_bounds_proportional_interpolations(
     start: float, scale: float, rounds: int
@@ -200,6 +205,7 @@ def test_max_weight_bounds_proportional_interpolations(
     )
     mixtures = {tuple(schedule.weights_at(r).values()) for r in range(rounds + 2)}
     assert len(mixtures) == 1
+    assert not schedule._varies
     for name in ("a", "b"):
         assert all(
             schedule.weights_at(r)[name] <= schedule.max_weight(name)
@@ -246,8 +252,8 @@ def test_chunk_round_indexing_across_lanes_agrees() -> None:
         assert lane0.next_chunk() is not None
         assert lane1.next_chunk() is not None
         expected = schedule.weights_at(chunk_round)
-        assert lane0._alloc_config.weights == expected
-        assert lane1._alloc_config.weights == expected
+        assert lane0._strategy.weights == expected
+        assert lane1._strategy.weights == expected
 
 
 def test_schedule_deterministic_under_out_of_lockstep_lanes() -> None:
@@ -336,8 +342,10 @@ def test_schedule_rejects_endless_terminating_source(
     lane = work.clone_for_lane(0, canonical_replicas=1)
     for _ in range(5):
         assert lane.next_chunk() is not None
-    with pytest.raises(ValueError, match="From chunk round 5 on.*would never stop"):
-        lane.next_chunk()
+    # A retry on the same lane must not slip past the check.
+    for _ in range(2):
+        with pytest.raises(ValueError, match="From chunk round 5 on.*would never stop"):
+            lane.next_chunk()
 
 
 def test_dataset_that_finishes_before_its_weight_drops_to_zero_can_stop() -> None:
@@ -406,6 +414,53 @@ def test_schedules_other_than_mixture_schedule_are_rejected(
 ) -> None:
     with pytest.raises(TypeError, match="schedule must be a MixtureSchedule"):
         _two_dataset_work(100, chunk_size=10, schedule=schedule)
+
+
+def test_proportional_interpolations_size_repeats_like_fixed_weights() -> None:
+    # 1:2 throughout: a fixed 1/3, 2/3 mixture fits datasets of one and two
+    # records in chunks of three, so the schedule must too.
+    schedule = MixtureSchedule(
+        {
+            "alpha": PhaseLinearSchedule([(0, 1.0), (7, 2.0)]),
+            "beta": PhaseLinearSchedule([(0, 2.0), (7, 4.0)]),
+        }
+    )
+    datasets = [_make_dataset("alpha", 1), _make_dataset("beta", 2)]
+    StaticMixtureWorkSource(
+        datasets, {"alpha": 1.0, "beta": 2.0}, chunk_size=3, exhausted_policy="repeat"
+    )
+    ScheduledMixtureWorkSource(
+        datasets, schedule, chunk_size=3, exhausted_policy="repeat"
+    )
+
+
+def test_a_dataset_dropping_out_does_not_starve_an_unchanged_one() -> None:
+    # C alternates between 5% and 0 while B stays at 2%. Each time C drops
+    # out, B must keep the fraction it has earned toward its next sample.
+    phases = [
+        (r, {"A": 93.0, "B": 2.0, "C": 5.0} if r % 2 == 0 else {"A": 98.0, "B": 2.0})
+        for r in range(100)
+    ]
+    schedule = MixtureSchedule(
+        {
+            name: PhaseConstantSchedule([(r, w.get(name, 0.0)) for r, w in phases])
+            for name in "ABC"
+        }
+    )
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset(name, 1_000) for name in "ABC"],
+        schedule,
+        chunk_size=10,
+        exhausted_policy="repeat",
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    counts: Counter[str] = Counter()
+    for _ in range(100):
+        chunk = lane.next_chunk()
+        assert chunk is not None
+        for name, ids in chunk.components.items():
+            counts[name] += len(ids)
+    assert counts == {"A": 955, "B": 20, "C": 25}
 
 
 def test_scheduled_source_has_no_length() -> None:
@@ -649,19 +704,6 @@ def test_replay_across_zero_weight_transitions() -> None:
         resumed.load_state_dict(state)
         for expected in chunks[start:]:
             assert resumed.next_chunk().components == expected.components
-
-
-def test_legacy_fixed_strategy_set_weights_raises() -> None:
-    cfg = _AllocationConfig(
-        component_order=("a", "b"),
-        weights={"a": 0.5, "b": 0.5},
-        chunk_size=10,
-        exhausted_policy={"a": "stop", "b": "stop"},
-        reshuffle_on_repeat={"a": False, "b": False},
-        max_repeats={"a": None, "b": None},
-    )
-    with pytest.raises(NotImplementedError, match="fixed quotas"):
-        LegacyFixedStrategy(config=cfg).set_weights({"a": 0.9, "b": 0.1})
 
 
 def test_schedule_to_dict_round_trip() -> None:
