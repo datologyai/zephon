@@ -384,11 +384,24 @@ class _FeedbackSchedule:
         return {"alpha": 0.0, "beta": 1.0}
 
 
-def test_duck_typed_schedules_are_rejected() -> None:
+class _ShiftedSchedule(MixtureSchedule):  # pyright: ignore[reportGeneralTypeIssues]
+    def weights_at(self, chunk_round: int) -> dict[str, float]:
+        return super().weights_at(chunk_round + 1)
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        cast(MixtureSchedule, _FeedbackSchedule()),
+        _ShiftedSchedule({"alpha": 1.0, "beta": 1.0}),
+    ],
+    ids=["duck-typed", "subclass"],
+)
+def test_schedules_other_than_mixture_schedule_are_rejected(
+    schedule: MixtureSchedule,
+) -> None:
     with pytest.raises(TypeError, match="schedule must be a MixtureSchedule"):
-        _two_dataset_work(
-            100, chunk_size=10, schedule=cast(MixtureSchedule, _FeedbackSchedule())
-        )
+        _two_dataset_work(100, chunk_size=10, schedule=schedule)
 
 
 def test_scheduled_source_has_no_length() -> None:
