@@ -224,6 +224,10 @@ class EncodedMessage:
                 )
                 sock.sendall(self.payload, _SEND_FLAGS)
             else:
+                if size >= 32 * 1024:
+                    sock.sendall(_LENGTH.pack(size), _SEND_FLAGS)
+                    sock.sendall(self.payload, _SEND_FLAGS)
+                    return
                 _LENGTH.pack_into(self.buffer, 0, size)
                 sock.sendall(self.buffer, _SEND_FLAGS)
             return

@@ -33,6 +33,7 @@ from zephon._internal.utils.fd_transport import (
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_BUFFER_BYTES,
     DEFAULT_IPC_TRANSPORT,
+    BufferedPickle,
     QueueTransportError,
     SocketConnection,
     read_frame,
@@ -572,9 +573,9 @@ class NamedQueue(mp_queues.Queue):
                 _check_transport(state)
                 raise
             item = (
-                frame.decode()
-                if isinstance(frame, ReceivedMessage)
-                else mp_queues._ForkingPickler.loads(frame)
+                mp_queues._ForkingPickler.loads(frame)
+                if isinstance(frame, bytes)
+                else frame.decode()
             )
         if isinstance(item, FeederError):
             raise QueueFeederError(
@@ -617,7 +618,9 @@ class NamedQueue(mp_queues.Queue):
             self._sem.release()
             raise
 
-    def _get_frame(self, block: bool, timeout: float | None) -> ReceivedMessage | bytes:
+    def _get_frame(
+        self, block: bool, timeout: float | None
+    ) -> ReceivedMessage | BufferedPickle | bytes:
         if self._closed:
             raise ValueError(f"Queue {self!r} is closed")
         state = self._transport_state
@@ -659,6 +662,8 @@ class NamedQueue(mp_queues.Queue):
                             nonblocking_start=True,
                             fd_frame=ReceivedMessage,
                             connection=self._reader,
+                            # Ready-result drains are faster with the ordinary reader.
+                            reuse_buffer=block,
                         )
                         if state[_BROKEN]:
                             _check_transport(state)

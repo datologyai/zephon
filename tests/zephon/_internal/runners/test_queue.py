@@ -1028,3 +1028,104 @@ def test_partial_large_body_is_fatal_after_stall(framed_queue, blocking):
     assert exc.value.__context__.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
     with pytest.raises(queue.QueueTransportError):
         q.get_nowait()
+
+
+def test_large_native_body_then_rights_then_extended_body(framed_queue):
+    q = framed_queue
+    first = b"a" * 300_000
+    last = b"z" * 180_000
+    errors = []
+    with tempfile.TemporaryFile() as backing:
+        backing.write(b"descriptor bytes")
+        backing.flush()
+        stat = os.fstat(backing.fileno())
+        message = wire.EncodedMessage("descriptor")
+        message.table.add(backing.fileno(), (stat.st_dev, stat.st_ino))
+
+        def send():
+            try:
+                q._sem.acquire()
+                q._writer.send_bytes(ForkingPickler.dumps(first))
+                q._sem.acquire()
+                message.send(q._writer.socket)
+                extended = ForkingPickler.dumps(last)
+                q._sem.acquire()
+                q._writer.socket.sendall(struct.pack("!iQ", -1, len(extended)))
+                q._writer.socket.sendall(extended)
+            except BaseException as exc:
+                errors.append(exc)
+                q.abort()
+
+        thread = threading.Thread(target=send)
+        thread.start()
+        try:
+            assert q.get(timeout=10) == first
+            frame = q._get_frame(True, 10)
+            assert isinstance(frame, wire.ReceivedMessage)
+            try:
+                assert len(frame.fds) == 1
+                assert os.pread(frame.fds[0], 16, 0) == b"descriptor bytes"
+                assert frame.decode() == "descriptor"
+            finally:
+                frame.close()
+            assert q.get(timeout=10) == last
+        finally:
+            q.abort()
+            thread.join(5)
+            message.close()
+        assert not thread.is_alive()
+        assert not errors
+
+
+_nested_target = None
+
+
+def _receive_next():
+    return _nested_target.get(timeout=10)
+
+
+def _raise_during_unpickle():
+    raise ValueError("user rebuild failed")
+
+
+class _Rebuild:
+    def __init__(self, callback):
+        self.callback = callback
+
+    def __reduce__(self):
+        return self.callback, ()
+
+
+def test_reentrant_unpickle_keeps_outer_buffer(framed_queue, monkeypatch):
+    monkeypatch.setitem(globals(), "_nested_target", framed_queue)
+    outer_tail = b"a" * 300_000
+    inner_body = b"b" * 320_000
+    framed_queue.put((_Rebuild(_receive_next), outer_tail))
+    framed_queue.put(inner_body)
+    nested, tail = framed_queue.get(timeout=10)
+    assert nested == inner_body
+    assert tail == outer_tail
+
+
+def test_rebuild_exception_returns_buffer_without_breaking_next_frame(framed_queue):
+    framed_queue.put((_Rebuild(_raise_during_unpickle), b"x" * 300_000))
+    framed_queue.put(b"y" * 180_000)
+    with pytest.raises(ValueError, match="user rebuild failed"):
+        framed_queue.get(timeout=10)
+    assert framed_queue.get(timeout=10) == b"y" * 180_000
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_only_blocking_get_reuses_large_pickle_buffer(
+    framed_queue: NamedQueue, blocking: bool
+) -> None:
+    payload = b"x" * (256 * 1024)
+    framed_queue.put(payload)
+    assert framed_queue._reader.poll(5)
+    frame = framed_queue._get_frame(blocking, 5 if blocking else None)
+    if isinstance(frame, ipc.BufferedPickle):
+        assert blocking
+        assert frame.decode() == payload
+    else:
+        assert not blocking and isinstance(frame, bytes)
+        assert ForkingPickler.loads(frame) == payload

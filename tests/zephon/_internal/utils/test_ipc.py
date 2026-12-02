@@ -207,6 +207,57 @@ def test_short_header_finishes_the_owned_frame(extended):
     assert not error and not sender.is_alive()
 
 
+def test_large_pickle_buffer_excludes_outstanding_frames_and_stale_bytes():
+    payload = b"x" * (256 * 1024)
+    reader, writer = socket.socketpair()
+
+    def send():
+        try:
+            for data in (payload, b"y" * len(payload), b"z" * (len(payload) // 2)):
+                encoded = ForkingPickler.dumps(data)
+                writer.sendall(ipc._LENGTH.pack(len(encoded)))
+                writer.sendall(encoded)
+        finally:
+            writer.close()
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    try:
+        # Keep the first frame checked out across a second read, as can happen
+        # when rebuilding an object calls get() recursively on the same thread.
+        def read():
+            frame = ipc.read_frame(
+                reader,
+                fd_frame=lambda sock: pytest.fail("unexpected FD"),
+                reuse_buffer=True,
+            )
+            assert isinstance(frame, ipc.BufferedPickle)
+            return frame
+
+        first = read()
+        second = read()
+        assert second.decode() == b"y" * len(payload)
+        third = read()
+        assert third.decode() == b"z" * (len(payload) // 2)
+        assert first.decode() == payload
+    finally:
+        reader.close()
+        thread.join(5)
+
+
+def test_partial_large_pickle_is_a_transport_failure():
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.sendall(ipc._LENGTH.pack(256 * 1024) + b"partial")
+        writer.shutdown(socket.SHUT_WR)
+        with pytest.raises(ipc.QueueTransportError, match="inside a message"):
+            ipc.read_frame(
+                reader,
+                fd_frame=lambda sock: pytest.fail("unexpected FD"),
+                reuse_buffer=True,
+            )
+
+
 @pytest.mark.parametrize("truncate", [False, True])
 def test_guarded_native_frame_handles_short_reads(truncate: bool) -> None:
     expected = bytes(range(256)) * 1024
