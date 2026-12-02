@@ -187,9 +187,12 @@ class _LaneState:
     swrr: SmoothWeightedRoundRobin[int] | None = None
     # Highest chunk id adopted this epoch; late records cannot restore older targets.
     target_chunk_id: int | None = None
+    # The target that chunk requested, before exhausted components are removed.
+    requested_target: dict[int, float] | None = None
     # Track total samples currently buffered (for max_buffer_size check)
     total_buffered: int = 0
-    # Warmup spans target changes, including temporary absence of a target.
+    # Warmup spans target changes, including temporary absence of a target,
+    # unless a scheduled change also clears the emission history.
     total_emitted: float = 0.0
     # Counter for obsolete interleaving: counts emissions since last obsolete drain
     emissions_since_obsolete_drain: int = 0
@@ -344,11 +347,17 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
 
             # Targets are per chunk. Reordering must not restore older targets.
             if state.target_chunk_id is None or chunk_id > state.target_chunk_id:
-                if self._targets_change_by_design and state.total_buffered:
+                if (
+                    self._targets_change_by_design
+                    and state.total_buffered
+                    and state.target_chunk_id is not None
+                    and self._requested_target(lane_id, chunk_id)
+                    != state.requested_target
+                ):
                     # Finish the earlier chunks under their own target before
-                    # adopting a later one; leftovers would otherwise queue
-                    # ahead of the next phase's records round after round.
-                    ready.extend(self._emit_all(lane_id, state))
+                    # adopting a new one, as a flush would: leftovers would
+                    # otherwise queue ahead of the next phase's records.
+                    ready.extend(self.flush(lane_id=lane_id))
                 self._update_lane_swrr(lane_id, chunk_id, state)
                 state.target_chunk_id = chunk_id
 
@@ -381,19 +390,6 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
             record = self._emit_one(
                 lane_id, state, force=force and state.total_buffered > drain_target
             )
-            if record is None:
-                break
-            state.total_buffered -= 1
-            emitted.append(record)
-        return [(emitted, 0)] if emitted else []
-
-    def _emit_all(
-        self, lane_id: int, state: _LaneState
-    ) -> list[ReadyBatch[SampleRecord]]:
-        """Emit every buffered record, best available first."""
-        emitted: list[SampleRecord] = []
-        while self._has_buffered_samples(state):
-            record = self._emit_one(lane_id, state, force=True)
             if record is None:
                 break
             state.total_buffered -= 1
@@ -452,7 +448,18 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
                     discarded += dropped
                     discarded_lanes += 1
             else:
-                ready.extend(self._emit_all(lid, state))
+                emitted_batch: list[SampleRecord] = []
+
+                while self._has_buffered_samples(state):
+                    record = self._emit_one(lid, state, force=True)
+                    if record is not None:
+                        state.total_buffered -= 1
+                        emitted_batch.append(record)
+                    else:
+                        break
+
+                if emitted_batch:
+                    ready.append((emitted_batch, 0))
 
             # Recreate lane state even with empty buffers: replay needs fresh
             # emission history and tie ordering. Exhaustion is reloaded from the
@@ -555,6 +562,12 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
             return exhaustion.continuing - {exhaustion.final_component}
         return exhaustion.continuing
 
+    def _requested_target(self, lane_id: int, chunk_id: int) -> dict[int, float] | None:
+        target = self._config.mixture_override_by_id
+        if not target and self._get_chunk_mixture is not None:
+            target = self._get_chunk_mixture(lane_id, chunk_id)
+        return dict(target) if target else None
+
     def _update_lane_swrr(self, lane_id: int, chunk_id: int, state: _LaneState) -> None:
         """Adopt the operator override, or the chunk target if no override is set."""
         if state.removed_by_exhaustion is None:
@@ -563,11 +576,10 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
                 if self._get_source_exhaustion is not None
                 else frozenset()
             )
-        target = self._config.mixture_override_by_id
-        if not target and self._get_chunk_mixture is not None:
-            target = self._get_chunk_mixture(lane_id, chunk_id)
+        target = self._requested_target(lane_id, chunk_id)
+        state.requested_target = target
         previous = state.swrr.target_ratios if state.swrr is not None else None
-        self._set_target(state, target or None)
+        self._set_target(state, target)
         if (
             self._targets_change_by_design
             and state.swrr is not None
@@ -575,6 +587,8 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
             and state.swrr.target_ratios != previous
         ):
             state.swrr.forget_history()
+            # Warm up again: the drift warning compares against this target only.
+            state.total_emitted = 0.0
 
     def _set_target(self, state: _LaneState, target: dict[int, float] | None) -> None:
         """Filter out exhausted components and update buffer eligibility."""
