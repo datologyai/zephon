@@ -2759,7 +2759,7 @@ def test_reused_storage_is_detached_and_leaf_copies_are_independent(kind: str) -
     source = storage if kind == "torch" else shm_coalesce._shared_numpy_view(storage)
     records = _round_trip(_prepare({"left": source[2:12], "right": source[6:16]}))
     assert any(key.startswith("reuse:") for key in records[0].payload._buffers)
-    shm_coalesce.own_shared_payloads(records, lazy=False)
+    shm_coalesce.own_shared_payloads(records, for_process_queue=False)
     result = records[0].payload
     result["left"][4] = -999
     assert result["right"][0] == 6
@@ -2774,7 +2774,7 @@ def test_materialized_strided_views_copy_only_logical_values(kind: str) -> None:
         source = shm_coalesce._shared_numpy_view(storage)[24:3:-3]
         source.flags.writeable = False
     records = [SampleRecord(_meta(0), source)]
-    shm_coalesce.own_shared_payloads(records, lazy=False)
+    shm_coalesce.own_shared_payloads(records, for_process_queue=False)
     result = records[0].payload
     if kind == "torch":
         torch.testing.assert_close(result, source)
@@ -2875,12 +2875,14 @@ class _UnknownLazy(LazyPayload):
         return 0
 
 
-@pytest.mark.parametrize("lazy", [False, True])
-def test_unsupported_and_unknown_lazy_payloads_are_unchanged(lazy: bool) -> None:
+@pytest.mark.parametrize("for_process_queue", [False, True])
+def test_unsupported_and_unknown_lazy_payloads_are_unchanged(
+    for_process_queue: bool,
+) -> None:
     unsupported = torch.empty(3, device="meta")
     unknown = _UnknownLazy()
     records = [SampleRecord(_meta(0), unsupported), SampleRecord(_meta(1), unknown)]
-    shm_coalesce.own_shared_payloads(records, lazy=lazy)
+    shm_coalesce.own_shared_payloads(records, for_process_queue=for_process_queue)
     assert records[0].payload is unsupported
     assert records[1].payload is unknown
 
@@ -2889,7 +2891,7 @@ def test_torch_absent_is_a_noop(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {"array": np.arange(4)}
     records = [SampleRecord(_meta(0), payload)]
     monkeypatch.setattr(shm_coalesce, "_get_torch", lambda: None)
-    shm_coalesce.own_shared_payloads(records, lazy=False)
+    shm_coalesce.own_shared_payloads(records, for_process_queue=False)
     assert records[0].payload is payload
 
 

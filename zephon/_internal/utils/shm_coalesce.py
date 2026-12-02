@@ -1703,11 +1703,11 @@ def _reconstruct_microbatch_lazy(
 
 
 class _InputOwnershipPreparation(_PayloadPreparation):
-    """Reuse payload collection, producing final private leaves immediately."""
+    """Copy shared leaves while keeping the payload's structure deferred."""
 
-    def __init__(self, *, wire_tensors: bool) -> None:
+    def __init__(self, *, copy_tensor_slots_as_bytes: bool) -> None:
         super().__init__(DEFAULT_PAYLOAD_MEMORY_POLICY)
-        self._wire_tensors = wire_tensors
+        self._copy_tensor_slots_as_bytes = copy_tensor_slots_as_bytes
         self._source_buffers: dict[str, Any] = {}
         self._byte_views: dict[int, tuple[np.ndarray, int]] = {}
 
@@ -1749,7 +1749,7 @@ class _InputOwnershipPreparation(_PayloadPreparation):
                 return leaf
             # Lists and legacy byte wrappers already copy during restoration.
             self._needs_payload_replacement = True
-            if self._wire_tensors and isinstance(leaf, _TensorSlot):
+            if self._copy_tensor_slots_as_bytes and isinstance(leaf, _TensorSlot):
                 buffer = self._source_buffers.get(leaf.buffer_key or leaf.dtype_key)
                 if buffer is not None:
                     # Slots index dense one-dimensional transport buffers. Copy
@@ -1800,7 +1800,7 @@ class _InputOwnershipPreparation(_PayloadPreparation):
 
 
 def own_shared_payloads(
-    items: list[Any], *, lazy: bool = True, reads_payload: bool = False
+    items: list[Any], *, for_process_queue: bool = True, reads_payload: bool = False
 ) -> None:
     """Detach supported shared inputs before an accumulator retains them.
 
@@ -1809,15 +1809,20 @@ def own_shared_payloads(
     Private payloads and unsupported values remain unchanged. Collection finishes
     before replacement so a failed copy leaves every input record intact.
 
-    Keep private tensor copies in inline descriptors across process dispatch.
-    Local runners can materialize them immediately with ``lazy=False``.
+    The process task queue serializes its inputs as supplied. Keep the copies
+    in inline descriptors so the queue sends tensor bytes without moving them
+    back into SHM. The worker resolves the descriptors after dequeue, or the
+    runner resolves them before ``push_many()`` if the accumulator reads payloads.
+    Local runners receive materialized copies.
     """
     if _get_torch() is None:
         return
-    preparation = _InputOwnershipPreparation(wire_tensors=lazy and not reads_payload)
+    preparation = _InputOwnershipPreparation(
+        copy_tensor_slots_as_bytes=for_process_queue and not reads_payload
+    )
     preparation.collect_items(items)
     preparation.replace_record_payloads()
-    if not lazy:
+    if not for_process_queue:
         resolve_lazy_payloads(
             [
                 record

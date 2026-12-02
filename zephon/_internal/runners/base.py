@@ -81,7 +81,7 @@ class BaseOperatorState:
     and ``flush()`` methods to determine when batches are ready.
     """
 
-    USES_MULTIPROCESSING_REDUCERS: ClassVar[bool] = False
+    USES_PROCESS_TASK_QUEUE: ClassVar[bool] = False
 
     node: Node
     deterministic: bool
@@ -250,7 +250,7 @@ class BaseOperatorState:
         if self._retains_inputs:
             own_shared_payloads(
                 items,
-                lazy=self.USES_MULTIPROCESSING_REDUCERS,
+                for_process_queue=self.USES_PROCESS_TASK_QUEUE,
                 reads_payload=self.accumulator_impl.reads_payload,
             )
         if self.accumulator_impl.reads_payload:

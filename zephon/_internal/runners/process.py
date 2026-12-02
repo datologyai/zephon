@@ -585,7 +585,7 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
 
 @dataclass
 class _ProcessOperatorState(QueueDrainOperatorState):
-    USES_MULTIPROCESSING_REDUCERS = True
+    USES_PROCESS_TASK_QUEUE = True
 
     task_queue: _QueueLike[_WorkerCommand] | None = field(init=False, default=None)
     workers: list[BaseProcess] = field(init=False, default_factory=list)
