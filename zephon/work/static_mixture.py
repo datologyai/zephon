@@ -9,7 +9,7 @@ import random
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, ClassVar, Literal
 
@@ -1084,6 +1084,13 @@ class AllocationStrategy(ABC):
         # Diagnostic only, read if the first global chunk fails; not checkpointed.
         self._last_failed_component: str | None = None
         self._redistributing = config.redistributing
+        self._weights: Mapping[str, float] = config.weights
+        self._has_zero_weight = any(w <= 0.0 for w in config.weights.values())
+
+    @property
+    def weights(self) -> Mapping[str, float]:
+        """The weights the next chunk draws with; read-only."""
+        return self._weights
 
     def _active_weights(
         self, cursors: Mapping[str, _DatasetCursor]
@@ -1094,7 +1101,9 @@ class AllocationStrategy(ABC):
         redistribution retires it per the checkpointed cursors. Treat the result
         as read-only: it may share the config's weight mapping.
         """
-        weights = self._config.weights
+        weights = self._weights
+        if not self._redistributing and not self._has_zero_weight:
+            return weights
         active = {
             name: weight
             for name, weight in weights.items()
@@ -1145,12 +1154,8 @@ class AllocationStrategy(ABC):
         """
 
     @abstractmethod
-    def clone(self, config: "_AllocationConfig | None" = None) -> "AllocationStrategy":
-        """Return an independent copy with deep-copied mutable state.
-
-        A given ``config`` replaces the parent's: lane clones each bind their
-        own config so scheduled weight updates stay lane-private.
-        """
+    def clone(self) -> "AllocationStrategy":
+        """Return an independent copy with deep-copied mutable state."""
 
     @abstractmethod
     def checkpoint_state(self) -> dict[str, Any]:
@@ -1203,15 +1208,6 @@ class AllocationStrategy(ABC):
         """Whether the source must run :meth:`prime` before it can produce chunks."""
         return False
 
-    def set_weights(self, weights: Mapping[str, float]) -> None:
-        """Install new per-component weights for subsequent chunks.
-
-        Mutates the (otherwise frozen) config's ``weights`` dict in place.
-        Strategies that cache quotas derived from the weights must override.
-        """
-        for name in self._config.component_order:
-            self._config.weights[name] = weights[name]
-
     def set_chunk_size(self, chunk_size: int) -> None:
         """Size the following chunks; a split chunk round is shorter."""
         if chunk_size != self._config.chunk_size:
@@ -1261,6 +1257,23 @@ class AllocationStrategy(ABC):
         """Calibrate per-run state (no-op outside token mode; idempotent)."""
 
 
+class _ReweightableStrategy(AllocationStrategy):
+    """A strategy whose weights a schedule may change between chunks."""
+
+    def set_weights(self, weights: Mapping[str, float]) -> None:
+        """Draw the following chunks with ``weights``, one per component."""
+        self._weights = {name: weights[name] for name in self._config.component_order}
+        self._has_zero_weight = any(w <= 0.0 for w in self._weights.values())
+
+    def _with_weights_of(
+        self, source: "_ReweightableStrategy"
+    ) -> "_ReweightableStrategy":
+        # set_weights replaces the mapping, so the clone can share it.
+        self._weights = source._weights
+        self._has_zero_weight = source._has_zero_weight
+        return self
+
+
 class QuotaAllocationStrategy(AllocationStrategy):
     """Shared ``produce`` for strategies that first compute integer quotas.
 
@@ -1304,7 +1317,7 @@ class QuotaAllocationStrategy(AllocationStrategy):
         return components
 
 
-class AccumulatorStrategy(QuotaAllocationStrategy):
+class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
     """Bresenham-style fractional-accumulator allocation (default).
 
     Over many chunks the running average converges to exact requested
@@ -1440,15 +1453,25 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
         # Every terminal None rolls back the accumulator advance, so a checkpoint
         # taken after a prefetched None never stores unfulfilled debits.
         saved = dict(self._accumulators)
-        if any(
-            name not in weights and self._accumulators[name] != 0.0
+        dropped = [
+            name
             for name in cfg.component_order
-        ):
-            # Dropping a component with nonzero fractional debt unbalances the
-            # survivors' rounding ledger, so restart all rounding. Zeroed entries
-            # prevent another reset on checkpoint restore, and a component that
-            # becomes active again rejoins with no debt.
-            self._accumulators = dict.fromkeys(cfg.component_order, 0.0)
+            if name not in weights and self._accumulators[name] != 0.0
+        ]
+        if dropped:
+            # Hand a dropped component's fractional debt to the survivors by
+            # weight: the accumulators keep their zero-sum balance, and each
+            # survivor keeps the fraction it has earned toward its next sample.
+            # The zeroed entry is not handed on again after a checkpoint restore,
+            # and a component that becomes active again rejoins with no debt.
+            accumulators = dict(self._accumulators)
+            debt = 0.0
+            for name in dropped:
+                debt += accumulators[name]
+                accumulators[name] = 0.0
+            for name, weight in weights.items():
+                accumulators[name] += debt * weight
+            self._accumulators = accumulators
         quotas = self._advance_accumulators(weights)
         wrapping: list[str] = []
         for name in cfg.component_order:
@@ -1605,11 +1628,12 @@ class AccumulatorStrategy(QuotaAllocationStrategy):
 
     # -- clone / checkpoint -----------------------------------------------
 
-    def clone(self, config: _AllocationConfig | None = None) -> "AccumulatorStrategy":
-        return AccumulatorStrategy(
-            config=self._config if config is None else config,
-            accumulators=self._accumulators,
+    def clone(self) -> "AccumulatorStrategy":
+        clone = AccumulatorStrategy(
+            config=self._config, accumulators=self._accumulators
         )
+        clone._with_weights_of(self)
+        return clone
 
     def checkpoint_state(self) -> dict[str, Any]:
         return {
@@ -1771,11 +1795,9 @@ class LegacyFixedStrategy(QuotaAllocationStrategy):
 
     # -- clone / checkpoint -----------------------------------------------
 
-    def clone(self, config: _AllocationConfig | None = None) -> "LegacyFixedStrategy":
+    def clone(self) -> "LegacyFixedStrategy":
         s = LegacyFixedStrategy.__new__(LegacyFixedStrategy)
-        AllocationStrategy.__init__(s, self._config if config is None else config)
-        # Copying the cache is safe: a lane config starts weight-identical and
-        # legacy mode rejects weight changes.
+        AllocationStrategy.__init__(s, self._config)
         s._chunk_quota = dict(self._chunk_quota)
         return s
 
@@ -1794,12 +1816,8 @@ class LegacyFixedStrategy(QuotaAllocationStrategy):
     ) -> "LegacyFixedStrategy":
         return cls(config=config)
 
-    def set_weights(self, weights: Mapping[str, float]) -> None:
-        """Reject weight updates: legacy quotas are fixed at construction."""
-        raise NotImplementedError("legacy_fixed allocation has fixed quotas")
 
-
-class TokenAwareStrategy(AllocationStrategy):
+class TokenAwareStrategy(_ReweightableStrategy):
     """Per-draw deficit allocation for token-denominated mixtures.
 
     Each draw serves the component most owed tokens and charges that sample's
@@ -2123,15 +2141,17 @@ class TokenAwareStrategy(AllocationStrategy):
 
     # -- clone / checkpoint -------------------------------------------------
 
-    def clone(self, config: _AllocationConfig | None = None) -> "TokenAwareStrategy":
-        return TokenAwareStrategy(
-            config=self._config if config is None else config,
+    def clone(self) -> "TokenAwareStrategy":
+        clone = TokenAwareStrategy(
+            config=self._config,
             datasets_by_name=self._datasets_by_name,
             dataset_ids=self._dataset_ids,
             estimation=self._estimation,
             deficits=self._deficits,
             ratios=self._ratios,
         )
+        clone._with_weights_of(self)
+        return clone
 
     def checkpoint_state(self) -> dict[str, Any]:
         # Preserve unprimed templates with token_ratios=None; producing lanes
@@ -2578,16 +2598,8 @@ class _MixtureWorkSource(WorkSource):
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)
         clone._datasets_by_id = dict(self._datasets_by_id)
-        # Each lane needs its own weight dictionary (shared with its own
-        # `_alloc_config`): lanes advance at different speeds, so a scheduled
-        # lane must not change the weights a sibling lane reads.
-        clone_alloc_config = replace(
-            self._alloc_config,
-            weights=dict(self._alloc_config.weights),
-        )
-        clone._alloc_config = clone_alloc_config
+        clone._alloc_config = self._alloc_config  # frozen, safe to share
         clone._explicit_policy_fields = self._explicit_policy_fields
-        clone._weights = clone_alloc_config.weights
         clone._seed = self._seed
         clone._global_chunk_index = self._global_chunk_index
         clone._lane_assignment = self._lane_assignment
@@ -2597,7 +2609,7 @@ class _MixtureWorkSource(WorkSource):
         clone._knobs_by_name = dict(self._knobs_by_name)
         clone._token_estimation = self._token_estimation
 
-        clone._strategy = self._strategy.clone(config=clone_alloc_config)
+        clone._strategy = self._strategy.clone()
 
         clone._cursors = {name: cur._clone() for name, cur in self._cursors.items()}
 
