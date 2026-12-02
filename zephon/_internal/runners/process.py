@@ -663,7 +663,9 @@ def _close_writer_end(q: Any) -> None:
             pass
 
 
-class ProcessStageRunner(QueueDrainStageRunner[_ProcessOperatorState]):
+class ProcessStageRunner(
+    QueueDrainStageRunner[_ProcessOperatorState, RunnerResult | _RelaxSignal]
+):
     """Execute a stage in dedicated worker processes with IPC queues.
 
     This runner is a concrete :class:`ConcurrentStageRunner` that offloads

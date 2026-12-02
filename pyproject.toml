@@ -265,7 +265,8 @@ allowed-unresolved-imports = [
 # Matches prior pyright config (reportIncompatibleMethodOverride = "none").
 incompatible-method-override = "ignore"
 
-# Kept solely for overlapping-overload checking (not yet in ty 1.0) and
+# Kept solely for checks not yet in ty 1.0 (overlapping overloads,
+# uninitialized instance variables, wildcard library imports) and
 # tests/packaging/test_verifytypes.py (--verifytypes).
 [tool.pyright]
 typeCheckingMode = "off"
@@ -273,6 +274,8 @@ include = ["zephon/**"]
 reportMissingImports = "none"
 reportMissingModuleSource = "none"
 reportOverlappingOverload = "error"
+reportUninitializedInstanceVariable = "error"
+reportWildcardImportFromLibrary = "error"
 
 # Pytest
 [tool.pytest.ini_options]

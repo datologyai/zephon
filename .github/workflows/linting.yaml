@@ -71,7 +71,7 @@ jobs:
         cache-suffix: ${{ env.IMAGE_OS }}
     - name: Install dependencies
       run: |
-        uv sync --group dev --group test
+        uv sync --python ${{ matrix.python_version }} --group dev --group test --all-extras
     - name: Run ty type check
       run: |
         uv run ty check --python-version ${{ matrix.python_version }}

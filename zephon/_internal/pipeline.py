@@ -396,7 +396,7 @@ class Pipeline(_RecordOps):
         if not branches:
             raise ValueError("branch() needs at least one branch")
         for name in branches:
-            if not isinstance(name, str) or not name:  # pyright: ignore[reportUnnecessaryIsInstance]
+            if not isinstance(name, str) or not name:
                 raise ValueError(
                     f"branch names must be non-empty strings, got {name!r}"
                 )

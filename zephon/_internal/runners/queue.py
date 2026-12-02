@@ -357,10 +357,15 @@ class NamedQueue(mp_queues.Queue):
     _stall_timeval: bytes | None = None
 
     if TYPE_CHECKING:
-        _notempty: Condition
-        _buffer: deque[Any]
-        _closed: bool
-        _thread: Any
+
+        @property
+        def _notempty(self) -> Condition: ...
+        @property
+        def _buffer(self) -> deque[Any]: ...
+        @property
+        def _closed(self) -> bool: ...
+        @property
+        def _thread(self) -> Any: ...
 
         def _reset(self, after_fork: bool = False) -> None: ...
 

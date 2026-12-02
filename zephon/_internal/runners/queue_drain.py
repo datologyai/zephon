@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import queue
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Generic, Sequence, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Sequence, TypeVar
 
 from zephon._internal.runners.concurrent import (
     ConcurrentOperatorState,
@@ -52,7 +52,9 @@ class QueueDrainOperatorState(ConcurrentOperatorState, Generic[TResult]):
         return self.pending_puts.is_zero()
 
 
-class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDrain]):
+class QueueDrainStageRunner(
+    ConcurrentStageRunner[SQueueDrain], Generic[SQueueDrain, TResult]
+):
     """:class:`ConcurrentStageRunner` variant using a ``result_queue`` handoff.
 
     Thread and process runners follow this pattern: workers run outside the
@@ -79,7 +81,17 @@ class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDr
     # keep counting.
     _UNTIMED_FIRST_POLL: ClassVar[bool] = False
 
-    def _get_result(self, state: SQueueDrain, timeout: float | None = None) -> Any:
+    if TYPE_CHECKING:
+
+        def _handle_result(
+            self,
+            state: SQueueDrain,
+            result: TResult,
+            next_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None,
+            context: ConcurrentRunContext,
+        ) -> None: ...
+
+    def _get_result(self, state: SQueueDrain, timeout: float | None = None) -> TResult:
         """Read a result; subclasses can account for queue replacement here."""
         if timeout is None:
             return self._queue_get_nowait(state.result_queue)
@@ -91,7 +103,7 @@ class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDr
         next_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None,
         context: ConcurrentRunContext,
     ) -> None:
-        item: Any = None
+        item: TResult | None = None
         if self._UNTIMED_FIRST_POLL:
             # The pump calls this about once per input item and the queue is
             # usually empty, so poll before starting the idle_drain timer:

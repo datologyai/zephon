@@ -134,7 +134,7 @@ class _ThreadOperatorState(QueueDrainOperatorState[RunnerResult]):
         self.parallelism = desired
 
 
-class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState]):
+class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult]):
     """Execute a stage locally using threads and bounded in-memory queues.
 
     This runner is a concrete :class:`ConcurrentStageRunner` that uses the
