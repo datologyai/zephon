@@ -81,7 +81,7 @@ class BaseOperatorState:
     and ``flush()`` methods to determine when batches are ready.
     """
 
-    SHIPS_PAYLOADS: ClassVar[bool] = False
+    USES_MULTIPROCESSING_REDUCERS: ClassVar[bool] = False
 
     node: Node
     deterministic: bool
@@ -242,6 +242,23 @@ class BaseOperatorState:
         self._source_exhaustion.clear()
         self._create_accumulator()
 
+    def _push_regular_inputs(
+        self,
+        items: list[RunnerStreamIn],
+        ready: list[tuple[list[RunnerStreamIn], int]],
+    ) -> None:
+        if self._retains_inputs:
+            own_shared_payloads(
+                items,
+                lazy=self.USES_MULTIPROCESSING_REDUCERS,
+                reads_payload=self.accumulator_impl.reads_payload,
+            )
+        if self.accumulator_impl.reads_payload:
+            resolve_lazy_payloads(items)
+        self._update_epoch_floor(items)
+        ready.extend(self.accumulator_impl.push_many(items))
+        self._try_release_stalled_sentinels(ready)
+
     def enqueue(
         self, elems: Sequence[RunnerStreamIn], *, force: bool = False
     ) -> list[tuple[list[RunnerStreamIn], int]]:
@@ -315,18 +332,7 @@ class BaseOperatorState:
             if is_sentinel(e):
                 # Flush preceding regular elements into the accumulator.
                 if pre_sentinel:
-                    if self._retains_inputs:
-                        own_shared_payloads(
-                            pre_sentinel,
-                            lazy=self.SHIPS_PAYLOADS,
-                            reads_payload=self.accumulator_impl.reads_payload,
-                        )
-                    if self.accumulator_impl.reads_payload:
-                        resolve_lazy_payloads(pre_sentinel)
-                    self._update_epoch_floor(pre_sentinel)
-                    batches = self.accumulator_impl.push_many(pre_sentinel)
-                    ready.extend(batches)
-                    self._try_release_stalled_sentinels(ready)
+                    self._push_regular_inputs(pre_sentinel, ready)
                     pre_sentinel = []
 
                 # Tombstone chunk ids constrain epoch eviction even though they
@@ -410,18 +416,7 @@ class BaseOperatorState:
 
         # Process remaining regular elements after the last sentinel.
         if pre_sentinel:
-            if self._retains_inputs:
-                own_shared_payloads(
-                    pre_sentinel,
-                    lazy=self.SHIPS_PAYLOADS,
-                    reads_payload=self.accumulator_impl.reads_payload,
-                )
-            if self.accumulator_impl.reads_payload:
-                resolve_lazy_payloads(pre_sentinel)
-            self._update_epoch_floor(pre_sentinel)
-            batches = self.accumulator_impl.push_many(pre_sentinel)
-            ready.extend(batches)
-            self._try_release_stalled_sentinels(ready)
+            self._push_regular_inputs(pre_sentinel, ready)
 
         # Force-flush on upstream close.
         if force:

@@ -191,7 +191,8 @@ class TestCoalesceEdgeCases:
             return inline_buffer(source, slot, shared)
 
         monkeypatch.setattr(shm_coalesce, "_inline_buffer", track_conversion)
-        preparation = shm_coalesce._PayloadPreparation.collect(records, _policy())
+        preparation = shm_coalesce._PayloadPreparation(_policy())
+        preparation.collect_items(records)
         assert not converted
         assert records[0].payload is payload
 

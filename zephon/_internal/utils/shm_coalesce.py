@@ -1038,16 +1038,8 @@ class _PayloadPreparation:
         self._needs_payload_replacement = False
         self._record_payloads: list[tuple[SampleRecord, Any]] = []
 
-    @classmethod
-    def collect(
-        cls, items: list[StreamItem], policy: PayloadMemoryPolicy
-    ) -> _PayloadPreparation:
+    def collect_items(self, items: list[StreamItem]) -> None:
         """Collect candidates and record descriptions without replacing payloads."""
-        preparation = cls(policy)
-        preparation._collect_items(items)
-        return preparation
-
-    def _collect_items(self, items: list[StreamItem]) -> None:
         for item in items:
             if isinstance(item, SampleRecord):
                 self._record_payloads.append(
@@ -1680,7 +1672,8 @@ def prepare_microbatch(
     """
     if _get_torch() is None:
         return MicrobatchEnvelope(items, {})
-    preparation = _PayloadPreparation.collect(items, policy)
+    preparation = _PayloadPreparation(policy)
+    preparation.collect_items(items)
     buffers = preparation.prepare_destinations()
     preparation.replace_record_payloads()
     return MicrobatchEnvelope(items, buffers)
@@ -1712,17 +1705,15 @@ def _reconstruct_microbatch_lazy(
 class _InputOwnershipPreparation(_PayloadPreparation):
     """Reuse payload collection, producing final private leaves immediately."""
 
-    _source_buffers: dict[str, Any]
-
     def __init__(self, *, wire_tensors: bool) -> None:
         super().__init__(DEFAULT_PAYLOAD_MEMORY_POLICY)
         self._wire_tensors = wire_tensors
+        self._source_buffers: dict[str, Any] = {}
         self._byte_views: dict[int, tuple[np.ndarray, int]] = {}
 
     def _collect_record_payload(self, payload: Any) -> Any:
         already_changed = self._needs_payload_replacement
         self._needs_payload_replacement = False
-        self._source_buffers = {}
         if isinstance(payload, ShmLazyPayload):
             self._source_buffers = payload._buffers
             prepared = _FlatSkeleton(
@@ -1824,7 +1815,7 @@ def own_shared_payloads(
     if _get_torch() is None:
         return
     preparation = _InputOwnershipPreparation(wire_tensors=lazy and not reads_payload)
-    preparation._collect_items(items)
+    preparation.collect_items(items)
     preparation.replace_record_payloads()
     if not lazy:
         resolve_lazy_payloads(
