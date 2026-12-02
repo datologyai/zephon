@@ -16,6 +16,7 @@ from zephon.work.static_mixture import (
     _accumulator_quota_bound,
     _is_unbounded,
     _MixtureWorkSource,
+    _ReweightableStrategy,
     _Sentinel,
     _validate_repeat_liveness,
 )
@@ -124,7 +125,10 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _apply_round_weights(self, chunk_round: int) -> None:
         if chunk_round == self._last_scheduled_round:
             return
-        self._strategy.set_weights(self._schedule.weights_at(chunk_round))
+        strategy = self._strategy
+        # A fresh or restored scheduled source never uses the legacy allocator.
+        assert isinstance(strategy, _ReweightableStrategy)
+        strategy.set_weights(self._schedule.weights_at(chunk_round))
         if not self._final_mixture_checked and (
             chunk_round >= self._schedule._final_round()
         ):
@@ -142,7 +146,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         draws, so this runs once the weights stop changing, not at construction.
         """
         cfg = self._alloc_config
-        idle = {name for name in cfg.component_order if cfg.weights[name] <= 0.0}
+        weights = self._strategy.weights
+        idle = {name for name in cfg.component_order if weights[name] <= 0.0}
         if cfg.stop_after_passes is not None:
             unfinished = [
                 name

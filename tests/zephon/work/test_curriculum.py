@@ -21,7 +21,6 @@ from zephon.work import (
     WorkChunk,
     static_mixture,
 )
-from zephon.work.static_mixture import LegacyFixedStrategy, _AllocationConfig
 
 
 def _make_dataset(name: str, n: int) -> Dataset:
@@ -249,8 +248,8 @@ def test_chunk_round_indexing_across_lanes_agrees() -> None:
         assert lane0.next_chunk() is not None
         assert lane1.next_chunk() is not None
         expected = schedule.weights_at(chunk_round)
-        assert lane0._alloc_config.weights == expected
-        assert lane1._alloc_config.weights == expected
+        assert lane0._strategy.weights == expected
+        assert lane1._strategy.weights == expected
 
 
 def test_schedule_deterministic_under_out_of_lockstep_lanes() -> None:
@@ -701,19 +700,6 @@ def test_replay_across_zero_weight_transitions() -> None:
         resumed.load_state_dict(state)
         for expected in chunks[start:]:
             assert resumed.next_chunk().components == expected.components
-
-
-def test_legacy_fixed_strategy_set_weights_raises() -> None:
-    cfg = _AllocationConfig(
-        component_order=("a", "b"),
-        weights={"a": 0.5, "b": 0.5},
-        chunk_size=10,
-        exhausted_policy={"a": "stop", "b": "stop"},
-        reshuffle_on_repeat={"a": False, "b": False},
-        max_repeats={"a": None, "b": None},
-    )
-    with pytest.raises(NotImplementedError, match="fixed quotas"):
-        LegacyFixedStrategy(config=cfg).set_weights({"a": 0.9, "b": 0.1})
 
 
 def test_schedule_to_dict_round_trip() -> None:
