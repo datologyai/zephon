@@ -141,7 +141,10 @@ class TokenizeText(TokenizeBase):
                 unpadded and ``Batch`` pads each batch to its own longest row
                 (on the tokenizer's ``padding_side`` under
                 ``tokenizer_default``). Ops between ``tokenize()`` and
-                ``batch()`` therefore see unpadded rows. Without ``batch()``,
+                ``batch()`` therefore see unpadded rows. ``Batch`` pads
+                ``input_ids``, ``attention_mask``, and a ``loss_mask`` as long
+                as ``input_ids`` (with 0); other per-token fields such ops add
+                are not padded. Without ``batch()``,
                 rows are padded to the longest row in each group of up to
                 ``max_batch`` records this op processes together.
                 Note: ``padding="max_length"`` does not imply truncation. Rows
@@ -347,6 +350,9 @@ class TokenizeText(TokenizeBase):
             )
             if self.add_attention_mask:
                 pad_values += (("attention_mask", 0),)
+            # An op between tokenize() and batch() may add a per-token
+            # loss_mask; Batch zero-pads it when it lines up with input_ids.
+            pad_values += (("loss_mask", 0),)
             # Zephon pads on the right in bracket modes; under
             # tokenizer_default, Batch pads where the tokenizer would have.
             left = (
@@ -758,12 +764,7 @@ class TokenizeText(TokenizeBase):
                     self._set_payload_tensors(payload, ids, mask)
                     elem.payload = payload
 
-            spec = self._deferred_padding
-            if spec is not None:
-                for elem in elems:
-                    elem.meta = replace(
-                        elem.meta, tags={**elem.meta.tags, DEFERRED_PADDING_TAG: spec}
-                    )
+            self._retag_padding(elems)
 
             # Return the original list structure
             return elems
@@ -775,7 +776,24 @@ class TokenizeText(TokenizeBase):
             ids = input_ids[idx]
             mask = attention_mask[idx] if attention_mask is not None else None
             results.extend(self._maybe_split_outputs(meta, payload, ids, mask))
+        self._retag_padding(results)
         return results
+
+    def _retag_padding(self, records: list[SampleRecord]) -> None:
+        """Replace any deferred-padding tag with this op's own, or drop it.
+
+        This op rewrites ``input_ids``, so a tag left by an earlier tokenize op
+        no longer describes the record and must not make ``Batch`` pad it.
+        """
+        spec = self._deferred_padding
+        for record in records:
+            tags = record.meta.tags
+            if tags.get(DEFERRED_PADDING_TAG) is spec:
+                continue
+            new_tags = {k: v for k, v in tags.items() if k != DEFERRED_PADDING_TAG}
+            if spec is not None:
+                new_tags[DEFERRED_PADDING_TAG] = spec
+            record.meta = replace(record.meta, tags=new_tags)
 
     def process_one(self, elem: SampleRecord) -> list[SampleRecord]:
         return self._process([elem])

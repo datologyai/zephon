@@ -39,7 +39,11 @@ class DeferredPadding:
 
     Attributes:
         pad_values: ``(field, pad value)`` pairs, for example
-            ``(("input_ids", pad_id), ("attention_mask", 0))``.
+            ``(("input_ids", pad_id), ("attention_mask", 0), ("loss_mask", 0))``.
+            The first field holds the tokens and sets the batch width. Each
+            other field is padded only when it is present and as long as the
+            record's unpadded tokens, so a per-token mask added between
+            ``tokenize()`` and ``batch()`` stays aligned with them.
         left: Pad at the start of the row instead of the end.
     """
 
@@ -107,42 +111,47 @@ def pad_sequence(
 
 
 def pad_deferred(records: Sequence[SampleRecord]) -> None:
-    """Pad tagged records to the longest row among them, then drop the tag.
+    """Pad tagged records to the longest token row among them, then drop the tag.
 
-    Each field is padded to the longest value of that field across the tagged
-    records. Records without the tag are left as they are. The padded rows go
-    into a new payload dict, so a dict shared with other records is not
-    changed.
+    The token field (the first in each record's ``pad_values``) sets the
+    width: the longest token row across the tagged records. Every other field
+    is padded to that width only when it is as long as the record's unpadded
+    tokens; a field of any other length is left for the consumer to reject.
+    Records without the tag are left as they are. The padded rows go into a
+    new payload dict, so a dict shared with other records is not changed.
     """
     specs = [record.meta.tags.get(DEFERRED_PADDING_TAG) for record in records]
     if all(spec is None for spec in specs):
         return
 
-    targets: dict[str, int] = {}
+    width = 0
     for record, spec in zip(records, specs):
         payload = record.payload
         if spec is None or not isinstance(payload, dict):
             continue
-        for field, _ in spec.pad_values:
-            value = payload.get(field)
-            if value is not None:
-                targets[field] = max(targets.get(field, 0), seq_len(value))
+        tokens = payload.get(spec.pad_values[0][0])
+        if tokens is not None:
+            width = max(width, seq_len(tokens))
 
     for record, spec in zip(records, specs):
         if spec is None:
             continue
         payload = record.payload
-        if isinstance(payload, dict):
+        tokens_field = spec.pad_values[0][0]
+        tokens = payload.get(tokens_field) if isinstance(payload, dict) else None
+        if tokens is not None:
+            assert isinstance(payload, dict)
+            length = seq_len(tokens)
             padded: dict[str, Any] = {}
-            for field, pad_val in spec.pad_values:
-                value = payload.get(field)
-                if value is None:
-                    continue
-                pad_len = targets[field] - seq_len(value)
-                if pad_len > 0:
-                    padded[field] = pad_sequence(
-                        value, pad_len, pad_val, left=spec.left
-                    )
+            if length < width:
+                for field, pad_val in spec.pad_values:
+                    value = payload.get(field)
+                    if value is not None and (
+                        field == tokens_field or seq_len(value) == length
+                    ):
+                        padded[field] = pad_sequence(
+                            value, width - length, pad_val, left=spec.left
+                        )
             if padded:
                 record.payload = {**payload, **padded}
         tags = {k: v for k, v in record.meta.tags.items() if k != DEFERRED_PADDING_TAG}

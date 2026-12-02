@@ -123,3 +123,37 @@ def test_pad_sequence_extends_list_in_place_only_when_asked() -> None:
     assert row == [1]
     assert pad_sequence(row, 1, 9, extend_list=True) is row
     assert row == [1, 9]
+
+
+_WITH_LOSS_MASK = DeferredPadding(
+    (("input_ids", 9), ("attention_mask", 0), ("loss_mask", 0))
+)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_aligned_loss_mask_is_zero_padded_on_the_token_side(left: bool) -> None:
+    spec = DeferredPadding(_WITH_LOSS_MASK.pad_values, left=left)
+    short = _rec(0, [1, 2], spec=spec, loss_mask=[0, 1])
+    pad_deferred([short, _rec(1, [3, 4, 5, 6], spec=spec, loss_mask=[1, 1, 1, 1])])
+
+    assert short.payload["loss_mask"] == ([0, 0, 0, 1] if left else [0, 1, 0, 0])
+    assert short.payload["input_ids"] == ([9, 9, 1, 2] if left else [1, 2, 9, 9])
+
+
+def test_misaligned_optional_field_is_left_unpadded() -> None:
+    """A loss_mask that does not match the unpadded tokens is not guessed at."""
+    short = _rec(0, [1, 2], spec=_WITH_LOSS_MASK, loss_mask=[1, 1, 1])
+    pad_deferred([short, _rec(1, [3, 4, 5, 6], spec=_WITH_LOSS_MASK)])
+
+    assert short.payload["input_ids"] == [1, 2, 9, 9]
+    assert short.payload["loss_mask"] == [1, 1, 1]
+
+
+def test_width_comes_from_the_token_field_only() -> None:
+    """A long optional field on one record does not widen the batch."""
+    a = _rec(0, [1, 2], spec=_WITH_LOSS_MASK, loss_mask=[1, 1, 1, 1, 1])
+    b = _rec(1, [3, 4, 5], spec=_WITH_LOSS_MASK)
+    pad_deferred([a, b])
+
+    assert a.payload["input_ids"] == [1, 2, 9]
+    assert b.payload["input_ids"] == [3, 4, 5]

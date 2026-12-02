@@ -210,3 +210,54 @@ def test_longest_padding_widths_match_after_restore() -> None:
     assert _batch_widths(full)[2] == {10}  # rows 64-95 hold row 90
     for b in resumed:
         b.to_training()
+
+
+def test_longest_padding_zero_pads_a_loss_mask_added_before_batch() -> None:
+    """A per-token loss_mask built between tokenize and batch stays aligned.
+
+    Padded positions must be excluded from the loss by to_training.
+    """
+    rows = [{"text": "a b"}, {"text": "a b c d"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("pad", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(tokenizer_id="__fallback__", field="text", padding=True)
+        .map_transform(
+            lambda p: {**p, "loss_mask": list(p["attention_mask"])}  # type: ignore[index]
+        )
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    short, long = (_payload_dict(r) for r in batch.records)
+    assert short["loss_mask"] == [1, 1, 1, 1, 0, 0]
+    assert len(short["input_ids"]) == len(long["input_ids"]) == 6
+
+    out = batch.to_training(return_labels=True, dtype=None)
+    # Labels are tokens[1:]; the short row's last two labels are padding.
+    assert out["labels"][0][-2:] == [-100, -100]
+    assert -100 not in out["labels"][0][:-2]
+    assert -100 not in out["labels"][1]
+
+
+def test_retokenizing_without_padding_keeps_row_widths() -> None:
+    """A second tokenize with padding=False drops the first one's padding tag."""
+    rows = [{"a": "x", "b": "p q"}, {"a": "x y z", "b": "p q r s"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("two", rows), chunk_size=2)
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(
+            tokenizer_id="__fallback__",
+            field="a",
+            padding=True,
+            preserve_upstream_payload=True,
+        )
+        .tokenize(tokenizer_id="__fallback__", field="b", padding=False)
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    # "p q" and "p q r s" plus BOS/EOS: 4 and 6 ids, left unpadded.
+    assert [len(_payload_dict(r)["input_ids"]) for r in batch.records] == [4, 6]

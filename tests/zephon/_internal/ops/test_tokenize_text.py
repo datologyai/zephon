@@ -2478,7 +2478,9 @@ def test_longest_padding_defers_to_batch_when_plan_batches() -> None:
     # Bracketed but unpadded: 2 + 2 specials and 4 + 2 specials.
     assert [len(_payload_dict(r)["input_ids"]) for r in out] == [4, 6]
     assert [len(_payload_dict(r)["attention_mask"]) for r in out] == [4, 6]
-    spec = DeferredPadding((("input_ids", 0), ("attention_mask", 0)), left=False)
+    spec = DeferredPadding(
+        (("input_ids", 0), ("attention_mask", 0), ("loss_mask", 0)), left=False
+    )
     assert [r.meta.tags[DEFERRED_PADDING_TAG] for r in out] == [spec, spec]
 
 
@@ -2493,7 +2495,10 @@ def test_deferred_padding_spec_omits_disabled_attention_mask() -> None:
         {PAD_AT_BATCH_SERVICE: True},
     )
     (out,) = op.process_many([_rec("a b")])
-    assert out.meta.tags[DEFERRED_PADDING_TAG].pad_values == (("input_ids", 0),)
+    assert out.meta.tags[DEFERRED_PADDING_TAG].pad_values == (
+        ("input_ids", 0),
+        ("loss_mask", 0),
+    )
 
 
 @pytest.mark.parametrize(
@@ -2553,5 +2558,52 @@ def test_tokenizer_default_defers_hf_padding_on_its_padding_side(side: str) -> N
     assert tok.calls[-1]["padding"] is False
     assert [len(_payload_dict(r)["input_ids"]) for r in out] == [1, 2]
     assert out[0].meta.tags[DEFERRED_PADDING_TAG] == DeferredPadding(
-        (("input_ids", 7), ("attention_mask", 0)), left=side == "left"
+        (("input_ids", 7), ("attention_mask", 0), ("loss_mask", 0)),
+        left=side == "left",
     )
+
+
+def _stale_tagged(text: str) -> SampleRecord:
+    rec = _rec(text)
+    stale = DeferredPadding((("input_ids", 99),))
+    rec.meta = SampleMeta(
+        sample_id=(0, 0, 0),
+        lane_id=0,
+        chunk_id=0,
+        tags={DEFERRED_PADDING_TAG: stale, "_other": 1},
+    )
+    return rec
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"padding": False},
+        {"padding": "max_length", "max_length": 8},
+        {"split_long_samples": True, "max_length": 3},
+    ],
+)
+def test_retokenizing_clears_an_earlier_deferred_padding_tag(
+    kwargs: dict[str, Any],
+) -> None:
+    """A later tokenize rewrites input_ids, so an earlier op's tag must go."""
+    op = _setup(
+        TokenizeText(tokenizer_id="__fallback__", field="text", **kwargs),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    out = op.process_many([_stale_tagged("a b c d")])
+
+    assert out
+    assert all(DEFERRED_PADDING_TAG not in r.meta.tags for r in out)
+    assert all(r.meta.tags.get("_other") == 1 for r in out)
+
+
+def test_retokenizing_with_longest_padding_replaces_the_tag() -> None:
+    op = _setup(
+        TokenizeText(tokenizer_id="__fallback__", field="text", padding=True),
+        {PAD_AT_BATCH_SERVICE: True},
+    )
+    (out,) = op.process_many([_stale_tagged("a b")])
+
+    assert out.meta.tags[DEFERRED_PADDING_TAG].pad_values[0] == ("input_ids", 0)
+    assert out.meta.tags["_other"] == 1

@@ -49,7 +49,9 @@ split the input sample into any number of output records that will each be at mo
 
 To give every row in a batch the same length, set `padding=True`. Each row is padded to
 the longest row of the batch that `batch()` puts it in. Ops between `tokenize` and
-`batch` therefore see unpadded rows, and batch widths are the same after a restore. For a
+`batch` therefore see unpadded rows, and batch widths are the same after a restore.
+`batch()` pads `input_ids`, `attention_mask`, and a `loss_mask` you add in between, as
+long as it lines up with `input_ids`; it does not pad other per-token fields. For a
 fixed width, set `padding="max_length"` together with `max_length`. Without `batch()`,
 `padding=True` pads to the longest row in each group of up to 64 records that `tokenize`
 processes together.
