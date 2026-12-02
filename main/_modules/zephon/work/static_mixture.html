@@ -345,7 +345,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Collection</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">enum</span><span class="w"> </span><span class="kn">import</span> <span class="n">Enum</span><span class="p">,</span> <span class="n">auto</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ClassVar</span><span class="p">,</span> <span class="n">Literal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ClassVar</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">cast</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
@@ -1033,7 +1033,8 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_fill_block_buffer</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Pull many blocks from shards, shuffle each in-place, and buffer."""</span>
-        <span class="n">block_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span><span class="p">))</span>  <span class="c1"># type: ignore[arg-type]</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">block_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span><span class="p">))</span>
         <span class="n">remaining_in_shards</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_remaining_in_shards</span>
         <span class="c1"># Round target up to a whole number of blocks.</span>
         <span class="n">target</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_BLOCK_BUFFER_TARGET</span><span class="p">,</span> <span class="n">remaining_in_shards</span><span class="p">)</span>
@@ -1202,7 +1203,8 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_seek_shard_cursor</span><span class="p">(</span><span class="n">p</span><span class="p">)</span>
             <span class="k">return</span>
 
-        <span class="n">block_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span><span class="p">))</span>  <span class="c1"># type: ignore[arg-type]</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">block_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_knobs</span><span class="o">.</span><span class="n">shuffle_block_size</span><span class="p">))</span>
 
         <span class="k">if</span> <span class="n">p</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_seek_shard_cursor</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
@@ -1316,7 +1318,11 @@
         <span class="n">state</span> <span class="o">=</span> <span class="n">_CursorStateV1</span><span class="p">(</span>
             <span class="n">position</span><span class="o">=</span><span class="n">snapshot</span><span class="o">.</span><span class="n">position</span><span class="p">,</span>
             <span class="n">epoch</span><span class="o">=</span><span class="n">snapshot</span><span class="o">.</span><span class="n">epoch</span><span class="p">,</span>
-            <span class="n">block_rng_snapshot</span><span class="o">=</span><span class="n">snapshot</span><span class="o">.</span><span class="n">block_rng_snapshot</span><span class="p">,</span>
+            <span class="n">block_rng_snapshot</span><span class="o">=</span><span class="p">(</span>
+                <span class="nb">dict</span><span class="p">(</span><span class="n">snapshot</span><span class="o">.</span><span class="n">block_rng_snapshot</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">snapshot</span><span class="o">.</span><span class="n">block_rng_snapshot</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                <span class="k">else</span> <span class="kc">None</span>
+            <span class="p">),</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">state</span><span class="o">.</span><span class="n">to_dict</span><span class="p">(</span><span class="n">strip_none</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -1620,7 +1626,7 @@
 
         <span class="k">def</span><span class="w"> </span><span class="nf">required</span><span class="p">(</span><span class="n">n</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
             <span class="n">share</span> <span class="o">=</span> <span class="n">shares</span><span class="p">[</span><span class="n">n</span><span class="p">]</span> <span class="o">*</span> <span class="n">cfg</span><span class="o">.</span><span class="n">chunk_size</span>
-            <span class="k">if</span> <span class="n">share</span><span class="o">.</span><span class="n">is_integer</span><span class="p">():</span>
+            <span class="k">if</span> <span class="nb">float</span><span class="p">(</span><span class="n">share</span><span class="p">)</span><span class="o">.</span><span class="n">is_integer</span><span class="p">():</span>
                 <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">share</span><span class="p">)</span>
             <span class="k">return</span> <span class="nb">min</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="n">share</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">,</span> <span class="n">cfg</span><span class="o">.</span><span class="n">chunk_size</span><span class="p">)</span>
 
@@ -3208,7 +3214,10 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_lane_assignment</span> <span class="o">=</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">lane_assignment</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_perm_block</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_perm_order</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_block_size_spec</span> <span class="o">=</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">shuffle_block_size_spec</span>
+        <span class="c1"># StaticMixtureState.__post_init__ already validates shuffle_block_size_spec.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_block_size_spec</span> <span class="o">=</span> <span class="n">cast</span><span class="p">(</span>
+            <span class="s2">"int | Literal['auto', 'global'] | None"</span><span class="p">,</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">shuffle_block_size_spec</span>
+        <span class="p">)</span>
 
         <span class="c1"># A different dataset set/order can't be reconciled — fail loudly.</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">dataset_ids</span><span class="p">:</span>

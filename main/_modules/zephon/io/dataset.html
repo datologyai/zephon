@@ -368,7 +368,6 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.index</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_and_load_index</span> <span class="k">as</span> <span class="n">_find_and_load_index</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.index.index_types</span><span class="w"> </span><span class="kn">import</span> <span class="n">IndexData</span> <span class="k">as</span> <span class="n">_IndexData</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.protocols</span><span class="w"> </span><span class="kn">import</span> <span class="n">RandomAccessShard</span> <span class="k">as</span> <span class="n">_RandomAccessShard</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.storage</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">RouterStorageBackend</span> <span class="k">as</span> <span class="n">_RouterStorageBackend</span><span class="p">,</span>
 <span class="p">)</span>
@@ -624,7 +623,7 @@
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_inmem_ids_counts</span><span class="p">(</span>
-    <span class="n">shards</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">_RandomAccessShard</span><span class="p">],</span>
+    <span class="n">shards</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">InMemoryShard</span><span class="p">],</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""Derive aligned ``(ids, counts)`` from resident in-memory shards."""</span>
     <span class="n">ids</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">k</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="n">shards</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span>

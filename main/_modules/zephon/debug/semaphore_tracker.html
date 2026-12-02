@@ -616,8 +616,8 @@
         <span class="n">_original_unregister</span> <span class="o">=</span> <span class="n">_resource_tracker</span><span class="o">.</span><span class="n">unregister</span>
 
         <span class="c1"># Patch instance methods</span>
-        <span class="n">_resource_tracker</span><span class="o">.</span><span class="n">register</span> <span class="o">=</span> <span class="n">_patched_register</span>  <span class="c1"># type: ignore[method-assign]</span>
-        <span class="n">_resource_tracker</span><span class="o">.</span><span class="n">unregister</span> <span class="o">=</span> <span class="n">_patched_unregister</span>  <span class="c1"># type: ignore[method-assign]</span>
+        <span class="n">_resource_tracker</span><span class="o">.</span><span class="n">register</span> <span class="o">=</span> <span class="n">_patched_register</span>  <span class="c1"># ty: ignore[invalid-assignment]</span>
+        <span class="n">_resource_tracker</span><span class="o">.</span><span class="n">unregister</span> <span class="o">=</span> <span class="n">_patched_unregister</span>  <span class="c1"># ty: ignore[invalid-assignment]</span>
 
         <span class="c1"># Also patch module-level functions (in case code imports them directly)</span>
         <span class="n">_original_module_register</span> <span class="o">=</span> <span class="n">rt_module</span><span class="o">.</span><span class="n">register</span>
@@ -631,8 +631,8 @@
             <span class="n">_capture_unregistration</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">rtype</span><span class="p">)</span>
             <span class="k">return</span> <span class="n">_original_module_unregister</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">rtype</span><span class="p">)</span>
 
-        <span class="n">rt_module</span><span class="o">.</span><span class="n">register</span> <span class="o">=</span> <span class="n">_patched_module_register</span>  <span class="c1"># type: ignore[assignment]</span>
-        <span class="n">rt_module</span><span class="o">.</span><span class="n">unregister</span> <span class="o">=</span> <span class="n">_patched_module_unregister</span>  <span class="c1"># type: ignore[assignment]</span>
+        <span class="n">rt_module</span><span class="o">.</span><span class="n">register</span> <span class="o">=</span> <span class="n">_patched_module_register</span>  <span class="c1"># ty: ignore[invalid-assignment]</span>
+        <span class="n">rt_module</span><span class="o">.</span><span class="n">unregister</span> <span class="o">=</span> <span class="n">_patched_module_unregister</span>  <span class="c1"># ty: ignore[invalid-assignment]</span>
 
         <span class="n">_patched</span> <span class="o">=</span> <span class="kc">True</span>
 
