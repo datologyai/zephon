@@ -20,7 +20,7 @@ Zephon is a modular, multimodal-first data loader for ML with deterministic para
 
 ## Python development standards
 
-- Target Python 3.10+ (the real floor — `requires-python = ">=3.10"`, and CI runs 3.10-3.14 plus 3.14t); use modern built-in-generic annotation syntax but no 3.11-only stdlib
+- Target Python 3.11+ (the real floor — `requires-python = ">=3.11"`, and CI runs 3.11-3.14 plus 3.14t); use modern built-in-generic annotation syntax and 3.11 stdlib (`typing.Self`, `enum.StrEnum`, `tomllib`, etc.) but no 3.12-only stdlib
 - Add type hints for function parameters and return values
 - Prefer built-in generics (e.g., `list[str]`) over legacy `typing.List`
 - Use `uv run ...` for ad-hoc script/module execution instead of raw `python ...`

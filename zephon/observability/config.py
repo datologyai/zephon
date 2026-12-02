@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Mapping, MutableMapping
 
 
-class ExecutionTrackingMode(str, Enum):
+class ExecutionTrackingMode(StrEnum):
     """Controls how much execution detail is collected."""
 
     OFF = "off"
@@ -36,7 +36,7 @@ class ExecutionTrackingMode(str, Enum):
         return self in (ExecutionTrackingMode.STAGES, ExecutionTrackingMode.NODES)
 
 
-class MetricsSinkMode(str, Enum):
+class MetricsSinkMode(StrEnum):
     """Where metrics should be emitted."""
 
     LOG = "log"
