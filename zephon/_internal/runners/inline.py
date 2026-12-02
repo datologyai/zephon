@@ -146,7 +146,9 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         """Order the stage's ops and branch points along the graph's edges.
 
         A branch point gathers the ops of its branches and runs right after U,
-        or first when U ran in an earlier stage.
+        or first when U ran in an earlier stage. When the merge ends an
+        earlier stage (``batch()`` or a new placement starts one after it),
+        the op that reads the merge comes first here.
 
         Raises:
             RuntimeError: If a branch op runs in another stage, or an op reads
@@ -188,19 +190,27 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         for step in steps:
             if isinstance(step, _InlineOperatorState):
                 for vertex in step.node.inputs:
-                    if isinstance(vertex, Split) or (
-                        isinstance(vertex, Merge)
-                        and not (
-                            isinstance(previous, _BranchPoint)
-                            and previous.merge is vertex
-                        )
-                    ):
+                    if not self._feeds(vertex, previous):
                         raise RuntimeError(
                             f"stage {self._stage_name!r}: {step.node.name!r} reads "
                             f"{vertex.name}, which does not run right before it"
                         )
             previous = step
         return points, steps
+
+    def _feeds(self, vertex: Vertex, previous: _Step | None) -> bool:
+        """Whether an op that reads ``vertex`` may run right after ``previous``.
+
+        Only branch ops read a split. A merge feeds the step after its branch
+        point, or the first step when it ran in an earlier stage.
+        """
+        if isinstance(vertex, Split):
+            return False
+        if not isinstance(vertex, Merge):
+            return True
+        if isinstance(previous, _BranchPoint):
+            return previous.merge is vertex
+        return previous is None and all(m is not vertex for m in self._stage.merges)
 
     def _make_operator_state(
         self,
@@ -456,7 +466,12 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
                     raise TypeError(
                         f"{split.name} routes single records, got {type(value).__name__}"
                     )
-                states = step.chains[split.router.route(value.payload)]
+                if value.meta.is_sentinel:
+                    # A tombstone has no payload to route; like the routing
+                    # edge, send it straight to the merge.
+                    states = []
+                else:
+                    states = step.chains[split.router.route(value.payload)]
             else:
                 states = [step]
             for state in states:

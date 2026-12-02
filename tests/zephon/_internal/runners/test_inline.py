@@ -572,6 +572,19 @@ def test_inline_run_one_rejects_a_branched_stage_that_returns_no_record() -> Non
         runner.run_one(_branch_rec(0, "text"))
 
 
+def test_inline_run_one_sends_a_dropped_record_straight_to_the_merge() -> None:
+    # U drops the record, so its tombstone has no payload for the router. The
+    # branch op would split it in two, which run_one rejects.
+    runner = _inline(
+        _branched_stage({"text": _Twice()}, u=_mark("u", drop=0), j=_mark("j"))
+    )
+
+    out = runner.run_one(_branch_rec(0, "text"))
+
+    assert isinstance(out, SampleRecord)
+    assert _shape([out]) == [("tombstone", 0)]
+
+
 def _stage_with(nodes: str, *, merges: bool) -> Stage:
     graph = Graph()
     upstream = graph.add("u", _mark("u"))
@@ -604,12 +617,25 @@ def _stage_with(nodes: str, *, merges: bool) -> Stage:
             _stage_with("u j", merges=False),
             "stage 's': 'j' reads merge0, which does not run right before it",
         ),
+        (
+            _stage_with("j u text", merges=True),
+            "stage 's': 'j' reads merge0, which does not run right before it",
+        ),
     ],
-    ids=["branch-op-elsewhere", "split-elsewhere", "merge-elsewhere"],
+    ids=["branch-op-elsewhere", "split-elsewhere", "merge-elsewhere", "merge-later"],
 )
 def test_inline_rejects_a_stage_it_cannot_walk(stage: Stage, error: str) -> None:
     with pytest.raises(RuntimeError, match=error):
         _inline(stage)
+
+
+def test_inline_starts_a_stage_with_the_op_that_reads_an_earlier_merge() -> None:
+    # The planner ends a stage at the merge before batch() or a new placement.
+    runner = _inline(_stage_with("j", merges=False))
+
+    out = list(runner.run(iter([_branch_rec(0, "text"), _branch_rec(1, "chat")])))
+
+    assert _paths(out) == [(0, ("j",)), (1, ("j",))]
 
 
 def test_inline_releases_ops_of_a_stage_it_cannot_walk(tmp_path: Path) -> None:

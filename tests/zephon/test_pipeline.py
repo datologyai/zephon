@@ -850,3 +850,25 @@ def test_branched_pipeline_runs_on_the_inline_runner_like_an_if_else_chain() -> 
         {"text": "B"},
         {"messages": ["bye"], "turns": 1},
     ]
+
+
+def test_branched_pipeline_batches_the_merged_records() -> None:
+    # batch() starts a stage of its own, whose first op reads the merge.
+    pipe = (
+        _mixed_pipeline()
+        .branch(
+            _route_by_shape,
+            {
+                "text": lambda b: b.map_transform(_upper_text),
+                "chat": lambda b: b.map_transform(_count_turns),
+            },
+        )
+        .batch(2, drop_last=False)
+    )
+
+    batches = [[record.payload for record in batch.records] for batch in pipe]
+
+    assert batches == [
+        [{"text": "A"}, {"messages": ["hi", "hello"], "turns": 2}],
+        [{"text": "B"}, {"messages": ["bye"], "turns": 1}],
+    ]
