@@ -662,7 +662,9 @@ class NamedQueue(mp_queues.Queue):
                             nonblocking_start=True,
                             fd_frame=ReceivedMessage,
                             connection=self._reader,
-                            # Ready-result drains are faster with the ordinary reader.
+                            # Reuse saves allocations on blocking gets. With reuse
+                            # in its get_nowait() drain, the parent spent more time
+                            # waiting to put work on the full task queue.
                             reuse_buffer=block,
                         )
                         if state[_BROKEN]:

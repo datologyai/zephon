@@ -54,6 +54,9 @@ _MAGIC = b"ZFD1"
 _CONTROL_BYTES = socket.CMSG_SPACE(MAX_DIRECT_FDS * array.array("i").itemsize)
 _SEND_FLAGS = getattr(socket, "MSG_NOSIGNAL", 0)
 _RECV_FLAGS = getattr(socket, "MSG_CMSG_CLOEXEC", 0)
+# Sending the header first reduced receive latency under sender-side GIL
+# contention. Small pickles use one sendall() to avoid the extra call.
+_SPLIT_WRITE_MIN_BYTES = 32 * 1024
 
 
 if TYPE_CHECKING:
@@ -223,11 +226,10 @@ class EncodedMessage:
                     _LENGTH.pack(_LARGE_FRAME) + struct.pack("!Q", size), _SEND_FLAGS
                 )
                 sock.sendall(self.payload, _SEND_FLAGS)
+            elif size >= _SPLIT_WRITE_MIN_BYTES:
+                sock.sendall(_LENGTH.pack(size), _SEND_FLAGS)
+                sock.sendall(self.payload, _SEND_FLAGS)
             else:
-                if size >= 32 * 1024:
-                    sock.sendall(_LENGTH.pack(size), _SEND_FLAGS)
-                    sock.sendall(self.payload, _SEND_FLAGS)
-                    return
                 _LENGTH.pack_into(self.buffer, 0, size)
                 sock.sendall(self.buffer, _SEND_FLAGS)
             return
