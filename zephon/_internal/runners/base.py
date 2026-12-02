@@ -105,7 +105,7 @@ class BaseOperatorState:
     def __post_init__(self) -> None:
         traits = self.node.op.traits()
         self._preserves_cursor_order = bool(traits.preserves_cursor_order)
-        self._retains_inputs = traits.retains_inputs
+        self._retains_inputs = bool(traits.retains_inputs)
         # Batch(drop_last=True) may carry a partial batch across an epoch boundary:
         # checkpoints are cut only after complete batches, and ReplayFilter removes
         # records already delivered before replay reaches Batch. Other operators would
