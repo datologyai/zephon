@@ -652,19 +652,33 @@ def test_ensure_mixture_emits_each_round_on_its_scheduled_mixture() -> None:
         by_lane[lane].append((chunk_id, text.partition("-")[0]))
     assert len(by_lane) == CANONICAL_REPLICAS
     schedule = _chunk_round_schedule()
+    # Rounds with the same scheduled mixture share one target, like a fixed
+    # mixture; a new target starts a new segment.
+    segment_of: dict[int, int] = {}
+    segment = 0
+    for chunk_round in range(16):
+        if chunk_round and schedule.weights_at(chunk_round) != schedule.weights_at(
+            chunk_round - 1
+        ):
+            segment += 1
+        segment_of[chunk_round] = segment
     for lane, emitted in by_lane.items():
-        # A lane's chunk id is its chunk round: no round's records may trail
-        # into a later round's output.
-        rounds = [chunk_id for chunk_id, _ in emitted]
-        assert rounds == sorted(rounds), lane
+        # A lane's chunk id is its chunk round: no record may trail past a
+        # change of target into a later segment's output.
+        segments = [segment_of[chunk_id] for chunk_id, _ in emitted]
+        assert segments == sorted(segments), lane
+        # Each round is one chunk of this lane's output, so a segment's records
+        # sit at its rounds' positions; within a segment the mixture is
+        # balanced over the whole segment, as for a fixed mixture.
         names = [name for _, name in emitted]
-        for chunk_round in range(len(names) // CHUNK_SIZE):
+        for seg in sorted(set(segment_of.values())):
+            rounds = [r for r, s in segment_of.items() if s == seg]
             window = Counter(
-                names[chunk_round * CHUNK_SIZE : (chunk_round + 1) * CHUNK_SIZE]
+                names[rounds[0] * CHUNK_SIZE : (rounds[-1] + 1) * CHUNK_SIZE]
             )
             for name in NAMES:
-                target = schedule.weights_at(chunk_round)[name] * CHUNK_SIZE
-                assert abs(window[name] - target) <= 2, (lane, chunk_round, name)
+                target = sum(schedule.weights_at(r)[name] for r in rounds) * CHUNK_SIZE
+                assert abs(window[name] - target) <= 2, (lane, rounds, name)
 
 
 @pytest.mark.parametrize(
