@@ -658,6 +658,7 @@ class NamedQueue(mp_queues.Queue):
                             self._reader.socket,
                             nonblocking_start=True,
                             fd_frame=ReceivedMessage,
+                            connection=self._reader,
                         )
                         if state[_BROKEN]:
                             _check_transport(state)

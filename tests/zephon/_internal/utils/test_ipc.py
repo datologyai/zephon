@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import os
 import socket
+import struct
 import threading
 from multiprocessing import get_context
 from multiprocessing.connection import Connection
@@ -154,3 +155,103 @@ def test_native_reader_rejects_unsupported_frame_types(marker: int) -> None:
     finally:
         reader.close()
         writer.close()
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_short_header_finishes_the_owned_frame(extended):
+    reader, writer = ipc.socketpair_connections()
+    seen = threading.Event()
+    error = []
+    expected = b"x" * 190000
+    header = (
+        struct.pack("!iQ", -1, len(expected))
+        if extended
+        else struct.pack("!i", len(expected))
+    )
+
+    class Observed:
+        def gettimeout(self):
+            return reader.socket.gettimeout()
+
+        def fileno(self):
+            return reader.fileno()
+
+        def recv(self, size, flags=0):
+            data = reader.socket.recv(size, flags)
+            if not seen.is_set():
+                assert data == header[:1]
+                seen.set()
+            return data
+
+    def finish():
+        try:
+            assert seen.wait(4)
+            writer.socket.sendall(header[1:])
+            writer.socket.sendall(expected)
+        except BaseException as e:
+            error.append(e)
+        finally:
+            writer.close()
+
+    writer.socket.sendall(header[:1])
+    sender = threading.Thread(target=finish)
+    sender.start()
+    try:
+        assert (
+            ipc.read_frame(Observed(), nonblocking_start=True, connection=reader)
+            == expected
+        )
+    finally:
+        reader.close()
+        sender.join(5)
+    assert not error and not sender.is_alive()
+
+
+@pytest.mark.parametrize("truncate", [False, True])
+def test_guarded_native_frame_handles_short_reads(truncate: bool) -> None:
+    expected = bytes(range(256)) * 1024
+    reader, writer = socketpair_connections()
+    writer.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+    def send() -> None:
+        try:
+            writer.socket.sendall(ipc._LENGTH.pack(len(expected)))
+            count = len(expected) // 2 if truncate else len(expected)
+            for start in range(0, count, 2053):
+                writer.socket.sendall(expected[start : min(start + 2053, count)])
+        finally:
+            writer.close()
+
+    sender = threading.Thread(target=send)
+    sender.start()
+    try:
+        if truncate:
+            with pytest.raises(ipc.QueueTransportError):
+                ipc.read_frame(reader.socket, connection=reader)
+        else:
+            assert ipc.read_frame(reader.socket, connection=reader) == expected
+    finally:
+        reader.close()
+        sender.join(5)
+    assert not sender.is_alive()
+
+
+@pytest.mark.parametrize("size", [64, 65])
+def test_guarded_reader_switches_at_large_frame_limit(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    reader, writer = socketpair_connections()
+    called = []
+    native_read = reader.recv_bytes
+
+    def observe() -> bytes:
+        called.append(True)
+        return native_read()
+
+    monkeypatch.setattr(ipc, "_MAX_CONNECTION_READ_BYTES", 64)
+    monkeypatch.setattr(reader, "recv_bytes", observe)
+    with reader, writer:
+        payload = bytes(range(size))
+        writer.send_bytes(payload)
+        assert ipc.read_frame(reader.socket, connection=reader) == payload
+        assert bool(called) == (size <= 64)

@@ -10,7 +10,9 @@ import inspect
 import multiprocessing as mp
 import os
 import stat
+import struct
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -982,3 +984,47 @@ def test_abort_wakes_process_lock_waiter(
             assert len(failures) == 1
     finally:
         lock.release()
+
+
+def test_following_descriptor_and_extended_frames_keep_boundaries(framed_queue):
+    q = framed_queue
+    with tempfile.TemporaryFile() as f:
+        f.write(b"checked descriptor")
+        f.flush()
+        ident = os.fstat(f.fileno())
+        encoded = wire.EncodedMessage("with descriptor")
+        encoded.table.add(f.fileno(), (ident.st_dev, ident.st_ino))
+        try:
+            q._writer.send_bytes(ForkingPickler.dumps("ordinary"))
+            encoded.send(q._writer.socket)
+            extended = ForkingPickler.dumps("extended")
+            q._writer.socket.sendall(struct.pack("!iQ", -1, len(extended)) + extended)
+            q._sem.acquire()
+            assert q.get_nowait() == "ordinary"
+            q._sem.acquire()
+            frame = q._get_frame(False, None)
+            assert isinstance(frame, wire.ReceivedMessage)
+            try:
+                assert len(frame.fds) == 1
+                assert os.pread(frame.fds[0], 18, 0) == b"checked descriptor"
+                assert frame.decode() == "with descriptor"
+            finally:
+                frame.close()
+            q._sem.acquire()
+            assert q.get_nowait() == "extended"
+        finally:
+            encoded.close()
+
+
+@pytest.mark.parametrize("blocking", [True, False])
+def test_partial_large_body_is_fatal_after_stall(framed_queue, blocking):
+    q = framed_queue
+    q.fail_stalled_frames(0.07)
+    q._sem.acquire()
+    q._writer.socket.sendall(struct.pack("!i", 256 * 1024) + b"x" * 8192)
+    with pytest.raises(queue.QueueTransportError) as exc:
+        q.get(block=blocking)
+    assert isinstance(exc.value.__context__, OSError)
+    assert exc.value.__context__.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
+    with pytest.raises(queue.QueueTransportError):
+        q.get_nowait()
