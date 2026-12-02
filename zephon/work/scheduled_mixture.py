@@ -62,9 +62,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     Datasets, shuffling, exhaustion policies, token-denominated mixtures
     (``token_estimation``) and lane assignment work as in
-    :class:`~zephon.work.StaticMixtureWorkSource`. A step plan supports neither
-    ``token_estimation`` nor ``exhausted_policy="redistribute"``: both change
-    how many records a chunk holds, which would move later optimizer steps.
+    :class:`~zephon.work.StaticMixtureWorkSource`. With ``chunk_tokens``,
+    chunk rounds carry about the same estimated token count, so a
+    chunk-round schedule's positions measure tokens. A step plan supports
+    none of ``token_estimation``, ``chunk_tokens`` or
+    ``exhausted_policy="redistribute"``: each changes how many records a
+    chunk holds, which would move later optimizer steps.
 
     With ``"redistribute"``, a dataset that runs dry leaves the mix and its
     scheduled share goes to the datasets that still have records, so every

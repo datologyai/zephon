@@ -50,8 +50,9 @@ NAMES = ("alpha", "beta", "gamma")
 ROUNDS_TO_CONSUME = 13
 RECORDS_TO_CONSUME = ROUNDS_TO_CONSUME * ROUND_SIZE
 
-APIS = ["chunk_rounds", "step_phases", "step_ramps", "single_pass"]
-CHUNK_ROUND_APIS = ("chunk_rounds", "single_pass")
+SINGLE_PASS_APIS = ("single_pass", "single_pass_tokens")
+APIS = ["chunk_rounds", "step_phases", "step_ramps", *SINGLE_PASS_APIS]
+CHUNK_ROUND_APIS = ("chunk_rounds", *SINGLE_PASS_APIS)
 
 INLINE: dict[str, Any] = {}
 THREADS_RACY: dict[str, Any] = {
@@ -121,6 +122,8 @@ def _chunk_round_schedule() -> MixtureSchedule:
 # each dataset runs dry mid-run and redistribution hands its share on.
 SINGLE_PASS_LENGTHS = {"alpha": 8, "beta": 24, "gamma": 64}
 SINGLE_PASS_RECORDS = 128
+# single_pass_tokens: chunks of about 150 estimated tokens hold 1 to 9 records.
+SINGLE_PASS_CHUNK_TOKENS = 150
 
 
 def _single_pass_datasets() -> list[Dataset]:
@@ -160,7 +163,7 @@ def _single_pass_schedule() -> MixtureSchedule:
 def _schedule(api: str) -> MixtureSchedule | StepMixturePlan:
     if api == "chunk_rounds":
         return _chunk_round_schedule()
-    if api == "single_pass":
+    if api in SINGLE_PASS_APIS:
         return _single_pass_schedule()
     return _step_plan(api)
 
@@ -221,8 +224,13 @@ def _build(
         {
             "exhausted_policy": "redistribute",
             "token_estimation": TokenEstimation(primer=1.0),
+            **(
+                {"chunk_tokens": SINGLE_PASS_CHUNK_TOKENS}
+                if api == "single_pass_tokens"
+                else {}
+            ),
         }
-        if api == "single_pass"
+        if api in SINGLE_PASS_APIS
         else {}
     )
     work_kwargs = {
@@ -232,7 +240,7 @@ def _build(
         **single_pass,
         **(work_kwargs or {}),
     }
-    if api == "single_pass" and datasets is _default_datasets:
+    if api in SINGLE_PASS_APIS and datasets is _default_datasets:
         datasets = _single_pass_datasets
     work_source = ScheduledMixtureWorkSource(
         datasets(), _schedule(api), chunk_size=CHUNK_SIZE, **work_kwargs
@@ -480,8 +488,9 @@ def test_lane_streams_are_independent_of_dp_degree(
 def _cut_points(api: str) -> list[int]:
     if api == "chunk_rounds":
         transitions = [5 * ROUND_SIZE, 9 * ROUND_SIZE]
-    elif api == "single_pass":
-        # Phase changes; alpha runs dry during round 4 and beta during round 8.
+    elif api in SINGLE_PASS_APIS:
+        # Phase changes; in single_pass, alpha runs dry during round 4 and beta
+        # during round 8.
         transitions = [4 * ROUND_SIZE, 8 * ROUND_SIZE]
     else:
         # Steps 5 and 27 start mid-round; step 16 starts on a round.
@@ -522,7 +531,7 @@ def test_resume_twice_across_runners(api: str) -> None:
 
 
 # Step plans also get an optimizer-step elastic chain below.
-@pytest.mark.parametrize("api", ["chunk_rounds", "step_ramps", "single_pass"])
+@pytest.mark.parametrize("api", ["chunk_rounds", "step_ramps", *SINGLE_PASS_APIS])
 def test_elastic_resume_chain_keeps_lane_streams(api: str, tmp_path: Path) -> None:
     # (dp_degree, items per rank); budgets leave lanes at unequal frontiers.
     segments = [(1, 61), (2, 37), (4, 23), (1, 101)]
@@ -538,8 +547,11 @@ def test_elastic_resume_chain_keeps_lane_streams(api: str, tmp_path: Path) -> No
     _assert_lane_prefixes(dict(collected), _reference(api))
 
 
-def test_single_pass_reads_every_record_once() -> None:
-    records, _ = _consume(_build("single_pass"), None)
+@pytest.mark.parametrize("api", SINGLE_PASS_APIS)
+def test_single_pass_reads_every_record_once(api: str) -> None:
+    records, _ = _consume(_build(api), None)
+    if api == "single_pass_tokens":
+        assert records != _consume(_build("single_pass"), None)[0]
     texts = [record[-1] for record in records]
     assert len(texts) == len(set(texts)) == len(NAMES) * SINGLE_PASS_RECORDS
 
@@ -558,8 +570,8 @@ def _pack_documents(pipe: Pipeline) -> Pipeline:
     )
 
 
-def _build_packed(options: dict[str, Any]) -> Pipeline:
-    return _build("single_pass", ops=_pack_documents, batch=None, options=options)
+def _build_packed(api: str, options: dict[str, Any]) -> Pipeline:
+    return _build(api, ops=_pack_documents, batch=None, options=options)
 
 
 def _packed_documents(pipe: Pipeline) -> list[str]:
@@ -575,32 +587,39 @@ def _packed_documents(pipe: Pipeline) -> list[str]:
     return texts
 
 
-def test_single_pass_packs_every_document_once() -> None:
-    texts = _packed_documents(_build_packed(INLINE))
+@pytest.mark.parametrize("api", SINGLE_PASS_APIS)
+def test_single_pass_packs_every_document_once(api: str) -> None:
+    texts = _packed_documents(_build_packed(api, INLINE))
     assert len(texts) == len(set(texts)) == len(NAMES) * SINGLE_PASS_RECORDS
 
 
 @pytest.mark.parametrize(
     "options", [THREADS_RACY, MTP, PROCESS], ids=["threads", "mtp", "process"]
 )
-def test_single_pass_packing_is_execution_independent(options: dict[str, Any]) -> None:
-    reference, _ = _consume(_build_packed(INLINE), None)
-    candidate, _ = _consume(_build_packed(options), None)
+@pytest.mark.parametrize("api", SINGLE_PASS_APIS)
+def test_single_pass_packing_is_execution_independent(
+    api: str, options: dict[str, Any]
+) -> None:
+    reference, _ = _consume(_build_packed(api, INLINE), None)
+    candidate, _ = _consume(_build_packed(api, options), None)
     assert candidate == reference
     cut = len(reference) // 2 + 1
-    prefix, state = _consume_checkpoint(_build_packed(options), cut)
-    restored = _build_packed(INLINE)
+    prefix, state = _consume_checkpoint(_build_packed(api, options), cut)
+    restored = _build_packed(api, INLINE)
     restored.restore(state)
     suffix, _ = _consume(restored, None)
     assert prefix + suffix == reference
 
 
-def test_single_pass_packing_survives_dp_and_an_elastic_chain(tmp_path: Path) -> None:
-    reference, _ = _consume(_build_packed(INLINE), None)
+@pytest.mark.parametrize("api", SINGLE_PASS_APIS)
+def test_single_pass_packing_survives_dp_and_an_elastic_chain(
+    api: str, tmp_path: Path
+) -> None:
+    reference, _ = _consume(_build_packed(api, INLINE), None)
     outputs = _consume_ranks(
         [
             lambda rank=rank: _build_packed(
-                {**THREADS_RACY, **_rank_options(2, rank, tmp_path / "dp2")}
+                api, {**THREADS_RACY, **_rank_options(2, rank, tmp_path / "dp2")}
             )
             for rank in range(2)
         ],
@@ -617,7 +636,9 @@ def test_single_pass_packing_survives_dp_and_an_elastic_chain(tmp_path: Path) ->
     # The last segment drains the source, past every phase change and every
     # dataset running dry.
     segments = [(1, 25), (2, 12), (4, 6), (1, 10_000)]
-    for rank_streams in _elastic_chain(_build_packed, segments, tmp_path / "chain"):
+    for rank_streams in _elastic_chain(
+        lambda options: _build_packed(api, options), segments, tmp_path / "chain"
+    ):
         for records in rank_streams:
             for lane, lane_records in _by_lane(records).items():
                 collected[lane].extend(lane_records)

@@ -3179,6 +3179,13 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
     uses a seeded per-block permutation that breaks cadence-sharding resonance
     (see :meth:`_lane_for_chunk`); ``"modulo"`` is plain
     ``g % canonical_replicas`` and reproduces pre-fix routing.
+
+    ``chunk_tokens`` (requires ``token_estimation``) sizes each chunk by an
+    estimated token budget instead of a record count: a chunk draws until it
+    reaches the budget, and the overshoot is subtracted from the next chunk's
+    budget, so chunks average ``chunk_tokens`` tokens. ``chunk_size`` then no
+    longer bounds how many records a chunk holds. A chunk cut short by a
+    redistributing dataset running dry carries no overshoot forward.
     """
 
     def __init__(

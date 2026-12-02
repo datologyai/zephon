@@ -174,6 +174,14 @@ With `token_estimation`, the scheduled weights are token shares: a dataset of do
 five times longer gets a fifth as many records for the same weight. Fix each dataset's
 token budget when you select its records; Zephon then reads each record once.
 
+A chunk still holds `chunk_size` records, so a round of long documents carries more tokens
+than a round of short ones, and phases of equal length in rounds hold unequal token
+volumes. Set `chunk_tokens` to make every chunk an estimated token budget instead: a chunk
+draws records until it reaches the budget, and its overshoot comes off the next chunk.
+Rounds then carry about the same number of estimated tokens, so a phase boundary at round
+`r` falls at about the same fraction of the run's tokens whichever dataset leads. With `chunk_tokens`,
+`chunk_size` no longer bounds a chunk's record count.
+
 ```python
 def lead(name):
     return {other: 95 if other == name else 1 for other in names}
@@ -183,9 +191,12 @@ work_source = ScheduledMixtureWorkSource(
     MixtureSchedule(phases=[(0, lead("easy")), (40, lead("medium")), (80, lead("hard"))]),
     exhausted_policy="redistribute",
     token_estimation=TokenEstimation(),
-    chunk_size=1024,
+    chunk_tokens=1_000_000,
 )
 ```
+
+A chunk that ends because a dataset ran dry is shorter than its budget and still counts as
+a round, so the token clock slips by less than one round each time a dataset runs out.
 
 A dataset that the schedule holds at weight 0 is not read while it is there. If the source
 would end, or the schedule would finish, with such a dataset still holding records, Zephon
