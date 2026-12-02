@@ -15,7 +15,7 @@ right after ``process_many``.
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Literal, Sequence, Union, cast
+from typing import Any, Generator, Iterable, Iterator, Literal, Sequence, Union, cast
 
 from zephon._internal.flush_context import shutdown_flush
 from zephon._internal.graph import Merge, Node, Split, Stage, Vertex
@@ -263,7 +263,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             # Sentinel batches bypass process_many — they are control signals
             # that operators should never see (unless they created them).
             if batch and is_sentinel(batch[0]):
-                outputs.extend(batch)
+                outputs.extend(cast(Microbatch, batch))
             else:
                 outputs.extend(self._process_batch(state, batch, wait_ns))
         return outputs
@@ -437,7 +437,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         return stream
 
     @contextmanager
-    def _executing_operators(self) -> Iterator[None]:
+    def _executing_operators(self) -> Generator[None, None, None]:
         with self._execution_lock:
             self._execution_thread_id = threading.get_ident()
             try:

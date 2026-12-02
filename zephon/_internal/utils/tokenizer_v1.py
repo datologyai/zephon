@@ -42,7 +42,7 @@ def _load_tokenizer(source: bytes) -> tuple[Any, dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="zephon-tokenizer-") as tmp:
         path = Path(tmp) / "tokenizer.json"
         path.write_bytes(source)
-        tokenizer = Tokenizer.from_file(str(path))
+        tokenizer: Any = Tokenizer.from_file(str(path))
     # Editable tokenizer specifications need compiling before encoding.
     compile_spec = getattr(tokenizer, "compile", None)
     tokenizer = compile_spec() if compile_spec else tokenizer

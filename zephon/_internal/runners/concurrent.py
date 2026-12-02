@@ -47,7 +47,7 @@ class _QueueLike(Protocol[_T]):
 
 _EMPTY_EXCEPTIONS: tuple[type[Exception], ...] = (
     queue.Empty,
-    mp_queues.Empty,  # type: ignore[attr-defined]
+    getattr(mp_queues, "Empty", queue.Empty),
 )
 
 
@@ -343,6 +343,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         self._emit_pump_metrics: Any = self._ctx_services.get("emit_pump_metrics")
         flush_interval_s = float(self._ctx_services.get("pump_flush_interval_s") or 5.0)
         self._pump_flush_interval_ns: int = int(flush_interval_s * 1_000_000_000)
+
+    # Set by subclasses (thread/process/ray runners) before _create_context().
+    _queue_capacity: int
 
     # -- Abstract hooks -------------------------------------------------
     def _create_context(self) -> ConcurrentRunContext:
@@ -747,7 +750,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                         if isinstance(elem, list):
                             batch = elem
                             for item in batch:
-                                if not isinstance(item, (SampleRecord, SampleBatch)):  # pyright: ignore[reportUnnecessaryIsInstance]
+                                if not isinstance(item, (SampleRecord, SampleBatch)):
                                     raise TypeError(
                                         "Passthrough stage received unsupported element "
                                         + f"{type(item)!r} inside microbatch"

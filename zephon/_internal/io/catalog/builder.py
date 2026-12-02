@@ -75,7 +75,7 @@ def _fingerprint(fmt: str, root: str, columns: dict) -> str:
     for name in sorted(columns):
         hasher.update(name.encode("utf-8"))
         hasher.update(b"\0")
-        hasher.update(np.ascontiguousarray(columns[name]))
+        hasher.update(np.ascontiguousarray(columns[name]).data)
     return "sha256:" + hasher.hexdigest()
 
 

@@ -26,6 +26,10 @@ from queue import Empty, Full
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, Protocol, get_args
 
+if TYPE_CHECKING:
+    from collections import deque
+    from threading import Condition
+
 from zephon._internal.utils.fd_transport import (
     EncodedMessage,
     ReceivedMessage,
@@ -184,7 +188,7 @@ class _SocketWriter:
         self.reader.close()  # Local guard defers close until active recv unwinds.
         with self.condition:
             self.buffer.clear()
-            self.buffer.append(mp_queues._sentinel)  # type: ignore[attr-defined]
+            self.buffer.append(getattr(mp_queues, "_sentinel"))
             self.condition.notify_all()
 
     def send(self, payload: memoryview) -> None:
@@ -294,7 +298,9 @@ class _FeederGlobals:
     """
 
     def __init__(self, writer: _FrameWriter) -> None:
-        self._feed = _with_globals(mp_queues.Queue._feed, _ForkingPickler=writer)
+        self._feed = _with_globals(
+            getattr(mp_queues.Queue, "_feed"), _ForkingPickler=writer
+        )
 
     def __getattr__(self, name: str) -> object:
         return getattr(mp_queues.Queue, name)
@@ -350,6 +356,19 @@ class NamedQueue(mp_queues.Queue):
     # Spawn rebuilds queues without calling __init__.
     _stall_timeval: bytes | None = None
 
+    if TYPE_CHECKING:
+
+        @property
+        def _notempty(self) -> Condition: ...
+        @property
+        def _buffer(self) -> deque[Any]: ...
+        @property
+        def _closed(self) -> bool: ...
+        @property
+        def _thread(self) -> Any: ...
+
+        def _reset(self, after_fork: bool = False) -> None: ...
+
     def __init__(
         self,
         name: str,
@@ -403,7 +422,7 @@ class NamedQueue(mp_queues.Queue):
         Difference to CPython: on socketpair queues, sends go through our frame
         writer (which aborts the stream on a failed send) and reader close is guarded.
         """
-        super()._reset(after_fork)  # type: ignore[attr-defined]
+        super()._reset(after_fork)  # ty: ignore[missing-attribute]
         state = getattr(self, "_transport_state", None)
         if state is not None:
             reader, writer = self._reader, self._writer
@@ -573,7 +592,7 @@ class NamedQueue(mp_queues.Queue):
                 _check_transport(state)
                 raise
             item = (
-                mp_queues._ForkingPickler.loads(frame)
+                getattr(mp_queues, "_ForkingPickler").loads(frame)
                 if isinstance(frame, bytes)
                 else frame.decode()
             )
@@ -773,13 +792,14 @@ class NamedQueue(mp_queues.Queue):
         queues run CPython's ``_feed`` with the FD-aware codec (_FeederGlobals).
         """
         if self._transport_state is None:
-            super()._start_thread()  # type: ignore[attr-defined]
+            super()._start_thread()  # ty: ignore[missing-attribute]
         else:
             assert self._frame_writer is not None
             # Run CPython's own feeder loop, but with its `_ForkingPickler` name
             # resolving to our _FrameWriter (FD-aware dumps() and send()).
             _with_globals(
-                mp_queues.Queue._start_thread, Queue=_FeederGlobals(self._frame_writer)
+                getattr(mp_queues.Queue, "_start_thread"),
+                Queue=_FeederGlobals(self._frame_writer),
             )(self)
         thread = getattr(self, "_thread", None)
         if thread is not None:
@@ -824,4 +844,4 @@ class NamedQueue(mp_queues.Queue):
         self._name_label, self._transport_state, base_state = state
         super().__setstate__(base_state)  # type: ignore[attr-defined]
         if self._transport_state is not None:
-            register_after_fork(self, mp_queues.Queue._after_fork)
+            register_after_fork(self, getattr(mp_queues.Queue, "_after_fork"))
