@@ -1809,11 +1809,16 @@ def own_shared_payloads(
     Private payloads and unsupported values remain unchanged. Collection finishes
     before replacement so a failed copy leaves every input record intact.
 
-    The process task queue serializes its inputs as supplied. Keep the copies
-    in inline descriptors so the queue sends tensor bytes without moving them
-    back into SHM. The worker resolves the descriptors after dequeue, or the
-    runner resolves them before ``push_many()`` if the accumulator reads payloads.
-    Thread, inline, and Ray runners receive materialized copies.
+    With ``for_process_queue=False``, leave ordinary private arrays and tensors
+    on the records. A thread gets the tensor object directly, with its dtype
+    and shape already on the tensor.
+
+    With ``for_process_queue=True`` and a metadata-only accumulator, keep
+    copied tensors in the inline format. A coalesced tensor is copied directly
+    to bytes with its dtype and shape alongside them. The worker builds the
+    tensor after dequeue, so Torch's reducer cannot move it back into SHM
+    during dispatch. If the accumulator reads payloads, the runner builds the
+    tensor before ``push_many()``.
     """
     if _get_torch() is None:
         return
