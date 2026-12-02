@@ -35,6 +35,9 @@ DEFAULT_MTP_BUFFER_BYTES = 8 * 1024 * 1024
 # Requested sizes already reported, so a fleet of queues warns once.
 _clamp_warned: set[int] = set()
 _LENGTH = struct.Struct("!i")
+# Connection buffers ordinary reads internally. For multi-MiB frames,
+# the direct socket body read avoids that extra buffering.
+_MAX_CONNECTION_READ_BYTES = 4 * 1024 * 1024
 # Negative values in that length prefix are markers, not lengths.
 _LARGE_FRAME = -1  # CPython: a frame over 2 GiB; its real length follows as a u64.
 
@@ -60,15 +63,45 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
     return b"".join(chunks)
 
 
-def read_frame(sock: socket.socket, *, nonblocking_start: bool = False) -> bytes | None:
+def read_frame(
+    sock: socket.socket,
+    *,
+    nonblocking_start: bool = False,
+    connection: Connection | None = None,
+) -> bytes | None:
     """Read one complete native multiprocessing frame from a socket.
 
     nonblocking_start returns None only if the first read consumes no bytes.
     After any progress the reader must finish the frame or fail the stream;
     returning an empty-queue result would lose the next frame boundary.
     """
+    flags = socket.MSG_DONTWAIT if nonblocking_start else 0
+    if connection is not None and sock.gettimeout() is None:
+        # Peek under the caller's read lock. An ordinary, complete header can
+        # use Connection's native receive with the full header still on the socket.
+        try:
+            prefix = sock.recv(4, flags | socket.MSG_PEEK)
+        except BlockingIOError:
+            if nonblocking_start:
+                return None
+            raise
+        if not prefix:
+            raise QueueTransportError("Queue ended inside a message")
+        if (
+            len(prefix) == 4
+            and 0 <= _LENGTH.unpack(prefix)[0] <= _MAX_CONNECTION_READ_BYTES
+        ):
+            try:
+                return connection.recv_bytes()
+            except EOFError as exc:
+                raise QueueTransportError("Queue ended inside a message") from exc
+            except OSError as exc:
+                # Connection reports EOF after a partial read as a plain OSError.
+                if exc.errno is None:
+                    raise QueueTransportError("Queue ended inside a message") from exc
+                raise
     try:
-        header = sock.recv(4, socket.MSG_DONTWAIT if nonblocking_start else 0)
+        header = sock.recv(4, flags)
     except BlockingIOError:
         if nonblocking_start:
             return None  # No bytes consumed; the queue can wait outside its lock.

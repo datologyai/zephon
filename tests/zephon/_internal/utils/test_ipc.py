@@ -154,3 +154,53 @@ def test_native_reader_rejects_unsupported_frame_types(marker: int) -> None:
     finally:
         reader.close()
         writer.close()
+
+
+@pytest.mark.parametrize("truncate", [False, True])
+def test_guarded_native_frame_handles_short_reads(truncate: bool) -> None:
+    expected = bytes(range(256)) * 1024
+    reader, writer = socketpair_connections()
+    writer.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+    def send() -> None:
+        try:
+            writer.socket.sendall(ipc._LENGTH.pack(len(expected)))
+            count = len(expected) // 2 if truncate else len(expected)
+            for start in range(0, count, 2053):
+                writer.socket.sendall(expected[start : min(start + 2053, count)])
+        finally:
+            writer.close()
+
+    sender = threading.Thread(target=send)
+    sender.start()
+    try:
+        if truncate:
+            with pytest.raises(ipc.QueueTransportError):
+                ipc.read_frame(reader.socket, connection=reader)
+        else:
+            assert ipc.read_frame(reader.socket, connection=reader) == expected
+    finally:
+        reader.close()
+        sender.join(5)
+    assert not sender.is_alive()
+
+
+@pytest.mark.parametrize("size", [64, 65])
+def test_guarded_reader_switches_at_large_frame_limit(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    reader, writer = socketpair_connections()
+    called = []
+    native_read = reader.recv_bytes
+
+    def observe() -> bytes:
+        called.append(True)
+        return native_read()
+
+    monkeypatch.setattr(ipc, "_MAX_CONNECTION_READ_BYTES", 64)
+    monkeypatch.setattr(reader, "recv_bytes", observe)
+    with reader, writer:
+        payload = bytes(range(size))
+        writer.send_bytes(payload)
+        assert ipc.read_frame(reader.socket, connection=reader) == payload
+        assert bool(called) == (size <= 64)
