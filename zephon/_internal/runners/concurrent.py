@@ -246,8 +246,8 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     """A branch point whose ops run on pump threads.
 
     The stage is built once; :meth:`reset` builds the routing edge, the
-    aggregator and the table of parts again for each run, so group numbers
-    restart at 0.
+    aggregator and the table of parts at the start of each run, so group
+    numbers restart at 0.
 
     U's side waits before it opens a group while :meth:`window` groups are
     open, so a slow branch holds U back instead of letting the rest of the
@@ -278,10 +278,22 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         self.edge = RoutingEdge.for_merge(merge)
         # Branch name to the group, piece and piece count of each batch its
         # op runs, by the batch's seq. Only that op's pump reads and writes it.
-        self.parts: dict[str, dict[int, tuple[int, int, int]]] = {}
-        self.aggregator = self._aggregator(
-            deterministic=True, forward=lambda records: None, forward_stop=lambda: None
-        )
+        self.parts: dict[str, dict[int, tuple[int, int, int]]] = {
+            branch: {} for branch in self.ops
+        }
+        # Built by reset(): its forward and forward_stop belong to one run.
+        self._aggregator: BranchAggregator | None = None
+
+    @property
+    def aggregator(self) -> BranchAggregator:
+        """The merge's aggregator for the current run.
+
+        Raises:
+            RuntimeError: If no run has started.
+        """
+        if self._aggregator is None:
+            raise RuntimeError(f"{self.merge.name}: no run has started")
+        return self._aggregator
 
     def producer(self, branch: str) -> str:
         """Name branch ``branch``'s op as a producer of the aggregator."""
@@ -309,20 +321,9 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         """Start a run: group numbers restart at 0 and nothing is pending."""
         self.edge = RoutingEdge.for_merge(self.merge)
         self.parts = {branch: {} for branch in self.ops}
-        self.aggregator = self._aggregator(
-            deterministic=deterministic, forward=forward, forward_stop=forward_stop
-        )
-
-    def _aggregator(
-        self,
-        *,
-        deterministic: bool,
-        forward: Callable[[list[SampleRecord]], None],
-        forward_stop: Callable[[], None],
-    ) -> BranchAggregator:
         # U's side (its pump, or the feeder) and each branch op send a stop.
         producers = (self.split.name, *(self.producer(b) for b in self.ops))
-        return BranchAggregator(
+        self._aggregator = BranchAggregator(
             self.merge.name,
             self.split.router.branches,
             producers,

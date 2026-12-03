@@ -1194,6 +1194,19 @@ def test_thread_runner_drops_open_groups_when_a_branch_op_fails(
     assert point.aggregator.open_groups == 0
 
 
+def test_thread_runner_builds_the_aggregator_when_a_run_starts(
+    threads: MakeThreads,
+) -> None:
+    runner = threads(_branched_stage({"text": _mark("text"), "chat": None}))
+    (point,) = runner._points
+
+    with pytest.raises(RuntimeError, match="merge0: no run has started"):
+        point.aggregator
+    list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    assert point.aggregator.open_groups == 0
+
+
 def test_thread_runner_drops_open_groups_when_a_pump_raises(
     threads: MakeThreads,
 ) -> None:
