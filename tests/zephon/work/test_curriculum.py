@@ -162,6 +162,20 @@ def test_max_weight_bounds_proportional_interpolations(
         )
 
 
+def test_max_weight_uses_held_share_before_jump() -> None:
+    schedule = MixtureSchedule(
+        {
+            "a": PiecewiseLinearSchedule([(0, 1), (5, 3)]),
+            "b": PiecewiseLinearSchedule([(0, 3), (5, 9)]),
+            "c": PiecewiseConstantSchedule([(0, 0), (5, 1)]),
+        }
+    )
+    # The first two weights stay in a 1:3 ratio until c enters at round 5.
+    observed_peak = max(schedule.weights_at(r)["a"] for r in range(6))
+    assert observed_peak == 0.25
+    assert schedule.max_weight("a") == observed_peak
+
+
 def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
     # The total stays 4, so a's share is 0.25 throughout; normalizing round 2
     # on its own gives 0.25000000000000006.
