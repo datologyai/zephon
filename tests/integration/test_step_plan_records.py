@@ -17,7 +17,7 @@ from zephon.ops import BaseOp, OpTraits, PassthroughAccumulator
 from zephon.types import SampleBatch, SampleRecord
 from zephon.work import (
     MixtureSchedule,
-    PhaseConstantSchedule,
+    PiecewiseConstantSchedule,
     ScheduledMixtureWorkSource,
     StepMixturePlan,
 )
@@ -189,8 +189,8 @@ def test_custom_op_instance_without_the_trait_is_rejected() -> None:
 def test_chunk_round_schedules_keep_filtering() -> None:
     schedule = MixtureSchedule(
         {
-            "a": PhaseConstantSchedule([(0, 1.0), (2, 0.0)]),
-            "b": PhaseConstantSchedule([(0, 0.0), (2, 1.0)]),
+            "a": PiecewiseConstantSchedule([(0, 1.0), (2, 0.0)]),
+            "b": PiecewiseConstantSchedule([(0, 0.0), (2, 1.0)]),
         }
     )
     pipe = (
