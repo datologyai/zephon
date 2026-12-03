@@ -1672,6 +1672,27 @@ def test_hint_lets_an_interpolation_end_at_total_steps() -> None:
     )
     (boundary,) = phase._blended_boundaries(**layout)
     assert boundary.aligned_steps == ()
+    # Only a schedule's last breakpoint may move to total_steps: moving step 30
+    # onto this ramp's breakpoint at 32 would merge the two.
+    ramp = StepMixturePlan(
+        schedules={
+            "a": PiecewiseLinearSchedule([(0, 1.0), (30, 2.0), (32, 1.0)]),
+            "b": 1.0,
+        },
+        total_steps=32,
+        on_misaligned_breakpoint="error",
+    )
+    (boundary,) = ramp._blended_boundaries(**layout)
+    assert boundary.aligned_steps == ()
+
+
+def test_a_switch_to_a_tiny_positive_share_stays_positive() -> None:
+    plan = StepMixturePlan(
+        phases=[(0, {"a": 0.0, "b": 1.0}), (8, {"a": 1e-16, "b": 1.0})],
+        total_steps=16,
+    )
+    compiled = plan._compile(samples_per_step=1, chunk_size=4, canonical_replicas=1)
+    assert [compiled.weights_at(r)["a"] for r in range(4)] == [0.0, 0.0, 1e-16, 1e-16]
 
 
 def test_describe_explains_ramp_averaging_even_when_aligned() -> None:
