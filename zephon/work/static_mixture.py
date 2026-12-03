@@ -1563,17 +1563,19 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
     ) -> dict[str, int] | None:
         """Accumulator-based chunk production (default)."""
         if self._config._legacy_repeat_skip_tail:
-            return self._compute_quotas_legacy_skip_tail(cursors)
+            return self._compute_quotas_v5_skip_repeat_tail(cursors)
         weights = self._active_weights(cursors)
         if not weights:
             return None
         # Keep the pre-chunk balances for rollback if a quota cannot be filled.
         saved = dict(self._accumulators)
         if self._config._legacy_retirement_rounding:
-            return self._compute_quotas_v6(cursors, weights, saved)
-        return self._compute_quotas_reset_on_retirement(cursors, weights, saved)
+            return self._compute_quotas_v6_reset_on_retired_debt(
+                cursors, weights, saved
+            )
+        return self._compute_quotas_v7_reset_on_retirement(cursors, weights, saved)
 
-    def _compute_quotas_v6(
+    def _compute_quotas_v6_reset_on_retired_debt(
         self,
         cursors: dict[str, _DatasetCursor],
         weights: Mapping[str, float],
@@ -1587,7 +1589,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
             self._accumulators = dict.fromkeys(self._config.component_order, 0.0)
         return self._compute_quotas_draining(cursors, weights, saved)
 
-    def _compute_quotas_reset_on_retirement(
+    def _compute_quotas_v7_reset_on_retirement(
         self,
         cursors: dict[str, _DatasetCursor],
         weights: Mapping[str, float],
@@ -1658,7 +1660,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
                 )
         return quotas
 
-    def _compute_quotas_legacy_skip_tail(
+    def _compute_quotas_v5_skip_repeat_tail(
         self, cursors: dict[str, _DatasetCursor]
     ) -> dict[str, int] | None:
         """Allocate as v5 did: a repeat dataset short of its quota skips its tail."""
@@ -2092,7 +2094,7 @@ class TokenAwareStrategy(_ReweightableStrategy):
         self, cursors: dict[str, _DatasetCursor]
     ) -> dict[str, list[SampleId]] | None:
         if self._config._legacy_repeat_skip_tail:
-            return self._produce_legacy_skip_tail(cursors)
+            return self._produce_v5_skip_repeat_tail(cursors)
         return self._produce_draining(cursors)
 
     def produce_with_token_cost(
@@ -2194,7 +2196,7 @@ class TokenAwareStrategy(_ReweightableStrategy):
         self._deficits.update(zip(order, rr.deficits))
         return {name: samples for name, samples in zip(order, drawn) if samples}
 
-    def _produce_legacy_skip_tail(
+    def _produce_v5_skip_repeat_tail(
         self, cursors: dict[str, _DatasetCursor]
     ) -> dict[str, list[SampleId]] | None:
         """Draw as v5 did: a dry repeat cursor restarts the chunk from its next pass."""
