@@ -218,8 +218,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "StepMixturePlan requires one source record per training example, "
                 "but these operators do not declare whether they keep every "
                 f"record: {list(records_undeclared_by)}. Declare "
-                "preserves_records=True (OpTraits, add_op, or map_batch) on "
-                "operators that do."
+                "preserves_records=True in OpTraits or add_op for operators that "
+                "keep every record. For map_batch, set preserves_records=True "
+                "and drop_none=False."
             )
         if output_batch_size is None:
             raise ValueError("StepMixturePlan requires a pipeline that ends in batch()")
