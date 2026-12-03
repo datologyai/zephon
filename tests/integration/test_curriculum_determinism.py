@@ -27,8 +27,8 @@ from zephon.io import Dataset, InMemoryShard
 from zephon.types import SampleBatch, SampleRecord
 from zephon.work import (
     MixtureSchedule,
-    PhaseConstantSchedule,
-    PhaseLinearSchedule,
+    PiecewiseConstantSchedule,
+    PiecewiseLinearSchedule,
     ScheduledMixtureWorkSource,
 )
 
@@ -104,9 +104,9 @@ def _chunk_round_schedule() -> MixtureSchedule:
     # Changes at rounds 2, 5, 9 and 12, with a ramp over rounds 3..7.
     return MixtureSchedule(
         {
-            "alpha": PhaseLinearSchedule([(0, 0.7), (3, 0.7), (7, 0.1), (12, 0.4)]),
-            "beta": PhaseConstantSchedule([(0, 0.2), (2, 0.5), (9, 0.1)]),
-            "gamma": PhaseConstantSchedule([(0, 0.1), (5, 0.6), (12, 0.2)]),
+            "alpha": PiecewiseLinearSchedule([(0, 0.7), (3, 0.7), (7, 0.1), (12, 0.4)]),
+            "beta": PiecewiseConstantSchedule([(0, 0.2), (2, 0.5), (9, 0.1)]),
+            "gamma": PiecewiseConstantSchedule([(0, 0.1), (5, 0.6), (12, 0.2)]),
         }
     )
 
