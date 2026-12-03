@@ -13,6 +13,7 @@ from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
+from zephon._internal.runners.branching import tag_branches
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
@@ -381,11 +382,18 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult
                 except NotImplementedError:
                     queue_depth_snapshot = -1
 
+            route = state.route
+
             def work(
                 items: list[RunnerStreamIn],
             ) -> tuple[list[StreamItem], int]:
                 start_ns = self._node_sw.start()
                 outputs = instance.process_many(items)
+                if route is not None:
+                    # U's work, done while its outputs are decoded.
+                    outputs = list[StreamItem](
+                        tag_branches(outputs, route.router, route.name)
+                    )
                 return outputs, self._node_sw.elapsed(start_ns)
 
             state.inflight.increment()
@@ -422,7 +430,9 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult
             # Increment pending_puts BEFORE decrementing inflight to prevent race where
             # pump sees both counters at zero before put completes.
             state.release_instance(instance)
-            should_put = result is not None and (result or state.deterministic)
+            should_put = result is not None and (
+                result or state.deterministic or state.in_branch
+            )
             if should_put:
                 state.pending_puts.increment()
             state.inflight.decrement()

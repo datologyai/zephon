@@ -15,13 +15,17 @@ right after ``process_many``.
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Generator, Iterable, Iterator, Literal, Sequence, Union, cast
+from typing import Any, Generator, Iterable, Iterator, Literal, Sequence, cast
 
 from zephon._internal.flush_context import shutdown_flush
-from zephon._internal.graph import Merge, Node, Split, Stage, Vertex
+from zephon._internal.graph import Merge, Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
-from zephon._internal.runners.base import BaseOperatorState, StageRunnerBase
+from zephon._internal.runners.base import (
+    BaseOperatorState,
+    BranchStep,
+    StageRunnerBase,
+)
 from zephon._internal.runners.branching import (
     BranchAggregator,
     Part,
@@ -39,14 +43,12 @@ from zephon._internal.utils.cleanup import cleanup_budget, remaining_cleanup_tim
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
 from zephon.ops.base import BaseOp
-from zephon.types import SampleBatch, SampleRecord, StreamItem
+from zephon.types import SampleRecord, StreamItem
 
 
 @dataclass
 class _InlineOperatorState(BaseOperatorState):
     rr_cursor: int = field(init=False, default=0)
-    # The split this op feeds, when it is U: its outputs get their branch.
-    route: Split | None = None
 
     def acquire_instance(self) -> BaseOp:
         instance = self.instances[self.rr_cursor]
@@ -54,8 +56,8 @@ class _InlineOperatorState(BaseOperatorState):
         return instance
 
 
-class _BranchPoint:
-    """A split, the ops of each of its branches, and its merge.
+class _BranchPoint(BranchStep[_InlineOperatorState]):
+    """A branch point with its routing edge and aggregator.
 
     Each group finishes before :meth:`InlineStageRunner._run_branch_point`
     returns, so the aggregator holds no group between calls and needs no
@@ -65,10 +67,7 @@ class _BranchPoint:
     def __init__(
         self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
     ) -> None:
-        self.split = merge.split
-        self.merge = merge
-        # Branch name to its ops in order; a passthrough branch has none.
-        self.chains = chains
+        super().__init__(merge, chains)
         self._rebuilt: list[SampleRecord] = []
         self.edge, self.aggregator = self._join()
 
@@ -96,9 +95,6 @@ class _BranchPoint:
         """Return the records the aggregator forwarded since the last call."""
         rebuilt, self._rebuilt = self._rebuilt, []
         return rebuilt
-
-
-_Step = Union[_InlineOperatorState, _BranchPoint]
 
 
 class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
@@ -136,81 +132,12 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             measure_bytes=measure_bytes,
             stage_output_mode=stage_output_mode,
         )
-        try:
-            self._points, self._steps = self._build_steps()
-        except BaseException:
-            self._teardown_operators()
-            raise
+        self._points = [step for step in self._steps if isinstance(step, _BranchPoint)]
 
-    def _build_steps(self) -> tuple[list[_BranchPoint], list[_Step]]:
-        """Order the stage's ops and branch points along the graph's edges.
-
-        A branch point gathers the ops of its branches and runs right after U,
-        or first when U ran in an earlier stage. When the merge ends an
-        earlier stage (``batch()`` or a new placement starts one after it),
-        the op that reads the merge comes first here.
-
-        Raises:
-            RuntimeError: If a branch op runs in another stage, or an op reads
-                a split or merge that does not run right before it. The
-                planner never builds such a stage.
-        """
-        state_of = {id(state.node): state for state in self.ops}
-        in_branches: set[int] = set()
-        points: list[_BranchPoint] = []
-        for merge in self._stage.merges:
-            chains: dict[str, list[_InlineOperatorState]] = {}
-            for branch, tail in merge.branches.items():
-                chain: list[_InlineOperatorState] = []
-                vertex: Vertex = tail
-                while vertex is not merge.split:
-                    state = state_of.get(id(vertex))
-                    if state is None:
-                        raise RuntimeError(
-                            f"stage {self._stage_name!r} runs {merge.name}, but "
-                            f"{vertex.name!r} in its branch {branch!r} runs "
-                            "in another stage"
-                        )
-                    chain.append(state)
-                    in_branches.add(id(vertex))
-                    vertex = state.node.inputs[0]
-                chains[branch] = chain[::-1]
-            points.append(_BranchPoint(merge, chains))
-
-        after_u = {id(point.split.input): point for point in points}
-        steps: list[_Step] = [p for p in points if id(p.split.input) not in state_of]
-        for state in self.ops:
-            if id(state.node) in in_branches:
-                continue
-            steps.append(state)
-            if id(state.node) in after_u:
-                steps.append(after_u[id(state.node)])
-
-        previous: _Step | None = None
-        for step in steps:
-            if isinstance(step, _InlineOperatorState):
-                for vertex in step.node.inputs:
-                    if not self._feeds(vertex, previous):
-                        raise RuntimeError(
-                            f"stage {self._stage_name!r}: {step.node.name!r} reads "
-                            f"{vertex.name}, which does not run right before it"
-                        )
-            previous = step
-        return points, steps
-
-    def _feeds(self, vertex: Vertex, previous: _Step | None) -> bool:
-        """Whether an op that reads ``vertex`` may run right after ``previous``.
-
-        Only branch ops read a split. A merge feeds the step after its branch
-        point, or the first step when it ran in an earlier stage.
-        """
-        if isinstance(vertex, Split):
-            return False
-        if not isinstance(vertex, Merge):
-            return True
-        if isinstance(previous, _BranchPoint):
-            return previous.merge is vertex
-        return previous is None and all(m is not vertex for m in self._stage.merges)
+    def _branch_step(
+        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
+    ) -> _BranchPoint:
+        return _BranchPoint(merge, chains)
 
     def _make_operator_state(
         self,
@@ -231,7 +158,6 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             stage_name=stage_name,
             op_index=op_index,
             collect_stats=collect_op_stats,
-            route=next((s for s in self._stage.routes if s.input is node), None),
         )
 
     def _emit_stage_output(self, elements: Microbatch) -> Iterator[RunnerStageOut]:
@@ -326,8 +252,8 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
     ) -> Microbatch:
         current: Sequence[RunnerStreamIn] = list(payloads)
         for step in self._steps:
-            if isinstance(step, _BranchPoint):
-                current = self._run_branch_point(step, current)
+            if isinstance(step, BranchStep):
+                current = self._run_branch_point(cast(_BranchPoint, step), current)
             else:
                 current = self._apply_operator_state(step, current, force=force)
         return cast(Microbatch, current)
@@ -387,7 +313,9 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             upstream_iter = iter(upstream)
             upstream_holder["iter"] = upstream_iter
             try:
-                if not self.ops:
+                # A branch point whose branches are all passthrough has no
+                # ops but still routes.
+                if not self._steps:
                     yield from self._run_passthrough(upstream_iter, stop_event)
                     return
 
@@ -451,41 +379,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
 
     def run_one(self, elem: RunnerStreamIn) -> StreamItem:
         with self._executing_operators():
-            if not self._points:
-                return super().run_one(elem)
-            return self._run_one_routed(elem)
-
-    def _run_one_routed(self, elem: RunnerStreamIn) -> StreamItem:
-        """Run one element through the stage, taking only its branch at a split."""
-        self._check_open()
-        value: Any = elem
-        for step in self._steps:
-            if isinstance(step, _BranchPoint):
-                split = step.split
-                if not isinstance(value, SampleRecord):
-                    raise TypeError(
-                        f"{split.name} routes single records, got {type(value).__name__}"
-                    )
-                if value.meta.is_sentinel:
-                    # A tombstone has no payload to route; like the routing
-                    # edge, send it straight to the merge.
-                    states = []
-                else:
-                    states = step.chains[split.router.route(value.payload)]
-            else:
-                states = [step]
-            for state in states:
-                outputs = state.instances[0].process_one(value)
-                if len(outputs) != 1:
-                    raise RuntimeError(
-                        "Indexable path requires 1->1 ops through the stage"
-                    )
-                value = outputs[0]
-        if not isinstance(value, (SampleRecord, SampleBatch)):
-            raise TypeError(
-                f"Stage produced unsupported element {type(value)!r} in run_one()"
-            )
-        return value
+            return super().run_one(elem)
 
     def close(self, *, hard: bool = False) -> None:
         with self._context_lock:

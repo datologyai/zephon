@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
 from zephon import Pipeline as PublicPipeline
 from zephon.ops import CountingAccumulator
@@ -86,7 +88,7 @@ def _note_batch_size(elems: list[SampleRecord]) -> list[SampleRecord]:
     return elems
 
 
-def _branched_pipeline(rows: list[dict[str, Any]]) -> PublicPipeline:
+def _branched_pipeline(rows: list[dict[str, Any]], runner: str) -> PublicPipeline:
     ws = FakeIndexableWorkSource(make_inmem_dataset("tiny", rows), chunk_size=3)
     return (
         PublicPipeline(ws)
@@ -105,7 +107,7 @@ def _branched_pipeline(rows: list[dict[str, Any]]) -> PublicPipeline:
         )
         .options(
             deterministic=True,
-            runner="inline",
+            runner=runner,
             default_stage_prefetch=0,
             # A flush sentinel after every chunk goes through the branch ops.
             flush_every_k_chunks=1,
@@ -113,9 +115,12 @@ def _branched_pipeline(rows: list[dict[str, Any]]) -> PublicPipeline:
     )
 
 
-def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position() -> None:
+@pytest.mark.parametrize("runner", ["inline", "threads"])
+def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position(
+    runner: str,
+) -> None:
     rows = [{"text": f"sample-{i}"} for i in range(8)]
-    pipe1 = _branched_pipeline(rows)
+    pipe1 = _branched_pipeline(rows, runner)
 
     it = iter(pipe1)
     seen: list[str] = []
@@ -129,7 +134,7 @@ def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position() -> N
     finally:
         it.close()
 
-    pipe2 = _branched_pipeline(rows)
+    pipe2 = _branched_pipeline(rows, runner)
     pipe2.restore(ckpt)
 
     # Batches of three, then the last two: every chunk's flush sentinel went

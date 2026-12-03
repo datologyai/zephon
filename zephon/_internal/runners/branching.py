@@ -348,7 +348,7 @@ class BranchAggregator:
     becomes the emitter if no other pump is: it takes ready groups under the
     lock and forwards each one outside it until none is ready, so ``forward``
     is never called by two pumps at once. Only ``forward`` may block, for
-    backpressure.
+    backpressure, and :meth:`wait_for_room` waits for a group to leave.
 
     A group is ready when every branch in its header has returned all its
     pieces. Rebuilding walks the header in input order: a tombstone goes out
@@ -361,6 +361,11 @@ class BranchAggregator:
 
     - ``forward`` must watch for cancellation and return when the run is
       cancelled. :meth:`abort` cannot wake a ``forward`` that is blocked.
+    - Whatever registers groups while the branch ops still work on earlier
+      ones must call :meth:`wait_for_room` before each :meth:`register`, or
+      a slow branch lets the rest of the stream pile up in open groups. Only
+      that caller waits there; the branch ops only :meth:`put`, so they
+      still finish the open groups.
     - After any error, including one raised by this aggregator, call
       :meth:`abort`. The one stop still goes out, whether the abort comes
       before or after the last :meth:`stop`.
@@ -382,6 +387,7 @@ class BranchAggregator:
         deterministic: bool,
         forward: Callable[[list[SampleRecord]], None],
         forward_stop: Callable[[], None],
+        max_open_groups: int | None = None,
     ) -> None:
         """Build the aggregator for one merge.
 
@@ -398,19 +404,29 @@ class BranchAggregator:
                 output. It may block, but must return when the run is
                 cancelled.
             forward_stop: Sends the one stop, after the last group.
+            max_open_groups: How many groups :meth:`wait_for_room` lets be
+                open at once; ``None`` for no limit.
 
         Raises:
-            ValueError: If ``producers`` repeats a name.
+            ValueError: If ``producers`` repeats a name, or
+                ``max_open_groups`` is below 1.
         """
         if len(set(producers)) != len(producers):
             raise ValueError(f"{merge}: producers must be unique: {list(producers)}")
+        if max_open_groups is not None and max_open_groups < 1:
+            raise ValueError(
+                f"{merge}: max_open_groups must be at least 1, got {max_open_groups}"
+            )
         self._merge = merge
         self._branches = frozenset(branches)
         self._producers = frozenset(producers)
         self._deterministic = deterministic
         self._forward = forward
         self._forward_stop = forward_stop
+        self._max_open_groups = max_open_groups
         self._lock = threading.Lock()
+        # Notified whenever groups leave, so wait_for_room() can go on.
+        self._room = threading.Condition(self._lock)
         self._groups: dict[int, _Group] = {}
         self._next_header = 0
         self._next_release = 0
@@ -424,6 +440,33 @@ class BranchAggregator:
         """Number of groups registered and not yet forwarded."""
         with self._lock:
             return len(self._groups)
+
+    def wait_for_room(
+        self, cancelled: Callable[[], bool], *, poll_s: float = 0.1
+    ) -> bool:
+        """Wait until fewer than ``max_open_groups`` groups are open.
+
+        Groups leave once they are forwarded or dropped by :meth:`abort`.
+
+        Args:
+            cancelled: Checked at least every ``poll_s`` seconds while
+                waiting; the wait gives up once it returns true.
+            poll_s: How long to wait between checks of ``cancelled``.
+
+        Returns:
+            False if ``cancelled`` returned true first, so the caller should
+            register nothing more; True otherwise, including after an abort.
+        """
+        with self._room:
+            while (
+                self._max_open_groups is not None
+                and not self._aborted
+                and len(self._groups) >= self._max_open_groups
+            ):
+                if cancelled():
+                    return False
+                self._room.wait(poll_s)
+        return True
 
     def register(self, header: GroupHeader) -> None:
         """Open group ``header.k``. Headers arrive in k order, before any part.
@@ -543,6 +586,7 @@ class BranchAggregator:
         with self._lock:
             self._aborted = True
             self._groups.clear()
+            self._room.notify_all()
         self._emit()
 
     def _emit(self) -> None:
@@ -555,6 +599,8 @@ class BranchAggregator:
             while True:
                 with self._lock:
                     ready = self._take_ready()
+                    if ready:
+                        self._room.notify_all()
                     send_stop = (
                         not ready
                         and not self._groups

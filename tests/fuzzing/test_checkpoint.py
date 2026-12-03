@@ -46,6 +46,7 @@ class CheckpointScenario:
     stage_prefetch: int
     final_prefetch: int
     queue_capacity: int
+    with_branch: bool
     batch_size: int | None
     pack_max_length: int | None
     shuffle_algorithm: ShuffleAlgorithm | None
@@ -68,6 +69,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
         stage_prefetch=draw(st.sampled_from([0, 1, 2, 4])),
         final_prefetch=draw(st.sampled_from([0, 1, 4, 8])),
         queue_capacity=draw(st.sampled_from([1, 2, 4, 8])),
+        with_branch=draw(st.booleans()),
         batch_size=(
             draw(st.integers(min_value=2, max_value=8))
             if output_shape == "batch"
@@ -107,6 +109,17 @@ def _make_pipeline(scenario: CheckpointScenario, *, runner: Runner) -> Pipeline:
         shuffle_within_shard=False,
     )
     pipeline = Pipeline(work).decode_text(parallelism=scenario.max_workers)
+    if scenario.with_branch:
+        # Even samples go through an op; odd ones pass through.
+        pipeline = pipeline.branch(
+            _parity,
+            {
+                "even": lambda b: b.map_transform(
+                    _shout, parallelism=scenario.max_workers
+                ),
+                "odd": lambda b: b,
+            },
+        )
     if scenario.pack_max_length is not None:
         pipeline = pipeline.map_transform(_add_token_ids)
     if scenario.shuffle_algorithm is not None:
@@ -155,6 +168,14 @@ def _expected_sample_ids(scenario: CheckpointScenario) -> list[tuple[int, int, i
     """Return source IDs in complete chunks produced by StaticMixtureWorkSource."""
     delivered_count = scenario.sample_count // scenario.chunk_size * scenario.chunk_size
     return [(0, 0, index) for index in range(delivered_count)]
+
+
+def _parity(payload: dict) -> str:
+    return "even" if int(payload["text"].rsplit("-", 1)[1]) % 2 == 0 else "odd"
+
+
+def _shout(payload: dict) -> dict:
+    return {**payload, "text": payload["text"].upper()}
 
 
 def _add_token_ids(payload: dict) -> dict:
@@ -239,6 +260,7 @@ def test_multilane_shuffle_batch_replays_exactly() -> None:
         stage_prefetch=0,
         final_prefetch=0,
         queue_capacity=1,
+        with_branch=False,
         batch_size=2,
         pack_max_length=None,
         shuffle_algorithm="streaming",
@@ -277,6 +299,7 @@ def test_multilane_shuffle_pack_replays_exactly() -> None:
         stage_prefetch=0,
         final_prefetch=0,
         queue_capacity=1,
+        with_branch=False,
         batch_size=None,
         pack_max_length=8,
         shuffle_algorithm="streaming",
@@ -314,6 +337,7 @@ def test_repeated_checkpoint_restores_tail_round_robin_pointer() -> None:
         stage_prefetch=0,
         final_prefetch=0,
         queue_capacity=1,
+        with_branch=False,
         batch_size=None,
         pack_max_length=None,
         shuffle_algorithm=None,

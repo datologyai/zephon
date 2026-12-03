@@ -127,6 +127,7 @@ def _aggregator(
     deterministic: bool = True,
     branches: tuple[str, ...] = BRANCHES,
     producers: tuple[str, ...] = ("split0", *BRANCHES),
+    max_open_groups: int | None = None,
 ) -> BranchAggregator:
     return BranchAggregator(
         "merge0",
@@ -135,6 +136,7 @@ def _aggregator(
         deterministic=deterministic,
         forward=sink.forward,
         forward_stop=sink.stop,
+        max_open_groups=max_open_groups,
     )
 
 
@@ -741,6 +743,60 @@ def test_a_deposit_does_not_wait_for_a_blocked_forward() -> None:
     emitter.join(timeout=5)
 
     assert forwarded == [[first], [second]]
+
+
+# -- aggregator: open-group window -----------------------------------------
+
+
+def test_wait_for_room_holds_while_the_window_is_full() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, max_open_groups=2)
+    first, second = _two_text_groups(aggregator)
+
+    assert not aggregator.wait_for_room(lambda: True)
+    # Complete, but held behind the first group: still open.
+    _finish(aggregator, second)
+    assert not aggregator.wait_for_room(lambda: True)
+    _finish(aggregator, first)
+
+    assert aggregator.wait_for_room(lambda: True)
+    assert len(sink.batches) == 2
+
+
+def test_wait_for_room_never_holds_without_a_window() -> None:
+    aggregator = _aggregator(_Sink())
+    _two_text_groups(aggregator)
+
+    assert aggregator.wait_for_room(lambda: True)
+
+
+@pytest.mark.parametrize("leave", ["forwarded", "aborted"])
+def test_wait_for_room_wakes_when_a_group_leaves(leave: str) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, max_open_groups=1)
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1)])
+    aggregator.register(group.header)
+    waited: list[bool] = []
+    # A poll this long means only the group leaving can end the wait in time.
+    waiter = threading.Thread(
+        target=lambda: waited.append(aggregator.wait_for_room(lambda: False, poll_s=30))
+    )
+    waiter.start()
+    time.sleep(0.05)
+    assert waiter.is_alive()
+
+    if leave == "forwarded":
+        _finish(aggregator, group)
+    else:
+        aggregator.abort()
+    waiter.join(5)
+
+    assert waited == [True]
+
+
+def test_aggregator_rejects_a_window_below_one() -> None:
+    with pytest.raises(ValueError, match="max_open_groups must be at least 1, got 0"):
+        _aggregator(_Sink(), max_open_groups=0)
 
 
 # -- stress -----------------------------------------------------------------

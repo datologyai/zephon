@@ -10,13 +10,23 @@ from typing import Any, Callable, Sequence
 
 import pytest
 
+from tests.helpers.branching import branch_point
+from tests.zephon._internal.runners._branch_helpers import (
+    _VIA,
+    _branch_rec,
+    _branched_stage,
+    _mark,
+    _paths,
+    _shape,
+    _Twice,
+)
 from tests.zephon._internal.runners._helpers import (
     _ctx_services,
     _resource_stage,
     _ResourceOp,
 )
 from zephon._internal.engine import Engine
-from zephon._internal.graph import Node, Stage
+from zephon._internal.graph import Graph, Node, Stage
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.base import BaseOperatorState, build_accumulator
@@ -914,3 +924,172 @@ def test_build_accumulator_leaves_custom_accumulators_alone() -> None:
     passthrough = PassthroughAccumulator[Any]()
     op = _FixedAccOp(passthrough)
     assert build_accumulator(op, deterministic=True, ctx={}) is passthrough
+
+
+# -- branch points: the stage walk and run_one -------------------------------
+
+
+def _inline(stage: Stage) -> InlineStageRunner:
+    return InlineStageRunner(
+        stage,
+        _ctx_services(),
+        max_workers=1,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+
+
+def test_run_one_takes_only_the_records_branch() -> None:
+    runner = _inline(
+        _branched_stage(
+            {"text": _mark("text"), "chat": _mark("chat"), "image": None},
+            j=_mark("j"),
+        )
+    )
+
+    paths = {
+        kind: runner.run_one(_branch_rec(0, kind)).payload["path"]
+        for kind in ("text", "chat", "image")
+    }
+
+    assert paths == _VIA
+
+
+def test_run_one_rejects_what_a_branch_point_cannot_route() -> None:
+    graph = Graph()
+    upstream = graph.add("u", _mark("u"))
+    split, merge = branch_point(graph, upstream, {"text": _Twice(), "chat": None})
+    stage = Stage(
+        "text", graph.nodes[1:], "auto", "start", splits=[split], merges=[merge]
+    )
+    runner = _inline(stage)
+
+    with pytest.raises(
+        TypeError, match="split0 routes single records, got SampleBatch"
+    ):
+        runner.run_one(SampleBatch(records=[_branch_rec(0, "chat")]))
+    with pytest.raises(RuntimeError, match="requires 1->1 ops"):
+        runner.run_one(_branch_rec(0, "text"))
+    assert runner.run_one(_branch_rec(1, "chat")).payload["path"] == ()
+
+
+class _Unwrap(BaseOp):
+    """Returns each record's payload instead of the record."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[Any]:
+        return [record.payload for record in elems]
+
+
+def test_run_one_rejects_a_branched_stage_that_returns_no_record() -> None:
+    runner = _inline(_branched_stage({"text": None}, j=_Unwrap()))
+
+    with pytest.raises(TypeError, match="unsupported element <class 'dict'>"):
+        runner.run_one(_branch_rec(0, "text"))
+
+
+def test_run_one_sends_a_dropped_record_straight_to_the_merge() -> None:
+    # U drops the record, so its tombstone has no payload for the router. The
+    # branch op would split it in two, which run_one rejects.
+    runner = _inline(
+        _branched_stage({"text": _Twice()}, u=_mark("u", drop=0), j=_mark("j"))
+    )
+
+    out = runner.run_one(_branch_rec(0, "text"))
+
+    assert isinstance(out, SampleRecord)
+    assert _shape([out]) == [("tombstone", 0)]
+
+
+def _stage_with(nodes: str, *, merges: bool) -> Stage:
+    graph = Graph()
+    upstream = graph.add("u", _mark("u"))
+    split, merge = branch_point(graph, upstream, {"text": _mark("text"), "chat": None})
+    graph.add("j", _mark("j"), merge)
+    by_name = {node.name: node for node in graph.nodes}
+    return Stage(
+        "s",
+        [by_name[name] for name in nodes.split()],
+        "auto",
+        "start",
+        splits=[split] if merges else [],
+        merges=[merge] if merges else [],
+    )
+
+
+@pytest.mark.parametrize(
+    ("nodes", "merges", "error"),
+    [
+        (
+            "u j",
+            True,
+            "stage 's' runs merge0, but 'text' in its branch 'text' runs in "
+            "another stage",
+        ),
+        (
+            "u text",
+            False,
+            "stage 's': 'text' reads split0, which does not run right before it",
+        ),
+        (
+            "u j",
+            False,
+            "stage 's': 'j' reads merge0, which does not run right before it",
+        ),
+        (
+            "j u text",
+            True,
+            "stage 's': 'j' reads merge0, which does not run right before it",
+        ),
+    ],
+    ids=["branch-op-elsewhere", "split-elsewhere", "merge-elsewhere", "merge-later"],
+)
+def test_runner_rejects_a_stage_it_cannot_walk(
+    nodes: str, merges: bool, error: str
+) -> None:
+    with pytest.raises(RuntimeError, match=error):
+        _inline(_stage_with(nodes, merges=merges))
+
+
+def test_runner_rejects_a_stage_that_starts_with_two_branch_points() -> None:
+    # Both splits read an op from an earlier stage, so both would come first.
+    graph = Graph()
+    split0, merge0 = branch_point(graph, graph.add("u", _mark("u")), {"a": _mark("a")})
+    u2 = graph.add("u2", _mark("u2"), merge0)
+    split1, merge1 = branch_point(graph, u2, {"b": _mark("b")}, index=1)
+    by_name = {node.name: node for node in graph.nodes}
+    stage = Stage(
+        "s",
+        [by_name["a"], by_name["b"]],
+        "auto",
+        "start",
+        splits=[split0, split1],
+        merges=[merge0, merge1],
+    )
+
+    with pytest.raises(
+        RuntimeError, match="stage 's': split1 reads 'u2', which does not run"
+    ):
+        _inline(stage)
+
+
+def test_runner_starts_a_stage_with_the_op_that_reads_an_earlier_merge() -> None:
+    # The planner ends a stage at the merge before batch() or a new placement.
+    runner = _inline(_stage_with("j", merges=False))
+
+    out = list(runner.run(iter([_branch_rec(0, "text"), _branch_rec(1, "chat")])))
+
+    assert _paths(out) == [(0, ("j",)), (1, ("j",))]
+
+
+def test_runner_releases_ops_of_a_stage_it_cannot_walk(tmp_path: Path) -> None:
+    stage = _stage_with("u j", merges=True)
+    stage.nodes[0] = Node(name="u", op=_ResourceOp(tmp_path))
+
+    with pytest.raises(RuntimeError, match="runs in another stage"):
+        _inline(stage)
+
+    assert not list(tmp_path.glob("*.live"))
+    assert len(list(tmp_path.glob("*.closed"))) == 1

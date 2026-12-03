@@ -308,12 +308,17 @@ class Planner:
     def _branch_placements(
         merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
     ) -> dict[int, str]:
-        """Return the placement each branch op is staged with, keyed by ``id``.
+        """Return the placement each branch op and U is staged with, keyed by ``id``.
 
         A split's branch ops run in one stage, but stage breaks follow node
         order and an "auto" op joins the stage before it. So every branch op
         takes the one placement its split's ops ask for; otherwise whether the
         branches fit in one stage would depend on the order they are listed in.
+
+        An "auto" U, the op the split reads, takes that placement too, so it
+        runs in the branch ops' stage rather than leaving them a stage of their
+        own. A U that asks for another placement stays in its own stage, which
+        then routes records for the next one.
 
         Raises:
             ValueError: If a split's branch ops ask for different placements.
@@ -343,6 +348,9 @@ class Planner:
                 for chain in chains.values():
                     for node in chain:
                         placements[id(node)] = placement
+                upstream = merge.split.input
+                if placements.get(id(upstream), upstream.placement) == "auto":
+                    placements[id(upstream)] = placement
         return placements
 
     @staticmethod

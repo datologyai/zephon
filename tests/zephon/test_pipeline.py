@@ -792,14 +792,15 @@ def test_branch_builder_is_exported_from_zephon_pipeline() -> None:
     assert pickle.loads(pickle.dumps(Branch)) is Branch
 
 
-def test_branched_pipeline_explains_but_the_thread_runner_cannot_run_it_yet() -> None:
+def test_branched_pipeline_explains_but_the_process_runner_cannot_run_it_yet() -> None:
     pipe = _branch_source_pipeline().branch(
         _route_by_shape,
         {"text": lambda b: b.decode_text(), "chat": lambda b: b.expand_chat()},
     )
 
     assert "'[split0.chat] expand_chat@p" in pipe.explain()
-    with pytest.raises(NotImplementedError, match="'threads' runner cannot run yet"):
+    pipe.options(runner="process")
+    with pytest.raises(NotImplementedError, match="'process' runner cannot run yet"):
         next(iter(pipe))
 
 
@@ -813,7 +814,7 @@ def _count_turns(payload: dict[str, Any]) -> dict[str, Any] | None:
     return {**payload, "turns": turns} if turns else None
 
 
-def _mixed_pipeline() -> PublicPipeline:
+def _mixed_pipeline(runner: str) -> PublicPipeline:
     rows = [
         {"text": "a"},
         {"messages": ["hi", "hello"]},
@@ -826,19 +827,20 @@ def _mixed_pipeline() -> PublicPipeline:
         deterministic=True,
         prefetch_batches=0,
         default_stage_prefetch=0,
-        runner="inline",
+        runner=runner,
     )
 
 
-def test_branched_pipeline_runs_on_the_inline_runner_like_an_if_else_chain() -> None:
-    branched = _mixed_pipeline().branch(
+@pytest.mark.parametrize("runner", ["inline", "threads"])
+def test_branched_pipeline_runs_like_an_if_else_chain(runner: str) -> None:
+    branched = _mixed_pipeline(runner).branch(
         _route_by_shape,
         {
             "text": lambda b: b.map_transform(_upper_text),
             "chat": lambda b: b.map_transform(_count_turns),
         },
     )
-    chained = _mixed_pipeline().map_transform(
+    chained = _mixed_pipeline(runner).map_transform(
         lambda p: _upper_text(p) if _route_by_shape(p) == "text" else _count_turns(p)
     )
 
@@ -854,7 +856,7 @@ def test_branched_pipeline_runs_on_the_inline_runner_like_an_if_else_chain() -> 
 
 
 def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> None:
-    pipe = _mixed_pipeline().branch(
+    pipe = _mixed_pipeline("inline").branch(
         _route_by_shape,
         {"text": lambda b: b, "chat": lambda b: b.map_transform(_count_turns)},
     )
@@ -870,10 +872,11 @@ def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> 
     )
 
 
-def test_branched_pipeline_batches_the_merged_records() -> None:
+@pytest.mark.parametrize("runner", ["inline", "threads"])
+def test_branched_pipeline_batches_the_merged_records(runner: str) -> None:
     # batch() starts a stage of its own, whose first op reads the merge.
     pipe = (
-        _mixed_pipeline()
+        _mixed_pipeline(runner)
         .branch(
             _route_by_shape,
             {

@@ -193,18 +193,21 @@ def test_runner_check_rejects_stages_that_route_or_hold_a_split() -> None:
         name="p", nodes=list(upstream_only.nodes), placement="auto", break_reason="s"
     )
 
-    require_runner_support(plain, "threads")
+    require_runner_support(plain, "process")
     # U's workers run the router even when U ends an earlier stage.
     with pytest.raises(NotImplementedError, match="stage 'u' uses Pipeline.branch"):
-        require_runner_support(upstream_only, "threads")
-    with pytest.raises(NotImplementedError, match="'threads' runner cannot run yet"):
-        require_runner_support(with_branch, "threads")
+        require_runner_support(upstream_only, "process")
+    with pytest.raises(NotImplementedError, match="'process' runner cannot run yet"):
+        require_runner_support(with_branch, "process")
 
 
-def test_runner_check_passes_the_inline_runner() -> None:
+@pytest.mark.parametrize("runner", ["inline", "threads"])
+def test_runner_check_passes_the_runners_that_run_branches(runner: str) -> None:
     upstream_only, with_branch = _branched_stages()
 
-    require_runner_support(upstream_only, "inline")
-    require_runner_support(with_branch, "inline")
-    with pytest.raises(NotImplementedError, match=r"supported runners: inline\)"):
-        require_runner_support(with_branch, "threads")
+    require_runner_support(upstream_only, runner)
+    require_runner_support(with_branch, runner)
+    with pytest.raises(
+        NotImplementedError, match=r"supported runners: inline, threads\)"
+    ):
+        require_runner_support(with_branch, "process")

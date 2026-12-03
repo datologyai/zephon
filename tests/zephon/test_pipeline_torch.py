@@ -136,8 +136,9 @@ def test_to_indexable_torch_dataset_with_indexable_pipeline(
     assert isinstance(_payload_dict(item0).get("input_ids"), list)
 
 
+@pytest.mark.parametrize("runner", ["inline", "threads"])
 def test_to_indexable_torch_dataset_takes_each_records_branch(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, runner: str
 ) -> None:
     _install_torch_stubs(monkeypatch)
     rows = [{"text": "a"}, {"messages": ["hi"]}]
@@ -151,7 +152,7 @@ def test_to_indexable_torch_dataset_takes_each_records_branch(
             "chat": lambda b: b,
         },
     )
-    pipe = pipe.options(deterministic=True, runner="inline", default_stage_prefetch=0)
+    pipe = pipe.options(deterministic=True, runner=runner, default_stage_prefetch=0)
 
     assert pipe.is_indexable
     torch_ds = pipe.to_indexable_torch_dataset()
