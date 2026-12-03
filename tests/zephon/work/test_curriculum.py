@@ -1730,8 +1730,8 @@ def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
 def test_repeat_guard_uses_normalized_not_raw_peaks() -> None:
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 0.001), (4, 0.002)]),
-            "b": PhaseConstantSchedule([(0, 0.001)]),
+            "a": PiecewiseLinearSchedule([(0, 0.001), (4, 0.002)]),
+            "b": PiecewiseConstantSchedule([(0, 0.001)]),
         },
         total_steps=8,
         on_misaligned_breakpoint="warn",
@@ -1899,8 +1899,8 @@ def test_chunk_size_changes_order_but_not_per_round_totals() -> None:
     [
         {
             "schedules": {
-                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
-                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+                "A": PiecewiseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PiecewiseLinearSchedule([(0, 90), (5, 10)]),
             }
         },
         {

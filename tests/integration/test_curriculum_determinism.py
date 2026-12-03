@@ -128,9 +128,9 @@ def _step_plan(api: str) -> StepMixturePlan:
         )
     return StepMixturePlan(
         schedules={
-            "alpha": PhaseLinearSchedule([(0, 0.8), (13, 0.1), (30, 0.5)]),
-            "beta": PhaseConstantSchedule([(0, 0.1), (7, 0.6), (21, 0.2)]),
-            "gamma": PhaseLinearSchedule([(0, 0.1), (25, 0.6)]),
+            "alpha": PiecewiseLinearSchedule([(0, 0.8), (13, 0.1), (30, 0.5)]),
+            "beta": PiecewiseConstantSchedule([(0, 0.1), (7, 0.6), (21, 0.2)]),
+            "gamma": PiecewiseLinearSchedule([(0, 0.1), (25, 0.6)]),
         },
         total_steps=200,
         on_misaligned_breakpoint="warn",
