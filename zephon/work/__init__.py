@@ -13,8 +13,8 @@ from zephon.work.base import (
 from zephon.work.curriculum import (
     ConstantSchedule,
     MixtureSchedule,
-    PhaseConstantSchedule,
-    PhaseLinearSchedule,
+    PiecewiseConstantSchedule,
+    PiecewiseLinearSchedule,
 )
 from zephon.work.mixture import MixtureSpec
 from zephon.work.scheduled_mixture import ScheduledMixtureWorkSource
@@ -28,8 +28,8 @@ __all__ = [
     "MixtureReadMode",
     "MixtureSchedule",
     "MixtureSpec",
-    "PhaseConstantSchedule",
-    "PhaseLinearSchedule",
+    "PiecewiseConstantSchedule",
+    "PiecewiseLinearSchedule",
     "ScheduledMixtureWorkSource",
     "StaticMixtureWorkSource",
     "TokenEstimation",
