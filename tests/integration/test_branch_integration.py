@@ -14,6 +14,7 @@ branch, which has no op.
 """
 
 import json
+import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -30,7 +31,7 @@ from zephon.work.static_mixture import StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
 
-RUNNERS = ["inline"]
+RUNNERS = ["inline", "threads"]
 
 _ROWS = 96
 _SHARDS = 4
@@ -127,6 +128,21 @@ def _fail_on_40(payload: Any) -> Any:
     if payload["id"] == 40:
         raise ValueError("branch op failed on record 40")
     return payload
+
+
+def _rare(payload: Any) -> str:
+    """Send one row in 32 to the rare branch."""
+    return "rare" if payload["id"] % 32 == 7 else "common"
+
+
+def _slow(payload: Any) -> Any:
+    time.sleep(0.005)
+    return {**payload, "rare": True}
+
+
+def _common_or_slow(payload: Any) -> Any:
+    """One map that does what the rare and common branches do."""
+    return _slow(payload) if _rare(payload) == "rare" else _seen_by_j(payload)
 
 
 def _prepared_rows() -> list[dict[str, Any]]:
@@ -550,3 +566,28 @@ def test_branches_without_determinism_give_every_record_once(
     pipe.options(deterministic=False)
 
     assert _summary(_identities(pipe)) == _expected(_prepared_rows())
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.timeout(60)
+def test_a_slow_rare_branch_holds_up_nothing_with_queues_of_one(
+    runner: str, tmp_path: Path
+) -> None:
+    def build(with_branches: bool) -> Pipeline:
+        pipe = _pipeline(runner, tmp_path, u="fetch").options(
+            op_queue_capacity=1, max_workers=2
+        )
+        if with_branches:
+            return pipe.branch(
+                _rare,
+                {
+                    "common": lambda b: b.map_transform(_seen_by_j),
+                    "rare": lambda b: b.map_transform(_slow),
+                },
+            )
+        return pipe.map_transform(_common_or_slow)
+
+    branched = _identities(build(with_branches=True))
+
+    assert branched == _identities(build(with_branches=False))
+    assert len(branched) == _ROWS

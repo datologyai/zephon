@@ -1,18 +1,48 @@
 # Copyright 2025 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Building blocks shared by concurrent (thread/process) stage runners."""
+"""Building blocks shared by concurrent (thread/process) stage runners.
+
+A stage with a branch point runs it on pump threads. U's pump cuts each of
+U's results into groups with the routing edge, registers each group with the
+``BranchAggregator`` and puts each slice on its branch op's queue; when U ran
+in an earlier stage, the feeder does this. Each branch op's pump turns a slice
+into batches and deposits each batch's result as one part. Whichever pump
+completes a group forwards it to the op after the merge (J), or out of the
+stage.
+"""
 
 import queue
 import threading
 import time
 from dataclasses import dataclass, field
 from multiprocessing import queues as mp_queues
-from typing import Any, Generic, Iterable, Iterator, Protocol, Sequence, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Generic,
+    Iterable,
+    Iterator,
+    Protocol,
+    Sequence,
+    TypeVar,
+    cast,
+)
 
 from zephon._internal.flush_context import shutdown_flush
+from zephon._internal.graph import Merge
 from zephon._internal.observability.size_estimator import metric_bytes
-from zephon._internal.runners.base import BaseOperatorState, StageRunnerBase
+from zephon._internal.runners.base import (
+    BaseOperatorState,
+    BranchStep,
+    StageRunnerBase,
+)
+from zephon._internal.runners.branching import (
+    BranchAggregator,
+    Part,
+    RoutingEdge,
+    Slice,
+)
 from zephon._internal.runners.pump_timer import PumpTimer
 from zephon._internal.stream import (
     Microbatch,
@@ -161,6 +191,9 @@ class ConcurrentOperatorState(BaseOperatorState):
     """
 
     queue_capacity: int = 1
+    # A branch op reports every batch, even an empty one: the merge waits for
+    # each piece of a slice.
+    in_branch: bool = field(init=False, default=False)
     next_seq: int = field(init=False, default=0)
     emit_seq: int = field(init=False, default=0)
     pending_results: dict[int, RunnerResult] = field(init=False, default_factory=dict)
@@ -207,6 +240,80 @@ class ConcurrentRunContext:
     feeder: threading.Thread | None = None
     error: BaseException | None = None
     stop_sent: bool = False
+
+
+class _BranchPoint(BranchStep[S], Generic[S]):
+    """A branch point whose ops run on pump threads.
+
+    The stage is built once; :meth:`reset` builds the routing edge, the
+    aggregator and the table of parts again for each run, so group numbers
+    restart at 0.
+    """
+
+    def __init__(self, merge: Merge, chains: dict[str, list[S]]) -> None:
+        """Gather ``merge``'s branch ops; each branch has at most one.
+
+        Raises:
+            RuntimeError: If a branch has more than one op.
+                ``Pipeline.branch()`` never builds one.
+        """
+        super().__init__(merge, chains)
+        for branch, chain in chains.items():
+            if len(chain) > 1:
+                names = ", ".join(repr(state.node.name) for state in chain)
+                raise RuntimeError(
+                    f"branch {branch!r} of {merge.split.name} runs {names}; "
+                    + "this runner runs at most one op per branch"
+                )
+        # Branch name to its op; a passthrough branch has none.
+        self.ops: dict[str, S] = {
+            branch: chain[0] for branch, chain in chains.items() if chain
+        }
+        # The op after the merge, or None when the merge ends the stage.
+        self.target: S | None = None
+        self.edge = RoutingEdge.for_merge(merge)
+        # Branch name to the group, piece and piece count of each batch its
+        # op runs, by the batch's seq. Only that op's pump reads and writes it.
+        self.parts: dict[str, dict[int, tuple[int, int, int]]] = {}
+        self.aggregator = self._aggregator(
+            deterministic=True, forward=lambda records: None, forward_stop=lambda: None
+        )
+
+    def producer(self, branch: str) -> str:
+        """Name branch ``branch``'s op as a producer of the aggregator."""
+        return f"{self.split.name}.{branch}"
+
+    def reset(
+        self,
+        *,
+        deterministic: bool,
+        forward: Callable[[list[SampleRecord]], None],
+        forward_stop: Callable[[], None],
+    ) -> None:
+        """Start a run: group numbers restart at 0 and nothing is pending."""
+        self.edge = RoutingEdge.for_merge(self.merge)
+        self.parts = {branch: {} for branch in self.ops}
+        self.aggregator = self._aggregator(
+            deterministic=deterministic, forward=forward, forward_stop=forward_stop
+        )
+
+    def _aggregator(
+        self,
+        *,
+        deterministic: bool,
+        forward: Callable[[list[SampleRecord]], None],
+        forward_stop: Callable[[], None],
+    ) -> BranchAggregator:
+        # U's side (its pump, or the feeder) and each branch op send a stop.
+        producers = (self.split.name, *(self.producer(b) for b in self.ops))
+        return BranchAggregator(
+            self.merge.name,
+            self.split.router.branches,
+            producers,
+            deterministic=deterministic,
+            forward=forward,
+            forward_stop=forward_stop,
+        )
 
 
 class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
@@ -335,6 +442,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._wire_steps()
         self._context_lock = threading.Lock()
         self._active_context: ConcurrentRunContext | None = None
         self._emit_backpressure_metrics: Any = self._ctx_services.get(
@@ -343,6 +451,64 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         self._emit_pump_metrics: Any = self._ctx_services.get("emit_pump_metrics")
         flush_interval_s = float(self._ctx_services.get("pump_flush_interval_s") or 5.0)
         self._pump_flush_interval_ns: int = int(flush_interval_s * 1_000_000_000)
+
+    def _branch_step(self, merge: Merge, chains: dict[str, list[S]]) -> _BranchPoint[S]:
+        return _BranchPoint(merge, chains)
+
+    def _wire_steps(self) -> None:
+        """Connect each step of the stage to the next.
+
+        A plain op feeds the next op's queue, or the stage output when it is
+        last. U feeds its branch point's routing edge, a branch op feeds the
+        aggregator, and the aggregator feeds J's queue or the stage output.
+        The feeder feeds the first step.
+        """
+        self._points: list[_BranchPoint[S]] = []
+        # U's op index to the branch point it routes into.
+        self._routes_into: dict[int, _BranchPoint[S]] = {}
+        # A branch op's index to its branch point and branch name.
+        self._branch_of: dict[int, tuple[_BranchPoint[S], str]] = {}
+        # A plain op's index to the op it feeds, or None for the stage output.
+        self._feeds_op: dict[int, S | None] = {}
+        steps = self._steps
+        for index, step in enumerate(steps):
+            after = steps[index + 1] if index + 1 < len(steps) else None
+            if isinstance(step, BranchStep):
+                point = cast(_BranchPoint[S], step)
+                # Only an op that reads the merge can follow a branch point.
+                point.target = cast(S | None, after)
+                self._points.append(point)
+                for branch, state in point.ops.items():
+                    state.in_branch = True
+                    self._branch_of[state.op_index] = (point, branch)
+            elif isinstance(after, BranchStep):
+                self._routes_into[step.op_index] = cast(_BranchPoint[S], after)
+            else:
+                self._feeds_op[step.op_index] = after
+
+    def _start_branch_points(self, context: ConcurrentRunContext) -> None:
+        """Give each branch point a fresh routing edge, aggregator and parts."""
+        for point in self._points:
+            target = None if point.target is None else point.target.input_queue
+
+            def forward(
+                records: list[SampleRecord],
+                target: _QueueLike[Sequence[RunnerStreamIn] | StopToken]
+                | None = target,
+            ) -> None:
+                self._emit_downstream(cast(Microbatch, records), target, context)
+
+            def forward_stop(
+                target: _QueueLike[Sequence[RunnerStreamIn] | StopToken]
+                | None = target,
+            ) -> None:
+                self._signal_downstream_stop(target, context)
+
+            point.reset(
+                deterministic=self._deterministic,
+                forward=forward,
+                forward_stop=forward_stop,
+            )
 
     # -- Abstract hooks -------------------------------------------------
     def _create_context(self) -> ConcurrentRunContext:
@@ -492,10 +658,78 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             self._record_error(context, exc)
             self._ack_result(state, result, context)
             return
-        if result.payload:
+        point = self._routes_into.get(state.op_index)
+        if point is not None:
+            if result.payload:
+                self._route(point, result.payload, context)
+        elif state.in_branch:
+            self._deposit(state, result, context)
+        elif result.payload:
             self._emit_downstream(result.payload, next_queue, context)
         self._record_result_metrics(state, result)
         self._ack_result(state, result, context)
+
+    def _route(
+        self,
+        point: _BranchPoint[S],
+        items: Sequence[RunnerStreamIn],
+        context: ConcurrentRunContext,
+    ) -> None:
+        """Cut one result of U into groups and send each group on its way.
+
+        The aggregator gets each header before any part of its group, and the
+        passthrough parts; each slice goes on its branch op's queue.
+        """
+        aggregator = point.aggregator
+        for group in point.edge.route(cast(Sequence[SampleRecord], items)):
+            aggregator.register(group.header)
+            for part in group.parts:
+                aggregator.put(part)
+            for branch, piece in group.slices.items():
+                # A branch op's queue also carries slices; its pump takes
+                # them apart.
+                queue_ = cast(_QueueLike[Any], point.ops[branch].input_queue)
+                self._put_into_queue(queue_, piece, context)
+
+    def _take_slice(
+        self, state: S, piece: Slice, context: ConcurrentRunContext
+    ) -> list[tuple[list[RunnerStreamIn], int]]:
+        """Cut a slice into batches and note which piece of its group each is.
+
+        The slice is flushed, so a group never waits for a later one, and the
+        batches get the next seqs. A slice that gives no batch, such as a
+        source-exhaustion notice the op already heard, is an empty part.
+        """
+        point, branch = self._branch_of[state.op_index]
+        ready = state.enqueue(piece.records, force=True)
+        if not ready:
+            point.aggregator.put(Part(piece.k, branch, 0, 1, []))
+            return ready
+        parts = point.parts[branch]
+        for index in range(len(ready)):
+            parts[state.next_seq + index] = (piece.k, index, len(ready))
+        return ready
+
+    def _deposit(
+        self, state: S, result: RunnerResult, context: ConcurrentRunContext
+    ) -> None:
+        """Give a branch op's result to the aggregator as one part of its group.
+
+        Raises:
+            RuntimeError: If the result came from no slice.
+        """
+        point, branch = self._branch_of[state.op_index]
+        found = point.parts[branch].pop(result.seq, None)
+        if found is None:
+            if context.stop_event.is_set():
+                return  # Shutting down: the group will not complete anyway.
+            raise RuntimeError(
+                f"{state.node.name!r} in branch {branch!r} of {point.split.name} "
+                + f"returned batch {result.seq}, which came from no slice"
+            )
+        k, index, count = found
+        records = cast(list[SampleRecord], result.payload)
+        point.aggregator.put(Part(k, branch, index, count, records))
 
     def _record_result_metrics(self, state: S, result: RunnerResult) -> None:
         if not result.collect_metrics or result.error is not None:
@@ -558,11 +792,13 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     def _next_queue_for(
         self, state: S
     ) -> _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None:
-        """Return the input queue of the next operator, or None for the last."""
-        next_index = state.op_index + 1
-        if next_index < len(self.ops):
-            return self.ops[next_index].input_queue
-        return None
+        """Return the input queue of the op ``state`` feeds, or None.
+
+        None means the stage output, or that ``state`` is U or a branch op,
+        which feed their branch point instead.
+        """
+        after = self._feeds_op.get(state.op_index)
+        return None if after is None else after.input_queue
 
     def _operator_loop(self, idx: int, context: ConcurrentRunContext) -> None:
         state = self.ops[idx]
@@ -598,7 +834,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                                 self._ack_result(state, pending, context)
                             state.pending_results.clear()
 
-                        self._signal_downstream_stop(next_queue, context)
+                        self._signal_stop(state, next_queue, context)
                         return
                     self._await_one_result(state, next_queue, context, timeout=0.05)
                     continue
@@ -638,6 +874,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 if isinstance(item, _Stop):
                     upstream_closed = True
                     ready = state.enqueue([], force=True)
+                elif isinstance(item, Slice):
+                    state.pump_timer.note("items_consumed")
+                    ready = self._take_slice(state, item, context)
                 else:
                     state.pump_timer.note("items_consumed")
                     ready = state.enqueue(item, force=False)
@@ -678,6 +917,48 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         delta = state.pump_timer.flush()
         if delta is not None and delta.has_samples():
             self._emit_pump_metrics(delta)
+
+    def _signal_stop(
+        self,
+        state: S,
+        next_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None,
+        context: ConcurrentRunContext,
+    ) -> None:
+        """Tell what ``state`` feeds that ``state`` is done."""
+        point = self._routes_into.get(state.op_index)
+        if point is not None:
+            self._stop_route(point, context)
+        elif state.in_branch:
+            point, branch = self._branch_of[state.op_index]
+            self._stop_producer(point, point.producer(branch), context)
+        else:
+            self._signal_downstream_stop(next_queue, context)
+
+    def _stop_route(
+        self, point: _BranchPoint[S], context: ConcurrentRunContext
+    ) -> None:
+        """Stop each branch op after its last slice, then U's side of the merge."""
+        for state in point.ops.values():
+            self._put_into_queue(state.input_queue, context.stop_token, context)
+        self._stop_producer(point, point.split.name, context)
+
+    @staticmethod
+    def _stop_producer(
+        point: _BranchPoint[S], producer: str, context: ConcurrentRunContext
+    ) -> None:
+        """Record a producer's stop; the aggregator stops J after the last one.
+
+        When the run is ending early, after an error or a close, groups still
+        open will never complete, so they are dropped first.
+        """
+        aggregator = point.aggregator
+        if context.stop_event.is_set():
+            aggregator.abort()
+        try:
+            aggregator.stop(producer)
+        except BaseException:
+            aggregator.abort()
+            raise
 
     def _signal_downstream_stop(
         self,
@@ -770,7 +1051,11 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             context.feeder = feeder
             return
 
-        first_state = self.ops[0]
+        entry = self._steps[0]
+        if isinstance(entry, BranchStep):
+            self._start_routing_feeder(cast(_BranchPoint[S], entry), upstream, context)
+            return
+        first_state = entry
 
         def feed() -> None:
             try:
@@ -791,6 +1076,38 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                     context.stop_token,
                     context,
                 )
+
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
+        context.feeder = feeder
+
+    def _start_routing_feeder(
+        self,
+        point: _BranchPoint[S],
+        upstream: Iterable[RunnerStageIn],
+        context: ConcurrentRunContext,
+    ) -> None:
+        """Feed a stage whose U ran in an earlier stage and tagged its records.
+
+        Each upstream microbatch is one result of U, so it becomes one group,
+        as it would on U's pump.
+        """
+
+        def feed() -> None:
+            try:
+                for elem in upstream:
+                    if context.stop_event.is_set():
+                        break
+                    batch = self._coerce_to_batch(elem)
+                    if batch:
+                        self._route(point, batch, context)
+            except BaseException as exc:  # noqa: BLE001
+                self._record_error(context, exc)
+            finally:
+                try:
+                    self._stop_route(point, context)
+                except BaseException as exc:  # noqa: BLE001
+                    self._record_error(context, exc)
 
         feeder = threading.Thread(target=feed, daemon=True)
         feeder.start()
@@ -828,6 +1145,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             self._active_context = context
 
         try:
+            self._start_branch_points(context)
             self._before_run(context)
             self._start_operator_threads(context)
             self._start_feeder(upstream, context)
