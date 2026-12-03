@@ -152,6 +152,7 @@ class _AllocationConfig:
     max_repeats: Mapping[str, int | None]
     stop_after_passes: int | None = None
     _legacy_repeat_skip_tail: bool = field(default=False, kw_only=True)
+    _legacy_retirement_rounding: bool = field(default=False, kw_only=True)
     supports_redistribution: bool = field(default=True, kw_only=True)
     redistributing: frozenset[str] = field(init=False)
 
@@ -1124,6 +1125,8 @@ class AllocationStrategy(ABC):
         weights = self._weights
         if not self._redistributing and not self._has_zero_weight:
             return weights
+        if self._config._legacy_retirement_rounding:
+            return self._active_weights_v6(cursors)
         active = {
             name: weight
             for name, weight in weights.items()
@@ -1137,6 +1140,21 @@ class AllocationStrategy(ABC):
             # sum again would round differently before and after Python 3.12.
             return active
         total = math.fsum(active.values())
+        return {name: weight / total for name, weight in active.items()}
+
+    def _active_weights_v6(
+        self, cursors: Mapping[str, _DatasetCursor]
+    ) -> Mapping[str, float]:
+        """Replay main's static survivor weights, including the rounding of sum()."""
+        weights = self._weights
+        active = {
+            name: weight
+            for name, weight in weights.items()
+            if name not in self._redistributing or cursors[name].remaining > 0
+        }
+        if len(active) == len(weights):
+            return weights
+        total = sum(active.values())
         return {name: weight / total for name, weight in active.items()}
 
     def _active_order(self, weights: Mapping[str, float]) -> tuple[str, ...]:
@@ -1545,9 +1563,39 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
     ) -> dict[str, int] | None:
         """Accumulator-based chunk production (default)."""
         if self._config._legacy_repeat_skip_tail:
-            quotas = self._compute_quotas_legacy_skip_tail(cursors)
-        else:
-            quotas = self._compute_quotas_draining(cursors)
+            return self._compute_quotas_legacy_skip_tail(cursors)
+        weights = self._active_weights(cursors)
+        if not weights:
+            return None
+        # Keep the pre-chunk balances for rollback if a quota cannot be filled.
+        saved = dict(self._accumulators)
+        if self._config._legacy_retirement_rounding:
+            return self._compute_quotas_v6(cursors, weights, saved)
+        return self._compute_quotas_reset_on_retirement(cursors, weights, saved)
+
+    def _compute_quotas_v6(
+        self,
+        cursors: dict[str, _DatasetCursor],
+        weights: Mapping[str, float],
+        saved: dict[str, float],
+    ) -> dict[str, int] | None:
+        """Replay v6: reset only when a retired dataset left fractional debt."""
+        if any(
+            name not in weights and self._accumulators[name] != 0.0
+            for name in self._redistributing
+        ):
+            self._accumulators = dict.fromkeys(self._config.component_order, 0.0)
+        return self._compute_quotas_draining(cursors, weights, saved)
+
+    def _compute_quotas_reset_on_retirement(
+        self,
+        cursors: dict[str, _DatasetCursor],
+        weights: Mapping[str, float],
+        saved: dict[str, float],
+    ) -> dict[str, int] | None:
+        """Settle scheduled weight changes, then reset rounding as datasets retire."""
+        self._settle_dropped_debt(weights)
+        quotas = self._compute_quotas_draining(cursors, weights, saved)
         # The survivors start a new mixture even if the retiring component's
         # own balance is exactly zero. Carrying their old balances can round an
         # integral survivor quota up by one, beyond its repeat liveness bound.
@@ -1563,18 +1611,13 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         return quotas
 
     def _compute_quotas_draining(
-        self, cursors: dict[str, _DatasetCursor]
+        self,
+        cursors: dict[str, _DatasetCursor],
+        weights: Mapping[str, float],
+        saved: dict[str, float],
     ) -> dict[str, int] | None:
         """Allocate quotas that ``produce`` fills by draining pass tails first."""
         cfg = self._config
-        weights = self._active_weights(cursors)
-        if not weights:
-            return None
-
-        # Every terminal None rolls back the accumulator advance, so a checkpoint
-        # taken after a prefetched None never stores unfulfilled debits.
-        saved = dict(self._accumulators)
-        self._settle_dropped_debt(weights)
         quotas = self._advance_accumulators(weights)
         wrapping: list[str] = []
         for name in cfg.component_order:
@@ -3052,6 +3095,7 @@ class _MixtureWorkSource(WorkSource):
             _legacy_repeat_skip_tail=cfg._legacy_repeat_skip_tail,
             schedule=self._schedule_config,
             schedule_state=self._schedule_state,
+            _legacy_retirement_rounding=cfg._legacy_retirement_rounding,
         )
         return state.to_dict()
 
@@ -3207,6 +3251,7 @@ class _MixtureWorkSource(WorkSource):
             max_repeats=ckpt.max_repeats,
             stop_after_passes=ckpt.stop_after_passes,
             _legacy_repeat_skip_tail=ckpt._legacy_repeat_skip_tail,
+            _legacy_retirement_rounding=ckpt._legacy_retirement_rounding,
             supports_redistribution=self._alloc_config.supports_redistribution,
         )
         self._weights = dict(ckpt.weights)

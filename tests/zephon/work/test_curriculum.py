@@ -1720,10 +1720,21 @@ def test_static_checkpoint_rejects_a_scheduled_source(pre_v7: bool) -> None:
     assert state["schedule"] is None
     if pre_v7:
         del state["schedule"]
+        del state["schedule_state"]
+        del state["_legacy_retirement_rounding"]
         state["version"] = 6
     _restore_into(None, state)
     with pytest.raises(RuntimeError, match="written by a StaticMixtureWorkSource"):
         _restore_into(_crossfade(10), state)
+
+
+@pytest.mark.parametrize("field", ["schedule_state", "_legacy_retirement_rounding"])
+def test_v7_checkpoint_requires_its_fields_even_for_a_static_source(field: str) -> None:
+    lane = _two_dataset_work(100, chunk_size=10).clone_for_lane(0, canonical_replicas=1)
+    state = lane.state_dict()
+    del state[field]
+    with pytest.raises(ValueError, match=f"{field}: missing"):
+        lane.load_state_dict(state)
 
 
 def test_static_source_points_schedules_to_the_scheduled_source() -> None:

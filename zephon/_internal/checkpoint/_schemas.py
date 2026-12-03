@@ -852,7 +852,9 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
     """
 
     schedule: dict[str, Any] | None
-    schedule_state: dict[str, Any] | None = None
+    schedule_state: dict[str, Any] | None
+    # v6 preserved survivor balances when the retiring dataset had zero debt.
+    _legacy_retirement_rounding: bool
     version: int = 7
 
 
