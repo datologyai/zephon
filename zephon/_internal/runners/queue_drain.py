@@ -15,33 +15,33 @@ from __future__ import annotations
 
 import queue
 from dataclasses import dataclass, field
-from typing import ClassVar, Generic, Sequence, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, Sequence, TypeVar
 
 from zephon._internal.runners.concurrent import (
     ConcurrentOperatorState,
     ConcurrentRunContext,
     ConcurrentStageRunner,
-    RunnerResult,
     StopToken,
     _InflightCounter,
     _QueueLike,
 )
 from zephon._internal.stream import RunnerStreamIn
 
-SQueueDrain = TypeVar("SQueueDrain", bound="QueueDrainOperatorState")
+TResult = TypeVar("TResult")
+SQueueDrain = TypeVar("SQueueDrain", bound="QueueDrainOperatorState[Any]")
 
 
 @dataclass
-class QueueDrainOperatorState(ConcurrentOperatorState):
+class QueueDrainOperatorState(ConcurrentOperatorState, Generic[TResult]):
     """Operator state for runners with a worker→pump result queue handoff.
 
-    Adds the ``result_queue`` that workers push :class:`RunnerResult`s into
-    and ``pending_puts`` to close the handoff-observation window used by
+    Adds the ``result_queue`` that workers push results into and
+    ``pending_puts`` to close the handoff-observation window used by
     :attr:`all_completions_observed`.
     """
 
     pending_puts: _InflightCounter = field(init=False)
-    result_queue: _QueueLike[RunnerResult] = field(init=False)
+    result_queue: _QueueLike[TResult] = field(init=False)
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -52,7 +52,9 @@ class QueueDrainOperatorState(ConcurrentOperatorState):
         return self.pending_puts.is_zero()
 
 
-class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDrain]):
+class QueueDrainStageRunner(
+    ConcurrentStageRunner[SQueueDrain], Generic[SQueueDrain, TResult]
+):
     """:class:`ConcurrentStageRunner` variant using a ``result_queue`` handoff.
 
     Thread and process runners follow this pattern: workers run outside the
@@ -79,19 +81,35 @@ class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDr
     # keep counting.
     _UNTIMED_FIRST_POLL: ClassVar[bool] = False
 
+    if TYPE_CHECKING:
+
+        def _handle_result(
+            self,
+            state: SQueueDrain,
+            result: TResult,
+            next_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None,
+            context: ConcurrentRunContext,
+        ) -> None: ...
+
+    def _get_result(self, state: SQueueDrain, timeout: float | None = None) -> TResult:
+        """Read a result; subclasses can account for queue replacement here."""
+        if timeout is None:
+            return self._queue_get_nowait(state.result_queue)
+        return self._queue_get(state.result_queue, timeout=timeout)
+
     def _drain_results(
         self,
         state: SQueueDrain,
         next_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] | None,
         context: ConcurrentRunContext,
     ) -> None:
-        item: RunnerResult | None = None
+        item: TResult | None = None
         if self._UNTIMED_FIRST_POLL:
             # The pump calls this about once per input item and the queue is
             # usually empty, so poll before starting the idle_drain timer:
             # timing an empty in-memory poll cost more than the poll itself.
             try:
-                item = self._queue_get_nowait(state.result_queue)
+                item = self._get_result(state)
             except queue.Empty:
                 return
             except FileNotFoundError as exc:
@@ -101,7 +119,7 @@ class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDr
             while True:
                 if item is None:
                     try:
-                        item = self._queue_get_nowait(state.result_queue)
+                        item = self._get_result(state)
                     except queue.Empty:
                         break
                     except FileNotFoundError as exc:
@@ -121,7 +139,7 @@ class QueueDrainStageRunner(ConcurrentStageRunner[SQueueDrain], Generic[SQueueDr
     ) -> None:
         try:
             with state.pump_timer.measure("result_wait"):
-                item = self._queue_get(state.result_queue, timeout=timeout)
+                item = self._get_result(state, timeout=timeout)
         except queue.Empty:
             return
         # FileNotFoundError propagates — outer _operator_loop BaseException

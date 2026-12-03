@@ -9,7 +9,7 @@ import os
 import threading
 from abc import abstractmethod
 from io import BytesIO, FileIO
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional, cast
 
 import numpy as np
 import optree
@@ -404,7 +404,7 @@ class TokensLoader(_SerializedItemLoader):
         header_bytes = (1 + int(chunk["chunk_size"]) + 1) * 4
         mmap = np.memmap(chunk_filepath, mode="r", order="C", offset=header_bytes)
         self._mmaps[chunk_index] = mmap
-        self._buffers[chunk_index] = memoryview(mmap)  # type: ignore
+        self._buffers[chunk_index] = memoryview(cast(Any, mmap))
 
     def _ensure_chunk(
         self, chunk_index: int, chunk_filepath: str, filesize_bytes: int
@@ -468,7 +468,7 @@ class TokensLoader(_SerializedItemLoader):
 
     @classmethod
     def encode_data(
-        cls, data: list[bytes], _: list[int], flattened: list[Any]
+        cls, data: list[bytes], sizes: list[int], flattened: list[Any]
     ) -> tuple[bytes, Optional[int]]:
         array = flattened[0]
         if hasattr(array, "shape"):

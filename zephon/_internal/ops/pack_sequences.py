@@ -1024,7 +1024,7 @@ class PackingAccumulator(Accumulator[SampleRecord]):
         if not segments:
             raise ValueError("cannot emit a packed record from an empty bin")
         meta = self._build_meta(segments, lane_id)
-        return SampleRecord(meta=meta, payload=_DeferredBin(segments))
+        return SampleRecord(meta=meta, payload=cast(Any, _DeferredBin(segments)))
 
     def _record_component_token_targets(
         self, record: SampleRecord, record_len: int

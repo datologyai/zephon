@@ -44,10 +44,10 @@ format:
 docs:
 	cd docs && $(MAKE) html
 
-# The default pyright run only covers zephon/**; this checks the public-API
-# consumer fixture separately.
+# Plain `ty check` already includes tests/typing; this target runs the
+# public-API consumer fixture standalone.
 typecheck-public:
-	$(PY) pyright tests/typing
+	$(PY) ty check tests/typing
 
 # Public-API type-completeness / leak gate. Builds the wheel and runs
 # pyright --verifytypes against a clean install (editable installs report

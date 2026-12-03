@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests._helpers import mk_dataset
+from tests.helpers.branching import branch_point
 from zephon._internal.engine import Engine
 from zephon._internal.graph import Graph
 from zephon._internal.notify import (
@@ -175,6 +176,19 @@ class _DummyWorkSource(WorkSource):
 # -- Cache disk-space preflight ---------------------------------------------
 
 _GiB = 1024**3
+
+
+def test_engine_refuses_a_branched_stage_its_runner_cannot_run() -> None:
+    graph = Graph()
+    upstream = graph.add("u", DelayById(max_delay_ms=0.0))
+    branch_point(graph, upstream, {"a": DelayById(max_delay_ms=0.0)})
+    plan = Planner().make_plan(graph)
+    opts = RuntimeOptions()
+    spec = resolve_runtime_spec(plan, opts)
+
+    # Planning and runtime spec work; building the stage runners refuses.
+    with pytest.raises(NotImplementedError, match="runner cannot run yet"):
+        Engine(plan, opts, _DummyWorkSource(), spec)
 
 
 class _FileBackedWorkSource(_DummyWorkSource):
