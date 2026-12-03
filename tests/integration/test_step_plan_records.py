@@ -80,7 +80,9 @@ def _keep(payload: dict[str, Any]) -> dict[str, Any]:
         lambda p: p.map_transform(_keep, drop_none=False).batch(2),
         lambda p: p.map_transform(_drop_odd_a, drop_none=False).batch(2),
         lambda p: p.batch(2).map_batch(
-            lambda b: SampleBatch(records=b.records), preserves_records=True
+            lambda b: SampleBatch(records=b.records),
+            drop_none=False,
+            preserves_records=True,
         ),
         lambda p: p.add_op(
             "custom",
@@ -193,3 +195,23 @@ def test_mid_chunk_restore_passes_replay_tombstones() -> None:
     restored = build()
     restored.restore(state)
     assert prefix + _names(restored, 5) == _EXPECTED
+
+
+def test_map_batch_cannot_promise_records_while_dropping_none() -> None:
+    with pytest.raises(ValueError, match="requires drop_none=False"):
+        Pipeline(_work()).batch(2).map_batch(lambda b: b, preserves_records=True)
+
+
+def test_stateful_transform_is_rejected_as_changing_records() -> None:
+    pipe = (
+        Pipeline(_work())
+        .stateful_transform(
+            "passthrough",
+            init_state=lambda: None,
+            push=lambda state, records: (state, records),
+        )
+        .batch(2)
+        .options(**_OPTIONS)
+    )
+    with pytest.raises(ValueError, match=r"can drop.*'passthrough'"):
+        _names(pipe)

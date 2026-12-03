@@ -224,6 +224,8 @@ class StatefulTransformOp(BaseOp, Generic[S]):
             preserves_cursor_order=self._preserves_cursor_order,
             parallelism=self._parallelism,
             batch_shape_sensitive=True,  # State depends on batch boundaries
+            # The user's state machine decides what it emits.
+            preserves_records=False,
             # Note: requires_serial_state=False because the accumulator already
             # runs serially on the pump thread. The transform_fn in workers is
             # stateless and can safely parallelize.

@@ -140,9 +140,9 @@ Zephon checks these when the pipeline starts:
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
 - **One record per training example.** Every operator must declare
   `preserves_records=True`, so these are rejected: `map_transform` unless
-  `drop_none=False`, `map_batch` unless `preserves_records=True`, `tokenize_chat`,
-  `tokenize(split_long_samples=True)`, `expand_chat`, `stateful_transform`, and custom
-  operators that do not declare it. The error names each operator and says whether it
+  `drop_none=False`, `map_batch` unless `preserves_records=True` and `drop_none=False`,
+  `tokenize_chat`, `tokenize(split_long_samples=True)`, `expand_chat`,
+  `stateful_transform`, and custom operators that do not declare it. The error names each operator and says whether it
   can change records or does not declare.
 
 A dropped record would shift every later breakpoint, so filter before loading the
@@ -168,9 +168,8 @@ The schedule is fixed for the life of the work source. Lanes evaluate it when th
 a chunk, rounds ahead of the trainer and in their own processes, so a schedule that reacts
 to training could not produce a deterministic stream.
 
-`ensure_mixture()` without `mixture=` follows the scheduled mixture: each lane emits a
-round's records under that round's mixture before moving on to the next. Passing
-`mixture=` would replace the curriculum, so Zephon rejects it.
+`ensure_mixture()` follows the scheduled mixture round by round and rejects `mixture=`;
+see [Shuffling and maintaining mixtures](../pipelines/shuffling_and_maintaining_mixtures.md).
 
 ### Reading every record once
 

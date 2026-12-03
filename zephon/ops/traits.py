@@ -21,7 +21,9 @@ class OpTraits:
 
     ``preserves_records`` — whether every input record's identity leaves the
     operator exactly once, in batches or not. Order is
-    ``preserves_cursor_order``'s concern, so a shuffle preserves records.
+    ``preserves_cursor_order``'s concern, so a shuffle preserves records, and
+    so does a batcher that drops only the partial batch at the end of the
+    stream.
     ``False`` means the operator can drop, duplicate, split, or merge records;
     ``None`` (the default) means the author has not said. A
     ``StepMixturePlan`` refuses to start unless every operator says ``True``.

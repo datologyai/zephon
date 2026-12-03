@@ -201,7 +201,11 @@ class MapBatchTransform(_BaseMapTransform):
         max_latency_ms: Optional[int] = 3,
     ) -> None:
         # A batch callback can rewrite records freely, so only its author
-        # can promise that it keeps them.
+        # can promise that it keeps them; dropping a None batch would not.
+        if preserves_records and drop_none:
+            raise ValueError(
+                "map_batch(preserves_records=True) requires drop_none=False"
+            )
         _BaseMapTransform.__init__(
             self,
             transform_fn,
