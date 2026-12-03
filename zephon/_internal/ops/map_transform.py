@@ -7,13 +7,8 @@ import logging
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
-from zephon._internal.ops._one_to_one import (
-    REQUIRE_ONE_TO_ONE_RECORDS,
-    one_to_one_violation,
-    record_identity,
-)
 from zephon.ops.accumulators import Accumulator, CountingAccumulator
-from zephon.ops.base import BaseOp, OpContext
+from zephon.ops.base import BaseOp
 from zephon.ops.children import tombstones_for_record
 from zephon.ops.traits import OpTraits
 from zephon.types import SampleBatch, SamplePayload, SampleRecord
@@ -33,6 +28,7 @@ class _BaseMapTransform(BaseOp):
         transform_fn: Callable,
         *,
         drop_none: bool = True,
+        preserves_records: bool | None,
         max_batch: int = 64,
         max_latency_ms: Optional[int] = 3,
     ) -> None:
@@ -42,19 +38,15 @@ class _BaseMapTransform(BaseOp):
             raise TypeError("transform_fn must be callable")
         self.transform_fn = transform_fn
         self.drop_none = drop_none
+        self._preserves_records = preserves_records
         self._max_batch = max_batch
         self._max_latency_ms = max_latency_ms
-        self._require_one_to_one = False
-
-    def setup(self, ctx: OpContext) -> None:
-        super().setup(ctx)
-        self._require_one_to_one = bool(ctx.get(REQUIRE_ONE_TO_ONE_RECORDS))
 
     def traits(self) -> OpTraits:
         return OpTraits(
             indexable=True,
             preserves_cursor_order=True,
-            one_to_one_records=True,
+            preserves_records=self._preserves_records,
             parallelism=4,
         )
 
@@ -115,6 +107,7 @@ class MapTransform(_BaseMapTransform):
             self,
             transform_fn,
             drop_none=drop_none,
+            preserves_records=not drop_none,
             max_batch=max_batch,
             max_latency_ms=max_latency_ms,
         )
@@ -146,10 +139,6 @@ class MapTransform(_BaseMapTransform):
         if transformed is None:
             if not self.drop_none:
                 return [elem]
-            if self._require_one_to_one:
-                raise one_to_one_violation(
-                    "map_transform", "dropped a record", record_identity(elem)
-                )
             return self._tombstones_for(elem)
 
         elem.payload = transformed
@@ -207,13 +196,17 @@ class MapBatchTransform(_BaseMapTransform):
         transform_fn: Callable[[SampleBatch], SampleBatch | None],
         *,
         drop_none: bool = True,
+        preserves_records: bool | None = None,
         max_batch: int = 64,
         max_latency_ms: Optional[int] = 3,
     ) -> None:
+        # A batch callback can rewrite records freely, so only its author
+        # can promise that it keeps them.
         _BaseMapTransform.__init__(
             self,
             transform_fn,
             drop_none=drop_none,
+            preserves_records=preserves_records,
             max_batch=max_batch,
             max_latency_ms=max_latency_ms,
         )
@@ -234,41 +227,17 @@ class MapBatchTransform(_BaseMapTransform):
         When ``drop_none=True`` and the transform returns ``None``, tombstone
         records are emitted for every record in the batch.
         """
-        # Snapshot first: the callback may mutate the batch in place.
-        before = (
-            [record_identity(record) for record in elem.records]
-            if self._require_one_to_one
-            else None
-        )
         transformed = self.transform_fn(elem)
 
-        if transformed is None and self.drop_none:
-            if before is not None:
-                raise one_to_one_violation("map_batch", "dropped a batch", before[0])
+        if transformed is None:
+            if not self.drop_none:
+                return [elem]
             # _tombstones_for returns list[SampleRecord]; widen via extend.
             out: list[SampleBatch | SampleRecord] = []
             out.extend(self._tombstones_for(elem))
             return out
 
-        result = elem if transformed is None else transformed
-        if before is not None:
-            after = (
-                [record_identity(record) for record in result.records]
-                if isinstance(result, SampleBatch)
-                else None
-            )
-            if after != before:
-                raise one_to_one_violation(
-                    "map_batch",
-                    f"turned a batch of {len(before)} records into "
-                    + (
-                        "a non-batch"
-                        if after is None
-                        else f"{len(after)} different ones"
-                    ),
-                    before[0],
-                )
-        return [result]
+        return [transformed]
 
     def process_many(
         self, elems: list[SampleRecord | SampleBatch]

@@ -14,7 +14,7 @@ import pytest
 from zephon import Pipeline
 from zephon.io import Dataset, InMemoryShard
 from zephon.ops import BaseOp, OpTraits, PassthroughAccumulator
-from zephon.types import SampleBatch, SampleRecord
+from zephon.types import SampleBatch
 from zephon.work import (
     MixtureSchedule,
     PiecewiseConstantSchedule,
@@ -70,101 +70,31 @@ def _passthrough(elems: list[Any]) -> list[Any]:
     return elems
 
 
+def _keep(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "seen": True}
+
+
 @pytest.mark.parametrize(
     "ops",
     [
-        lambda p: p.map_transform(lambda r: {**r, "seen": True}).batch(2),
+        lambda p: p.map_transform(_keep, drop_none=False).batch(2),
         lambda p: p.map_transform(_drop_odd_a, drop_none=False).batch(2),
-        lambda p: p.batch(2).map_batch(lambda b: SampleBatch(records=b.records)),
+        lambda p: p.batch(2).map_batch(
+            lambda b: SampleBatch(records=b.records), preserves_records=True
+        ),
         lambda p: p.add_op(
             "custom",
             process_many=_passthrough,
             preserves_cursor_order=True,
-            one_to_one_records=True,
+            preserves_records=True,
         ).batch(2),
     ],
     ids=["map", "map-keeping-none", "map-batch", "declared-custom-op"],
 )
-def test_one_to_one_pipelines_keep_exact_transition_timing(
+def test_record_preserving_pipelines_keep_exact_transition_timing(
     ops: Callable[[Pipeline], Pipeline],
 ) -> None:
     assert _names(ops(Pipeline(_work())).options(**_OPTIONS)) == _EXPECTED
-
-
-def test_filtering_map_raises_instead_of_shifting_steps() -> None:
-    pipe = Pipeline(_work()).map_transform(_drop_odd_a).batch(2).options(**_OPTIONS)
-    with pytest.raises(ValueError, match="map_transform dropped a record at lane 0"):
-        _names(pipe)
-
-
-def _shrink_in_place(batch: SampleBatch) -> None:
-    object.__setattr__(batch, "records", batch.records[:1])
-
-
-def _relineage(batch: SampleBatch) -> SampleBatch:
-    # Same count and sample ids, but a replay cursor that restore never matches.
-    return SampleBatch(
-        records=tuple(
-            SampleRecord(meta=r.meta.child(0), payload=r.payload) for r in batch.records
-        )
-    )
-
-
-@pytest.mark.parametrize(
-    "transform,drop_none,message",
-    [
-        (lambda b: None, True, "map_batch dropped a batch"),
-        (
-            lambda b: SampleBatch(records=b.records[:1]),
-            True,
-            "batch of 2 records into 1 different",
-        ),
-        (
-            lambda b: SampleBatch(records=b.records + b.records[:1]),
-            True,
-            "batch of 2 records into 3 different",
-        ),
-        (
-            lambda b: SampleBatch(records=(b.records[0], b.records[0])),
-            True,
-            "batch of 2 records into 2 different",
-        ),
-        (lambda b: list(b.records), True, "into a non-batch"),
-        (_shrink_in_place, False, "batch of 2 records into 1 different"),
-        (_relineage, True, "batch of 2 records into 2 different"),
-    ],
-    ids=[
-        "drop",
-        "shrink",
-        "expand",
-        "duplicate",
-        "non-batch",
-        "mutate-in-place",
-        "change-lineage",
-    ],
-)
-def test_map_batch_must_keep_every_record(
-    transform: Callable[[SampleBatch], Any], drop_none: bool, message: str
-) -> None:
-    pipe = (
-        Pipeline(_work())
-        .batch(2)
-        .map_batch(transform, drop_none=drop_none)
-        .options(**_OPTIONS)
-    )
-    with pytest.raises(ValueError, match=message):
-        _names(pipe)
-
-
-def test_custom_op_must_declare_one_to_one_records() -> None:
-    undeclared = (
-        Pipeline(_work())
-        .add_op("custom", process_many=_passthrough, preserves_cursor_order=True)
-        .batch(2)
-        .options(**_OPTIONS)
-    )
-    with pytest.raises(ValueError, match=r"may drop, add, split, or merge.*'custom'"):
-        _names(undeclared)
 
 
 class _UndeclaredOp(BaseOp):
@@ -180,10 +110,41 @@ class _UndeclaredOp(BaseOp):
         return elems
 
 
-def test_custom_op_instance_without_the_trait_is_rejected() -> None:
-    pipe = Pipeline(_work()).add_op(_UndeclaredOp()).batch(2).options(**_OPTIONS)
-    with pytest.raises(ValueError, match="_UndeclaredOp"):
-        _names(pipe)
+@pytest.mark.parametrize(
+    "ops,message",
+    [
+        (lambda p: p.map_transform(_keep).batch(2), r"can drop.*'map_transform'"),
+        (
+            lambda p: p.add_op(
+                "custom",
+                process_many=_passthrough,
+                preserves_cursor_order=True,
+                preserves_records=False,
+            ).batch(2),
+            r"can drop.*'custom'",
+        ),
+        (
+            lambda p: p.batch(2).map_batch(lambda b: b),
+            r"do not declare.*'map_batch'",
+        ),
+        (
+            lambda p: p.add_op(
+                "custom", process_many=_passthrough, preserves_cursor_order=True
+            ).batch(2),
+            r"do not declare.*'custom'",
+        ),
+        (
+            lambda p: p.add_op(_UndeclaredOp()).batch(2),
+            r"do not declare.*_UndeclaredOp",
+        ),
+    ],
+    ids=["filtering-map", "changing-op", "map-batch", "undeclared-op", "op-instance"],
+)
+def test_pipelines_that_may_change_records_are_rejected_at_startup(
+    ops: Callable[[Pipeline], Pipeline], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _names(ops(Pipeline(_work())).options(**_OPTIONS))
 
 
 def test_chunk_round_schedules_keep_filtering() -> None:
@@ -207,7 +168,7 @@ def test_reused_source_still_checks_records() -> None:
     work = _work()
     assert _names(Pipeline(work).batch(2).options(**_OPTIONS)) == _EXPECTED
     pipe = Pipeline(work).map_transform(_drop_odd_a).batch(2).options(**_OPTIONS)
-    with pytest.raises(ValueError, match="map_transform dropped a record"):
+    with pytest.raises(ValueError, match="can drop"):
         _names(pipe)
 
 
@@ -215,7 +176,7 @@ def test_mid_chunk_restore_passes_replay_tombstones() -> None:
     def build() -> Pipeline:
         return (
             Pipeline(_work())
-            .map_transform(lambda p: {**p, "seen": True})
+            .map_transform(_keep, drop_none=False)
             .batch(2)
             .options(**_OPTIONS)
         )

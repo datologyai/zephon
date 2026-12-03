@@ -207,7 +207,7 @@ def _with_tokens(payload: Any) -> Any:
 
 
 def _racy_map(pipe: Pipeline) -> Pipeline:
-    return pipe.map_transform(_jitter, parallelism=8)
+    return pipe.map_transform(_jitter, drop_none=False, parallelism=8)
 
 
 def _build(
@@ -444,7 +444,9 @@ def test_stream_is_independent_of_execution_config(
         _build(
             api,
             options=options,
-            ops=lambda p: _racy_map(p).map_transform(_jitter, parallelism=3),
+            ops=lambda p: _racy_map(p).map_transform(
+                _jitter, drop_none=False, parallelism=3
+            ),
         ),
         RECORDS_TO_CONSUME,
         consumer_sleep_s=consumer_sleep_s,
@@ -849,22 +851,6 @@ def test_ensure_mixture_emits_each_round_on_its_scheduled_mixture() -> None:
             for name in NAMES:
                 target = sum(schedule.weights_at(r)[name] for r in rounds) * CHUNK_SIZE
                 assert abs(window[name] - target) <= 2, (lane, rounds, name)
-
-
-@pytest.mark.parametrize(
-    "options",
-    [INLINE, THREADS_RACY, MTP, PROCESS],
-    ids=["inline", "threads", "mtp", "process"],
-)
-def test_step_plan_filtering_fails_under_every_runner(options: dict[str, Any]) -> None:
-    pipe = _build(
-        "step_phases",
-        ops=lambda p: p.map_transform(_drop_every_fifth, parallelism=8),
-        options=options,
-    )
-    # Process workers re-raise it wrapped, with the message intact.
-    with pytest.raises(Exception, match="map_transform dropped a record"):
-        _consume(pipe, RECORDS_TO_CONSUME)
 
 
 @pytest.mark.parametrize(
