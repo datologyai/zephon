@@ -85,7 +85,7 @@ aligned when it starts a round, that is, when `step × global_batch_size` is a m
   Because rounds restart at a cut, a later breakpoint that would have been aligned may be
   cut as well.
 - `"warn"` keeps every chunk full. The round containing the breakpoint trains on a blend
-  of both mixtures, weighted by how many of its steps fall on each side, and Zephon logs a
+  of both mixtures, weighted by how many of its records fall on each side, and Zephon logs a
   warning.
 - `"error"` refuses to start, and the error names the nearest aligned steps.
 
@@ -136,6 +136,8 @@ Zephon checks these when the pipeline starts:
   equally to each step, and a split round ends at the same step on every lane. The error
   suggests values that work. This check applies to any pipeline that sets
   `global_batch_size`, with or without a curriculum.
+- **Keep `deterministic=True` (the default).** Parallel workers can otherwise deliver
+  records from a later phase before the current optimizer step is complete.
 - **Records stay in order.** `shuffle`, `ensure_mixture`, `pack_sequences`, and
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
 - **One record per training example.** Every operator must declare
