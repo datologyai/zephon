@@ -28,13 +28,13 @@ dynamic = ["version"]
 
 dependencies = [
     "backports.zstd>=0.2.0; python_version < '3.14'",  # stdlib compression.zstd on 3.14+
-    "cloudpickle>=1.6.0",
+    "cloudpickle>=2.2.0",  # Python 3.11 CodeType support.
     "filelock>=3.0.0",
     "msgpack>=1.0.0",
     "numpy>=1.23.2",  # Python 3.11 wheels; older floors fail to build.
     "optree>=0.12.0",
     "tenacity>=8.0.0",
-    "wrapt>=1.11.0",
+    "wrapt>=1.14.1",  # Python 3.11 support (inspect.formatargspec removed in 3.11) & wheels.
 ]
 
 [project.scripts]
