@@ -5,8 +5,10 @@ import copy
 import functools
 import math
 import operator
+import pickle
 import random
 from collections import Counter
+from decimal import Decimal
 from typing import Any, cast
 
 import pytest
@@ -1614,3 +1616,25 @@ def test_checkpoint_weights_are_the_installed_round() -> None:
         {"alpha": 1.0, "beta": 0.0},
         {"alpha": 0.0, "beta": 1.0},
     ]
+
+
+def test_mixture_spec_weights_stay_as_validated() -> None:
+    spec = MixtureSpec({"a": 1, "b": 1})
+    with pytest.raises(TypeError):
+        cast(dict[str, float], spec.weights)["a"] = 9
+    assert pickle.loads(pickle.dumps(spec)) == spec
+    assert copy.deepcopy(spec).normalized == spec.normalized
+
+
+def test_decimal_weights_work_in_every_input_form() -> None:
+    expected = {"a": 0.5, "b": 0.5}
+    for schedules in (
+        {"a": Decimal(1), "b": 1.0},
+        {"a": ConstantSchedule(Decimal(1)), "b": 1.0},
+        {"a": PiecewiseConstantSchedule([(0, Decimal(1))]), "b": 1.0},
+    ):
+        assert MixtureSchedule(schedules).weights_at(0) == expected
+    assert (
+        MixtureSchedule(phases=[(0, {"a": Decimal(1), "b": 1})]).weights_at(0)
+        == expected
+    )

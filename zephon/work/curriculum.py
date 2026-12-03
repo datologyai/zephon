@@ -17,6 +17,7 @@ import numbers
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any, ClassVar, Literal, final
 
@@ -40,8 +41,12 @@ __all__ = [
 ]
 
 
+# Decimal is not a numbers.Real, but mixture weights have always taken it.
+_NUMBERS = (numbers.Real, Decimal)
+
+
 def _validate_finite_nonnegative(value: float, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+    if isinstance(value, bool) or not isinstance(value, _NUMBERS):
         raise TypeError(f"{name} must be a number, got {value!r}")
     parsed = float(value)
     if not math.isfinite(parsed):
@@ -493,7 +498,7 @@ def _parse_schedules(schedules: Any, *, owner: str) -> dict[str, _Schedule]:
                     "subclasses of the built-in schedules are not supported"
                 )
             parsed[name] = raw
-        elif isinstance(raw, numbers.Real) and not isinstance(raw, bool):
+        elif isinstance(raw, _NUMBERS) and not isinstance(raw, bool):
             parsed[name] = ConstantSchedule(raw)
         else:
             raise TypeError(
