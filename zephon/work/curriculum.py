@@ -18,6 +18,7 @@ import numbers
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from fractions import Fraction
 from typing import Any, ClassVar, Literal, final
 
@@ -41,8 +42,12 @@ __all__ = [
 ]
 
 
+# Decimal is not a numbers.Real, but mixture weights have always taken it.
+_NUMBERS = (numbers.Real, Decimal)
+
+
 def _validate_finite_nonnegative(value: float, *, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+    if isinstance(value, bool) or not isinstance(value, _NUMBERS):
         raise TypeError(f"{name} must be a number, got {value!r}")
     parsed = float(value)
     if not math.isfinite(parsed):
@@ -317,11 +322,11 @@ class _Curriculum:
         object.__setattr__(self, "_breakpoints", tuple(sorted(merged)))
         order = sorted(range(len(self.names)), key=self.names.__getitem__)
         object.__setattr__(self, "sum_order", tuple(order))
-        held, ranges, ends = self._scan_segments()
+        held, ranges, reached = self._scan_segments()
         object.__setattr__(self, "held", held)
         object.__setattr__(self, "ranges", ranges)
-        object.__setattr__(self, "peaks", tuple(map(max, zip(*ends))))
-        varies = any(not _same_mixture(end, ends[0]) for end in ends)
+        object.__setattr__(self, "peaks", tuple(map(max, zip(*reached))))
+        varies = any(not _same_mixture(m, reached[0]) for m in reached)
         object.__setattr__(self, "varies", varies)
 
     def normalized_at(self, position: int) -> _Mixture:
@@ -392,34 +397,38 @@ class _Curriculum:
         mixture that holds across a breakpoint look like a change.
 
         Returns the held mixtures and the ranges, both by segment start, and
-        the mixtures that bound every position's mixture.
+        the mixtures :meth:`mixture_at` returns where any weight peaks: a
+        varying segment's ends and every held mixture.
         """
         starts = self._breakpoints
         jumps = self._jumps()
         firsts = [self.normalized_at(start) for start in starts]
-        ends = list(firsts)
+        reached: list[_Mixture] = []
         held: dict[int, _Mixture] = {}
         ranges: dict[int, tuple[_Mixture, _Mixture]] = {}
         previous: _Mixture | None = None
         for index, (start, first) in enumerate(zip(starts, firsts)):
-            last = first
+            last, before_jump = first, False
             if index + 1 < len(starts) and starts[index + 1] - 1 > start:
                 end = starts[index + 1]
-                last = (
-                    self.normalized_at(end - 1) if end in jumps else firsts[index + 1]
-                )
+                before_jump = end in jumps
+                last = self.normalized_at(end - 1) if before_jump else firsts[index + 1]
             if not _same_mixture(first, last):
                 ranges[start] = (
                     tuple(map(min, first, last)),
                     tuple(map(max, first, last)),
                 )
-                ends.append(last)
+                # A linear end is the next segment's start, reached there.
+                reached.append(first)
+                if before_jump:
+                    reached.append(last)
                 previous = None
                 continue
             if previous is not None and _same_mixture(previous, first):
                 first = previous
             held[start] = previous = first
-        return held, ranges, ends
+            reached.append(first)
+        return held, ranges, reached
 
     def to_payload(self) -> dict[str, Any]:
         if self.phases is not None:
@@ -508,7 +517,7 @@ def _parse_schedules(schedules: Any, *, owner: str) -> dict[str, _Schedule]:
                     "subclasses of the built-in schedules are not supported"
                 )
             parsed[name] = raw
-        elif isinstance(raw, numbers.Real) and not isinstance(raw, bool):
+        elif isinstance(raw, _NUMBERS) and not isinstance(raw, bool):
             parsed[name] = ConstantSchedule(raw)
         else:
             raise TypeError(
