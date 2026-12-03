@@ -100,12 +100,13 @@ else:
     _TorchDatasetType: TypeAlias = _DatasetProto
 
 # ---------- Runtime base (used for inheritance / isinstance) ----------
-_RTIterableDatasetBase: type[Any]
-try:
-    from torch.utils.data import IterableDataset as _RTIterableDatasetBase
-except Exception:
-    # Provide a concrete runtime base so type checkers accept the subclass definition.
-    _RTIterableDatasetBase = object  # type: ignore[assignment]
+if TYPE_CHECKING:
+    _RTIterableDatasetBase = _TorchIterableDataset[Any]
+else:
+    try:
+        from torch.utils.data import IterableDataset as _RTIterableDatasetBase
+    except Exception:
+        _RTIterableDatasetBase = object
 
 
 class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
@@ -395,7 +396,7 @@ class Pipeline(_RecordOps):
         if not branches:
             raise ValueError("branch() needs at least one branch")
         for name in branches:
-            if not isinstance(name, str) or not name:  # pyright: ignore[reportUnnecessaryIsInstance]
+            if not isinstance(name, str) or not name:
                 raise ValueError(
                     f"branch names must be non-empty strings, got {name!r}"
                 )

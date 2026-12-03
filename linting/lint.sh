@@ -116,7 +116,7 @@ if [ "$CHANGED_ONLY" = true ]; then
     echo -e "${BLUE}Found $(echo "$CHANGED_FILES" | wc -l | tr -d '[:space:]') changed Python files to lint.${NC}"
 fi
 
-# Run `ruff` and `pyright` on the root directory using main project config
+# Run `ruff` and `ty` on the root directory using main project config
 echo -e "${BLUE}Linting on ${ROOT_DIR}${NC}"
 # shellcheck disable=SC2164
 cd "${ROOT_DIR}"
@@ -134,17 +134,20 @@ if [ "$CHANGED_ONLY" = true ]; then
     echo -e "${BLUE}Linting changed files...${NC}"
     run_step uv run ruff $RUFF_CHECK_FLAGS $CHANGED_FILES
 
-    # Run `pyright` on the changed files using main project config
-    echo -e "${BLUE}Checking changed files...${NC}"
-    run_step uv run pyright $CHANGED_FILES
+    # Run `ty` (and pyright's overload-overlap check) using project config so
+    # test files outside [tool.ty.src] are not checked.
+    echo -e "${BLUE}Checking types...${NC}"
+    run_step uv run ty check
+    run_step uv run pyright
 else
     # Run on all files using main project config
     echo -e "${BLUE}Formatting all files...${NC}"
     run_step uv run ruff $RUFF_FORMAT_FLAGS . --exclude zephon/_version.py --exclude docs/
     echo -e "${BLUE}Linting all files...${NC}"
     run_step uv run ruff $RUFF_CHECK_FLAGS . --exclude zephon/_version.py --exclude docs/
-    # Run `pyright` on all files using main project config
+    # Run `ty` (and pyright's overload-overlap check) using main project config
     echo -e "${BLUE}Checking all files...${NC}"
+    run_step uv run ty check
     run_step uv run pyright
 fi
 

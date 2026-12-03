@@ -1412,6 +1412,100 @@ def test_padding_mask_renaming_exclusion_and_collision() -> None:
         )
 
 
+def _batch_padded(
+    index: int, payload: Any, pad: int, *, left: bool, field: str | None = "input_ids"
+) -> SampleRecord:
+    """A record as batch() leaves it after padding it for tokenize(padding=True)."""
+    tags = {"_batch_padding": {"field": field, "padding_length": pad, "left": left}}
+    meta = SampleMeta(sample_id=(0, 0, index), lane_id=0, chunk_id=0, tags=tags)
+    return SampleRecord(meta=meta, payload=payload)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_batch_padding_is_masked_on_its_side(conversion_dtype: Any, left: bool) -> None:
+    """[PAD, PAD, hi, good] keeps only hi -> good, as the unpadded row would."""
+    padded = [0, 0, 7, 8] if left else [7, 8, 0, 0]
+    batch = SampleBatch(
+        records=(
+            _batch_padded(0, {"input_ids": padded}, 2, left=left),
+            _batch_padded(1, {"input_ids": [5, 6, 7, 8]}, 0, left=left),
+        )
+    )
+    out = batch.to_training(
+        dtype=conversion_dtype,
+        return_labels=True,
+        return_padding_mask=True,
+        return_num_valid_tokens=True,
+    )
+    if left:
+        assert _values(out["labels"]) == [[-100, -100, 8], [6, 7, 8]]
+        assert _values(out["padding_mask"])[0] == [True, True, False]
+    else:
+        assert _values(out["labels"]) == [[8, -100, -100], [6, 7, 8]]
+        assert _values(out["padding_mask"])[0] == [False, False, True]
+    assert _values(out["padding_mask"])[1] == [False] * 3
+    assert out["num_valid_tokens"] == 4
+
+    unshifted = batch.to_training(dtype=conversion_dtype, return_padding_mask=True)
+    expected = [True, True, False, False] if left else [False, False, True, True]
+    assert _values(unshifted["padding_mask"])[0] == expected
+
+
+def test_left_batch_padding_with_pad_to_length() -> None:
+    record = _batch_padded(0, {"input_ids": [0, 0, 7, 8]}, 2, left=True)
+    out = SampleBatch(records=(record,)).to_training(
+        dtype=None,
+        return_labels=True,
+        return_padding_mask=True,
+        pad_to_length=6,
+        pad_token_id=0,
+    )
+    # [PAD, PAD, 7, 8, PAD, PAD]: only 7 -> 8 is a real prediction.
+    assert out["labels"] == [[-100, -100, 8, -100, -100]]
+    assert out["padding_mask"] == [[True, True, False, False, True]]
+
+
+def test_all_left_padding_row_masks_every_label() -> None:
+    record = _batch_padded(0, {"input_ids": [0, 0, 0]}, 3, left=True)
+    out = SampleBatch(records=(record,)).to_training(
+        dtype=None, return_labels=True, return_padding_mask=True
+    )
+    assert out["labels"] == [[-100, -100]]
+    assert out["padding_mask"] == [[True, True]]
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_batch_padding_applies_only_to_the_padded_field(
+    conversion_dtype: Any, left: bool
+) -> None:
+    """Another field read as tokens is not masked by input_ids' padding."""
+    ids = [0, 0, 7, 8] if left else [7, 8, 0, 0]
+    record = _batch_padded(
+        0, {"input_ids": ids, "tokens": [10, 11, 12, 13, 14]}, 2, left=left
+    )
+    out = SampleBatch(records=(record,)).to_training(
+        tokens_field="tokens",
+        dtype=conversion_dtype,
+        return_labels=True,
+        return_padding_mask=True,
+    )
+    assert _values(out["labels"]) == [[11, 12, 13, 14]]
+    assert _values(out["padding_mask"]) == [[False] * 4]
+
+
+def test_bare_row_batch_padding_applies_to_the_row() -> None:
+    np = pytest.importorskip("numpy")
+    record = _batch_padded(0, np.asarray([7, 8, 0]), 1, left=False, field=None)
+    out = SampleBatch(records=(record,)).to_training(dtype=None, return_labels=True)
+    assert _values(out["labels"]) == [[8, -100]]
+    # A dict payload does not pick up padding recorded for a bare row.
+    dict_record = _batch_padded(0, {"input_ids": [7, 8, 0]}, 1, left=False, field=None)
+    out = SampleBatch(records=(dict_record,)).to_training(
+        dtype=None, return_labels=True
+    )
+    assert out["labels"] == [[8, 0]]
+
+
 @pytest.mark.parametrize("padding", [-1, 4])
 def test_padding_mask_rejects_invalid_lengths(padding: int) -> None:
     batch = SampleBatch(

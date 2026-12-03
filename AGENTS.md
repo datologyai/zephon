@@ -49,7 +49,7 @@ Critical invariant: `process_many()` must stay stateless across calls; cross-cal
 
 ## Code style and guardrails
 
-- Ruff for lint/format; Pyright for type checking
+- Ruff for lint/format; ty for type checking
 - Google-style docstrings (ruff `D` rules)
 - Keep imports isort-compatible (`zephon` first-party)
 - Integration tests are opt-in; run them for runtime/scheduling/I/O changes

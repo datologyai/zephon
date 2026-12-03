@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Generator, Iterable, Mapping
 
 import numpy as np
 
@@ -159,7 +159,7 @@ def _open_vortex_file(
 
 
 @contextmanager
-def _local_io_errors(path: Path) -> Iterator[None]:
+def _local_io_errors(path: Path) -> Generator[None, None, None]:
     """Expose filesystem errors for missing or inaccessible shards."""
     try:
         yield
@@ -342,7 +342,7 @@ class VortexFormat(FormatHandler):
         catalog_set: "CatalogSet | None",
         options: "StoreOptions",
         storage: StorageBackend,
-    ) -> Iterator[ShardOpener]:
+    ) -> Generator[ShardOpener, None, None]:
         """Provide a store-scoped opener and clear its caches on exit."""
         opener = VortexShardOpener(options)
         try:

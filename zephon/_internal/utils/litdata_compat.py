@@ -110,8 +110,8 @@ def _apply_patch(module: ModuleType) -> None:
                     pass
 
         # Replace with lazy lock
-        module._stdin_lock = _LazyLock()  # type: ignore[attr-defined]
-        module._zephon_patched = True  # type: ignore[attr-defined]
+        setattr(module, "_stdin_lock", _LazyLock())
+        setattr(module, "_zephon_patched", True)
 
 
 def install_litdata_patch() -> None:

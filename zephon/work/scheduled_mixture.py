@@ -34,8 +34,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     Datasets, shuffling, exhaustion policies and lane assignment work as in
     :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
     ``exhausted_policy="redistribute"`` and token-denominated mixtures are not
-    supported. ``len()`` and ``total_samples`` are undefined, because the
-    length depends on the schedule.
+    supported. ``len()`` is undefined because the length depends on the
+    schedule. ``total_samples`` is infinity for an unbounded source.
 
     Checkpoints store the schedule's configuration; restoring one requires a
     work source built with the same schedule.

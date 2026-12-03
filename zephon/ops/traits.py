@@ -47,6 +47,13 @@ class OpTraits:
     this trait will automatically run with parallelism=1. This prevents
     nondeterministic behavior when multiple worker instances would each
     maintain separate buffers.
+
+    ``retains_inputs`` — request value copies of supported local shared-memory
+    payloads before they enter the accumulator. Use for long-lived retention
+    that could pin producer allocations. Private and unsupported values are
+    unchanged. Shared leaves are copied independently, as in fresh transport
+    preparation; storage aliasing is not preserved. Worker outputs still use
+    the normal transport memory policy.
     """
 
     indexable: bool = True
@@ -55,6 +62,7 @@ class OpTraits:
     parallelism: int = 1
     batch_shape_sensitive: bool = False
     requires_serial_state: bool = False
+    retains_inputs: bool = False
 
 
 __all__ = ["OpTraits"]

@@ -71,7 +71,7 @@ class OpenViaDownloadMixin:
         tmp = Path(tmpname)
         try:
             # Full read of entire file!
-            self.download(path, str(tmp))  # type: ignore[attr-defined].
+            cast(Any, self).download(path, str(tmp))
         except Exception:
             tmp.unlink(missing_ok=True)
             # Some backends like HF stage partial bytes in a sibling ``.incomplete`` file.

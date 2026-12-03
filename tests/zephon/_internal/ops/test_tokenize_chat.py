@@ -2080,3 +2080,27 @@ def test_tool_loop_rebinding_inside_generation_retains_message_owner(
         CYCLE,
     )
     assert result.payload["loss_mask"].any()
+
+
+def test_chat_tokenize_drops_an_earlier_deferred_padding_tag(
+    fast_tokenizer: Any,
+) -> None:
+    """tokenize_chat rewrites input_ids, so a text tokenizer's tag is stale."""
+    from dataclasses import replace
+
+    from zephon._internal.ops.deferred_padding import (
+        DEFERRED_PADDING_TAG,
+        DeferredPadding,
+    )
+
+    op = TokenizeChat(fast_tokenizer, apply_chat_template=False)
+    record = _rec({"messages": CONVERSATION})
+    record.meta = replace(
+        record.meta,
+        tags={DEFERRED_PADDING_TAG: DeferredPadding((("input_ids", 0),)), "_x": 1},
+    )
+    (out,) = op.process_many([record])
+
+    assert not out.meta.tombstone
+    assert DEFERRED_PADDING_TAG not in out.meta.tags
+    assert out.meta.tags["_x"] == 1

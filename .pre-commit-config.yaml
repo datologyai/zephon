@@ -6,8 +6,8 @@ repos:
       - id: ruff-check
   - repo: local
     hooks:
-      - id: pyright
-        name: pyright
-        entry: uv run pyright
+      - id: ty
+        name: ty
+        entry: uv run ty check
         language: system
         pass_filenames: false

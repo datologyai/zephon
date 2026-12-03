@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
 
@@ -383,7 +383,7 @@ def _accumulator_quota_bound(
     earlier rounds can add one. No quota exceeds ``chunk_size``.
     """
     share = weight * chunk_size
-    if share.is_integer():
+    if float(share).is_integer():
         bound = int(share) + (1 if varying else 0)
     else:
         bound = math.ceil(share) + 1
@@ -730,7 +730,8 @@ class _DatasetCursor:
 
     def _fill_block_buffer(self) -> None:
         """Pull many blocks from shards, shuffle each in-place, and buffer."""
-        block_size = max(1, int(self._knobs.shuffle_block_size))  # type: ignore[arg-type]
+        assert self._knobs.shuffle_block_size is not None
+        block_size = max(1, int(self._knobs.shuffle_block_size))
         remaining_in_shards = self._remaining_in_shards
         # Round target up to a whole number of blocks.
         target = min(self._BLOCK_BUFFER_TARGET, remaining_in_shards)
@@ -899,7 +900,8 @@ class _DatasetCursor:
             self._seek_shard_cursor(p)
             return
 
-        block_size = max(1, int(self._knobs.shuffle_block_size))  # type: ignore[arg-type]
+        assert self._knobs.shuffle_block_size is not None
+        block_size = max(1, int(self._knobs.shuffle_block_size))
 
         if p == 0:
             self._seek_shard_cursor(0)
@@ -1013,7 +1015,11 @@ class _DatasetCursor:
         state = _CursorStateV1(
             position=snapshot.position,
             epoch=snapshot.epoch,
-            block_rng_snapshot=snapshot.block_rng_snapshot,
+            block_rng_snapshot=(
+                dict(snapshot.block_rng_snapshot)
+                if snapshot.block_rng_snapshot is not None
+                else None
+            ),
         )
         return state.to_dict(strip_none=True)
 
@@ -1442,18 +1448,40 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
     ) -> None:
         """Move the debt of components a schedule holds at weight 0 to the others.
 
-        Split by weight, the accumulators keep their zero-sum balance and each
-        survivor keeps the fraction it has earned toward its next sample. A
+        Split by weight and settle any overflow against opposite balances. A
         component that becomes active again rejoins with no debt.
         """
-        accumulators = dict(self._accumulators)
+        accumulators = self._accumulators
         debt = 0.0
         for name in dropped:
             debt += accumulators[name]
             accumulators[name] = 0.0
+        if debt == 0.0:
+            return
+
+        # Cap the transferred balance below one whole draw. Several datasets
+        # dropping out together can otherwise give one survivor a negative
+        # quota or more draws than the repeat-size check allows.
+        direction = math.copysign(1.0, debt)
+        limit = math.nextafter(1.0, 0.0)
+        overflow = 0.0
         for name, weight in weights.items():
-            accumulators[name] += debt * weight
-        self._accumulators = accumulators
+            balance = accumulators[name] + debt * weight
+            if direction * balance > limit:
+                overflow += direction * balance - limit
+                balance = direction * limit
+            accumulators[name] = balance
+        if overflow:
+            # The ledger sums to zero, so balances of the opposite sign can
+            # absorb all the overflow without crossing zero.
+            opposite = {
+                n: -direction * accumulators[n]
+                for n in weights
+                if direction * accumulators[n] < 0
+            }
+            fraction = overflow / sum(opposite.values())
+            for name, magnitude in opposite.items():
+                accumulators[name] += direction * magnitude * fraction
 
     def compute_quotas(
         self, cursors: dict[str, _DatasetCursor]
@@ -2951,7 +2979,10 @@ class _MixtureWorkSource(WorkSource):
         self._lane_assignment = ckpt.lane_assignment
         self._perm_block = -1
         self._perm_order = []
-        self._shuffle_block_size_spec = ckpt.shuffle_block_size_spec
+        # StaticMixtureState.__post_init__ already validates shuffle_block_size_spec.
+        self._shuffle_block_size_spec = cast(
+            "int | Literal['auto', 'global'] | None", ckpt.shuffle_block_size_spec
+        )
 
         # A different dataset set/order can't be reconciled — fail loudly.
         if not ckpt.dataset_ids:

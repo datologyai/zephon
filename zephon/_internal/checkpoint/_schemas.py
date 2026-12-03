@@ -33,11 +33,15 @@ import math
 import re
 import types
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Union, cast, get_args, get_origin
+from typing import Any, ClassVar, TypeAlias, TypeVar, Union, cast, get_args, get_origin
 
 from typing_extensions import Self  # typing.Self is 3.11+; project supports 3.10
+
+_V = TypeVar("_V")
+# Engine checkpoints write integer lane IDs; JSON restores supply string keys.
+_LaneMap: TypeAlias = dict[int, _V] | dict[str, _V]
 
 # ---------------------------------------------------------------------------
 # CheckpointMixin — generic from_dict() via field introspection
@@ -143,7 +147,7 @@ class CheckpointMixin:
             )
 
     @classmethod
-    def load(cls, raw: dict[str, Any]) -> Self:
+    def load(cls, raw: Mapping[str, Any]) -> Self:
         """Canonical read-path entry point: migrate + structure into a typed instance.
 
         The migration framework validates each intermediate version by
@@ -196,7 +200,7 @@ class CheckpointMixin:
         return tuple(specs)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> Self:
+    def from_dict(cls, raw: Mapping[str, Any]) -> Self:
         """Construct an instance from a raw dict (already at the current version).
 
         Collects all structural errors (missing required keys, ``None`` for
@@ -970,19 +974,19 @@ class EngineStateV2(CheckpointMixin):
 
     _COMPONENT: ClassVar[str] = "engine"
     world: dict[str, Any]
-    progress: dict[str, Any]
-    lane_next_cid: dict[str, Any]
-    lane_ws_state: dict[str, Any]
+    progress: _LaneMap[dict[str, int]]
+    lane_next_cid: _LaneMap[int]
+    lane_ws_state: _LaneMap[dict[str, Any]]
     last_round_id: str | None
     checkpoint_reload_count: int
-    inflight: dict[str, Any]
+    inflight: _LaneMap[dict[int, dict[str, Any]]] | dict[str, dict[str, dict[str, Any]]]
     # work_source is written for debugging and never read back.
     work_source: dict[str, Any] | None
     work_config: dict[str, Any] | None
     rr_next_idx: dict[str, int]
-    replay_cursors: dict[str, Any]
-    epoch_boundaries: dict[str, Any]
-    lane_emitted: dict[str, Any]  # empty = unknown
+    replay_cursors: _LaneMap[Any]
+    epoch_boundaries: _LaneMap[list[int]]
+    lane_emitted: _LaneMap[int]  # empty = unknown
     version: int = 2
 
     def __post_init__(self) -> None:

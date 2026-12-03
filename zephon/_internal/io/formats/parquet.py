@@ -24,7 +24,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Generator, Mapping
 
 import numpy as np
 
@@ -282,7 +282,7 @@ class ParquetFormat(FormatHandler):
         catalog_set: "CatalogSet | None",
         options: "StoreOptions",
         storage: StorageBackend,
-    ) -> Iterator[ShardOpener]:
+    ) -> Generator[ShardOpener, None, None]:
         """Own the footer and decoded row-group caches for one store."""
         from zephon._internal.io.formats.parquet_cache.runtime import (
             build_parquet_cache_runtime,

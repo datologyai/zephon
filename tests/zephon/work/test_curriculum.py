@@ -561,6 +561,52 @@ def test_a_dataset_dropping_out_does_not_starve_an_unchanged_one() -> None:
     assert counts == {"A": 955, "B": 20, "C": 25}
 
 
+@pytest.mark.parametrize(
+    ("chunk_size", "switch_round", "new_weights", "first_i_count"),
+    [
+        (1, 8, [0] * 8 + [9] + [1] * 7, 0),
+        (8, 1, [1] * 8 + [8] + [0] * 7, 5),
+    ],
+    ids=["negative-carry", "positive-carry"],
+)
+def test_many_datasets_dropping_out_respects_chunk_and_repeat_bounds(
+    chunk_size: int, switch_round: int, new_weights: list[int], first_i_count: int
+) -> None:
+    # After eight draws from sixteen equal datasets, the first eight are half
+    # a draw ahead and the last eight are half a draw behind.
+    schedule = MixtureSchedule(
+        {
+            name: PiecewiseConstantSchedule([(0, 1), (switch_round, weight)])
+            for name, weight in zip("abcdefghijklmnop", new_weights)
+        }
+    )
+    sizes = {
+        name: min(chunk_size, math.ceil(schedule.max_weight(name) * chunk_size) + 1)
+        for name in schedule.component_names
+    }
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset(name, size) for name, size in sizes.items()],
+        schedule,
+        chunk_size=chunk_size,
+        exhausted_policy="repeat",
+    )
+    lane = work.clone_for_lane(0, canonical_replicas=1)
+    for _ in range(switch_round):
+        assert sum(_counts(lane.next_chunk()).values()) == chunk_size
+    resumed = work.clone_for_lane(0, canonical_replicas=1)
+    resumed.load_state_dict(lane.state_dict())
+    for offset in range(16):
+        chunk = lane.next_chunk()
+        replayed = resumed.next_chunk()
+        assert chunk is not None and replayed is not None
+        counts = _counts(chunk)
+        if offset == 0:
+            assert counts.get("i", 0) == first_i_count
+        assert sum(counts.values()) == chunk_size
+        assert all(count <= sizes[name] for name, count in counts.items())
+        assert replayed.components == chunk.components
+
+
 def test_scheduled_source_has_no_length() -> None:
     plain = _two_dataset_work(100, chunk_size=10, exhausted_policy="stop")
     assert len(plain) == plain.total_samples == 200
