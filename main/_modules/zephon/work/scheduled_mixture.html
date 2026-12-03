@@ -1,0 +1,1107 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="../../../">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><link rel="index" title="Index" href="../../../genindex.html"><link rel="search" title="Search" href="../../../search.html">
+        <link rel="prefetch" href="../../../_static/zephon-wordmark-teal.png" as="image">
+        <link rel="prefetch" href="../../../_static/zephon-wordmark-mint.png" as="image">
+
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
+        <title>zephon.work.scheduled_mixture - Zephon</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/theme.css?v=52d7d2fd" />
+    <link rel="stylesheet" type="text/css" href="../../../_static/figures.css?v=88debe3c" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  --color-brand-primary: #096361;
+  --color-brand-content: #096361;
+  --color-brand-visited: #526e6b;
+  --color-foreground-primary: #112a2b;
+  --color-foreground-secondary: #526e6b;
+  --color-background-secondary: #f0f9f6;
+  --color-background-border: #cee2dd;
+  --color-background-hover: #e6f4f0;
+  --color-table-border: #cee2dd;
+  --color-table-header-background: #f0f9f6;
+  --color-inline-code-background: #f0f9f6;
+  --color-highlight-on-target: #d8f8f3;
+  --color-api-name: #096361;
+  --color-api-pre-name: #526e6b;
+  --color-code-background: #f0f9f6;
+  --color-admonition-title--note: #096361;
+  --color-admonition-title-background--note: #d8f8f3;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+      }
+    }
+  }
+</style><script data-zephon-versions="1" defer src="../../../../_versions/switcher.js" data-version="main" data-page="_modules/zephon/work/scheduled_mixture.html"></script>
+</head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../../../index.html"><div class="brand">Zephon</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon no-toc" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../../../index.html">
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo only-light" src="../../../_static/zephon-wordmark-teal.png" alt="Light Logo"/>
+    <img class="sidebar-logo only-dark" src="../../../_static/zephon-wordmark-mint.png" alt="Dark Logo"/>
+  </div>
+  
+  
+</a><form class="sidebar-search-container" method="get" action="../../../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">User guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../basic_concepts.html">Basic concepts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../why_zephon.html">Why Zephon?</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../datasets/index.html">Working with datasets</a><input aria-label="Toggle navigation of Working with datasets" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/jsonl.html">JSONL</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/parquet.html">Parquet</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../../../datasets/binary_shard_formats/index.html">Binary shard formats</a><input aria-label="Toggle navigation of Binary shard formats" class="toctree-checkbox" id="toctree-checkbox-2" name="toctree-checkbox-2" role="switch" type="checkbox"/><label for="toctree-checkbox-2"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/litdata.html">litData</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/lance.html">Lance</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../../../datasets/storage_backends_and_shard_cache.html">Storage backends and shard cache</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../pipelines/index.html">Pipelines: from a curriculum to training batches</a><input aria-label="Toggle navigation of Pipelines: from a curriculum to training batches" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/how_pipelines_run.html">How pipelines run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/preparing_samples.html">Preparing samples</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/shuffling_and_maintaining_mixtures.html">Shuffling and maintaining mixtures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/building_training_batches.html">Building training batches</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/inspecting_and_tuning_pipelines.html">Inspecting and tuning pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/distributed_training.html">Distributed training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/checkpointing_and_resuming.html">Checkpointing and resuming pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../pipelines/user_defined_operators.html">User-defined operators</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Internals</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/index.html">Internals overview</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/worksources_and_work_chunks.html">WorkSources and work chunks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/elastic_determinism.html">Elastic determinism</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/operators_and_runners.html">Operators and runners</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/records_and_sample_lifecycles.html">Records and sample lifecycles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../internals/checkpoint_replay.html">Checkpoint replay and bounded recovery</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/datasets.html">Datasets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/worksources.html">WorkSources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/pipeline.html">Pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/operators.html">Operators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/records.html">Records and batches</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/runtime.html">Runtime and tuning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api/tools.html">Tools</a></li>
+</ul>
+
+</div>
+</div>
+
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon no-toc" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <h1>Source code for zephon.work.scheduled_mixture</h1><div class="highlight"><pre>
+<span></span><span class="c1"># Copyright 2025 DatologyAI</span>
+<span class="c1"># SPDX-License-Identifier: Apache-2.0</span>
+
+<span class="sd">"""Mixture work source whose weights follow a curriculum schedule."""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">bisect</span><span class="w"> </span><span class="kn">import</span> <span class="n">bisect_right</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">NamedTuple</span><span class="p">,</span> <span class="n">Protocol</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SampleId</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">WorkChunk</span><span class="p">,</span> <span class="n">WorkSource</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.curriculum</span><span class="w"> </span><span class="kn">import</span> <span class="n">MixtureSchedule</span><span class="p">,</span> <span class="n">StepMixturePlan</span><span class="p">,</span> <span class="n">_list_blended</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.static_mixture</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_STOP_AFTER_PASSES_UNSET</span><span class="p">,</span>
+    <span class="n">ShuffleBlockSpec</span><span class="p">,</span>
+    <span class="n">TokenAwareStrategy</span><span class="p">,</span>
+    <span class="n">_is_unbounded</span><span class="p">,</span>
+    <span class="n">_MixtureWorkSource</span><span class="p">,</span>
+    <span class="n">_PeakShares</span><span class="p">,</span>
+    <span class="n">_ReweightableStrategy</span><span class="p">,</span>
+    <span class="n">_Sentinel</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.token_estimation</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenEstimation</span>
+
+<span class="n">_logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
+
+<span class="c1"># Module-level, so sources stay picklable: binding is rare and cheap to serialize.</span>
+<span class="n">_BIND_LOCK</span> <span class="o">=</span> <span class="n">threading</span><span class="o">.</span><span class="n">Lock</span><span class="p">()</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_TokenRound</span><span class="p">(</span><span class="n">NamedTuple</span><span class="p">):</span>
+    <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">position</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">chunk_size</span><span class="p">:</span> <span class="nb">int</span>
+    <span class="n">split_boundary</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_Rounds</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Per-round mixture and chunk size: a schedule, or a compiled step plan."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">weights_at</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span> <span class="o">...</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">max_weight</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_varies</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_final_round</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_chunk_size_at</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_peak_by_chunk_size</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span> <span class="o">...</span>
+
+
+<div class="viewcode-block" id="ScheduledMixtureWorkSource">
+<a class="viewcode-back" href="../../../api/worksources.html#zephon.work.ScheduledMixtureWorkSource">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">ScheduledMixtureWorkSource</span><span class="p">(</span><span class="n">_MixtureWorkSource</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Mix datasets with weights that change over training along a schedule.</span>
+
+<span class="sd">    The weights come from a :class:`~zephon.work.MixtureSchedule`, evaluated once</span>
+<span class="sd">    per chunk round. Global chunk ``g`` belongs to round ``g // canonical_replicas``,</span>
+<span class="sd">    so every canonical lane draws its ``r``-th chunk from the same mixture however</span>
+<span class="sd">    lanes are spread over workers and ranks. The allocator and dataset cursors</span>
+<span class="sd">    carry across weight changes, and a dataset whose weight is 0 takes no draws</span>
+<span class="sd">    until its weight rises again.</span>
+
+<span class="sd">    A :class:`~zephon.work.StepMixturePlan` states the curriculum in optimizer</span>
+<span class="sd">    steps instead. The engine compiles it into chunk rounds at start, once</span>
+<span class="sd">    ``canonical_replicas`` is resolved, using</span>
+<span class="sd">    ``Pipeline.options(global_batch_size=...)`` as records per step. A round</span>
+<span class="sd">    that the plan splits at a breakpoint gives every lane a shorter chunk.</span>
+<span class="sd">    Every pipeline using a step plan must keep ``deterministic=True``, preserve</span>
+<span class="sd">    record order, end in ``batch()`` and set ``global_batch_size``.</span>
+
+<span class="sd">    Datasets, shuffling, exhaustion policies, token-denominated mixtures</span>
+<span class="sd">    (``token_estimation``) and lane assignment work as in</span>
+<span class="sd">    :class:`~zephon.work.StaticMixtureWorkSource`. A full chunk always holds</span>
+<span class="sd">    ``chunk_size`` records; with ``token_estimation`` the weights are token</span>
+<span class="sd">    shares. A ``MixtureSchedule(unit="token")`` places its breakpoints in</span>
+<span class="sd">    estimated source tokens: every lane tracks the estimated tokens of all</span>
+<span class="sd">    records drawn so far, each round takes the mixture at that count, and the</span>
+<span class="sd">    round expected to cross the next breakpoint gives every lane a shorter</span>
+<span class="sd">    chunk, sized from the current mixture's mean record cost. If redistribution</span>
+<span class="sd">    cuts that chunk short on any lane, the next round replans from the tokens</span>
+<span class="sd">    drawn so far. A step plan</span>
+<span class="sd">    supports neither ``token_estimation`` nor</span>
+<span class="sd">    ``exhausted_policy="redistribute"``.</span>
+
+<span class="sd">    With ``"redistribute"``, a dataset that runs dry leaves the mix and its</span>
+<span class="sd">    scheduled share goes to the datasets that still have records, so every</span>
+<span class="sd">    record is read once. A redistributing dataset the schedule holds at</span>
+<span class="sd">    weight 0 is never read while it is there; the source raises rather than</span>
+<span class="sd">    stop with records left in it. The schedule determines the length, so</span>
+<span class="sd">    ``len()`` is undefined. ``total_samples`` returns infinity for an</span>
+<span class="sd">    unbounded source and is otherwise unavailable.</span>
+
+<span class="sd">    Checkpoints store the schedule's configuration (for a step plan, also the</span>
+<span class="sd">    layout it was compiled for); restoring one requires a work source built</span>
+<span class="sd">    with the same schedule.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">datasets</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Dataset</span><span class="p">],</span>
+        <span class="n">schedule</span><span class="p">:</span> <span class="n">MixtureSchedule</span> <span class="o">|</span> <span class="n">StepMixturePlan</span><span class="p">,</span>
+        <span class="n">chunk_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">16384</span><span class="p">,</span>
+        <span class="n">seed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
+        <span class="n">shuffle_shards</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">shuffle_within_shard</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">shuffle_block_size</span><span class="p">:</span> <span class="n">ShuffleBlockSpec</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">exhausted_policy</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">reshuffle_on_repeat</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="n">_Sentinel</span> <span class="o">=</span> <span class="n">_Sentinel</span><span class="o">.</span><span class="n">UNSET</span><span class="p">,</span>
+        <span class="n">max_repeats</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">|</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">stop_after_passes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">|</span> <span class="n">_Sentinel</span> <span class="o">=</span> <span class="n">_STOP_AFTER_PASSES_UNSET</span><span class="p">,</span>
+        <span class="n">lane_assignment</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"modulo"</span><span class="p">,</span> <span class="s2">"permute"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"permute"</span><span class="p">,</span>
+        <span class="n">token_estimation</span><span class="p">:</span> <span class="n">TokenEstimation</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">names</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="n">datasets</span><span class="p">)</span>
+        <span class="c1"># Exact types: a subclass could train on weights other than the ones the</span>
+        <span class="c1"># repeat guard checked and the checkpoint stored.</span>
+        <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">schedule</span><span class="p">)</span> <span class="ow">is</span> <span class="n">StepMixturePlan</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">token_estimation</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"Token-aware allocation (token_estimation) is currently "</span>
+                    <span class="s2">"unsupported for a StepMixturePlan. Use a MixtureSchedule."</span>
+                <span class="p">)</span>
+            <span class="n">schedule</span><span class="o">.</span><span class="n">validate_for</span><span class="p">(</span><span class="n">names</span><span class="p">)</span>
+            <span class="n">peaks</span> <span class="o">=</span> <span class="n">schedule</span><span class="o">.</span><span class="n">peak_proportions</span>
+            <span class="c1"># Step 0's mixture until the first chunk installs compiled round 0;</span>
+            <span class="c1"># the compiled plan is checked for liveness when it is compiled.</span>
+            <span class="n">initial</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
+                <span class="nb">zip</span><span class="p">(</span><span class="n">schedule</span><span class="o">.</span><span class="n">component_names</span><span class="p">,</span> <span class="n">schedule</span><span class="o">.</span><span class="n">_curriculum</span><span class="o">.</span><span class="n">mixture_at</span><span class="p">(</span><span class="mi">0</span><span class="p">))</span>
+            <span class="p">)</span>
+        <span class="k">elif</span> <span class="nb">type</span><span class="p">(</span><span class="n">schedule</span><span class="p">)</span> <span class="ow">is</span> <span class="n">MixtureSchedule</span><span class="p">:</span>
+            <span class="k">if</span> <span class="nb">set</span><span class="p">(</span><span class="n">schedule</span><span class="o">.</span><span class="n">component_names</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">set</span><span class="p">(</span><span class="n">names</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"MixtureSchedule components must match work source dataset "</span>
+                    <span class="sa">f</span><span class="s2">"names. work_source=</span><span class="si">{</span><span class="n">names</span><span class="si">}</span><span class="s2">, "</span>
+                    <span class="sa">f</span><span class="s2">"schedule=</span><span class="si">{</span><span class="n">schedule</span><span class="o">.</span><span class="n">component_names</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="n">schedule</span><span class="o">.</span><span class="n">unit</span> <span class="o">==</span> <span class="s2">"token"</span> <span class="ow">and</span> <span class="n">token_estimation</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s1">'MixtureSchedule(unit="token") needs token_estimation to '</span>
+                    <span class="s2">"estimate the tokens it is positioned in"</span>
+                <span class="p">)</span>
+            <span class="n">peaks</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">schedule</span><span class="o">.</span><span class="n">max_weight</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">}</span>
+            <span class="n">initial</span> <span class="o">=</span> <span class="n">schedule</span><span class="o">.</span><span class="n">weights_at</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+                <span class="s2">"schedule must be a MixtureSchedule or StepMixturePlan, got "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">schedule</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
+        <span class="n">never_active</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span> <span class="k">if</span> <span class="n">peaks</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">never_active</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">schedule</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2"> components </span><span class="si">{</span><span class="n">never_active</span><span class="si">}</span><span class="s2"> are never active"</span>
+            <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span> <span class="o">=</span> <span class="n">schedule</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="nb">isinstance</span><span class="p">(</span><span class="n">schedule</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">)</span> <span class="ow">and</span> <span class="n">schedule</span><span class="o">.</span><span class="n">unit</span> <span class="o">==</span> <span class="s2">"token"</span>
+        <span class="p">)</span>
+        <span class="c1"># Estimated tokens of every record drawn, over all lanes.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span> <span class="o">=</span> <span class="mf">0.0</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span><span class="p">:</span> <span class="n">_TokenRound</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1"># Set before the base constructor, which validates through the hooks.</span>
+        <span class="c1"># A step plan has no rounds until the engine compiles it.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span><span class="p">:</span> <span class="n">_Rounds</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">schedule</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">schedule</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_scheduled_round</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span>
+            <span class="n">datasets</span><span class="p">,</span>
+            <span class="n">initial</span><span class="p">,</span>
+            <span class="n">chunk_size</span><span class="o">=</span><span class="n">chunk_size</span><span class="p">,</span>
+            <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
+            <span class="n">shuffle_shards</span><span class="o">=</span><span class="n">shuffle_shards</span><span class="p">,</span>
+            <span class="n">shuffle_within_shard</span><span class="o">=</span><span class="n">shuffle_within_shard</span><span class="p">,</span>
+            <span class="n">shuffle_block_size</span><span class="o">=</span><span class="n">shuffle_block_size</span><span class="p">,</span>
+            <span class="n">exhausted_policy</span><span class="o">=</span><span class="n">exhausted_policy</span><span class="p">,</span>
+            <span class="n">reshuffle_on_repeat</span><span class="o">=</span><span class="n">reshuffle_on_repeat</span><span class="p">,</span>
+            <span class="n">max_repeats</span><span class="o">=</span><span class="n">max_repeats</span><span class="p">,</span>
+            <span class="n">stop_after_passes</span><span class="o">=</span><span class="n">stop_after_passes</span><span class="p">,</span>
+            <span class="n">lane_assignment</span><span class="o">=</span><span class="n">lane_assignment</span><span class="p">,</span>
+            <span class="n">token_estimation</span><span class="o">=</span><span class="n">token_estimation</span><span class="p">,</span>
+            <span class="n">supports_redistribution</span><span class="o">=</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">schedule</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_mixture</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
+        <span class="n">rounds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span>
+        <span class="k">if</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">cfg</span><span class="o">.</span><span class="n">supports_redistribution</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"A StepMixturePlan does not support exhausted_policy='redistribute': "</span>
+                <span class="s2">"a dataset that runs dry ends its chunk early, which would move "</span>
+                <span class="s2">"every later optimizer step. Use a chunk-round MixtureSchedule."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">rounds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># A step plan is checked once the engine compiles it.</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="s2">"repeat"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">exhausted_policy</span><span class="o">.</span><span class="n">values</span><span class="p">():</span>
+            <span class="k">return</span>
+        <span class="n">strategy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span>
+        <span class="n">peaks</span><span class="p">:</span> <span class="n">_PeakShares</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">strategy</span><span class="p">,</span> <span class="n">TokenAwareStrategy</span><span class="p">):</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">strategy</span><span class="o">.</span><span class="n">is_primed</span><span class="p">:</span>
+                <span class="c1"># Token-positioned rounds validate the actual split size at draw time.</span>
+                <span class="c1"># Other token mixtures validate once prime() supplies costs.</span>
+                <span class="k">return</span>
+            <span class="n">costs</span> <span class="o">=</span> <span class="n">strategy</span><span class="o">.</span><span class="n">_ensure_cost_table</span><span class="p">()</span>
+            <span class="c1"># A token share draws records in proportion to share / cost.</span>
+            <span class="n">peaks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_full_chunk_peaks</span><span class="p">(</span>
+                <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="mf">1.0</span> <span class="o">/</span> <span class="n">costs</span><span class="o">.</span><span class="n">mean_cost</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span><span class="p">}</span>
+            <span class="p">)</span>
+        <span class="k">elif</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span><span class="p">:</span>
+            <span class="c1"># A repeat dataset also takes the share of datasets that ran dry.</span>
+            <span class="n">peaks</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_full_chunk_peaks</span><span class="p">(</span><span class="kc">None</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="c1"># A dataset active only in a short round need not fill a full chunk.</span>
+            <span class="n">peaks</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="n">name</span><span class="p">:</span> <span class="p">{</span>
+                    <span class="n">cfg</span><span class="o">.</span><span class="n">chunk_size</span> <span class="k">if</span> <span class="n">size</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">size</span><span class="p">:</span> <span class="n">weight</span>
+                    <span class="k">for</span> <span class="n">size</span><span class="p">,</span> <span class="n">weight</span> <span class="ow">in</span> <span class="n">rounds</span><span class="o">.</span><span class="n">_peak_by_chunk_size</span><span class="p">(</span><span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                <span class="p">}</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span>
+            <span class="p">}</span>
+        <span class="c1"># Rounds that never change allocate like fixed weights.</span>
+        <span class="n">strategy</span><span class="o">.</span><span class="n">validate_liveness</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">,</span> <span class="n">peaks</span><span class="p">,</span> <span class="n">varying</span><span class="o">=</span><span class="n">rounds</span><span class="o">.</span><span class="n">_varies</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_full_chunk_peaks</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_PeakShares</span><span class="p">:</span>
+        <span class="n">size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span>
+        <span class="k">return</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="p">{</span><span class="n">size</span><span class="p">:</span> <span class="n">share</span><span class="p">}</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">share</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_peak_shares</span><span class="p">(</span><span class="n">scale</span><span class="p">)</span><span class="o">.</span><span class="n">items</span><span class="p">()}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_peak_shares</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Each dataset's largest share once redistributing datasets ran dry.</span>
+
+<span class="sd">        ``scale`` converts weights to draw rates (records per token in token</span>
+<span class="sd">        mode). A survivor share is a ratio of affine weights between</span>
+<span class="sd">        breakpoints, so it peaks at one of the schedule's extreme positions.</span>
+<span class="sd">        """</span>
+        <span class="n">curriculum</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">curriculum</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">)</span>
+        <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
+        <span class="n">survivors</span> <span class="o">=</span> <span class="p">[</span><span class="n">n</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span> <span class="k">if</span> <span class="n">n</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span><span class="p">]</span>
+        <span class="n">peak</span> <span class="o">=</span> <span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span><span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">position</span> <span class="ow">in</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">_curriculum</span><span class="o">.</span><span class="n">extreme_positions</span><span class="p">():</span>
+            <span class="n">weights</span> <span class="o">=</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">weights_at</span><span class="p">(</span><span class="n">position</span><span class="p">)</span>
+            <span class="n">rates</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="n">name</span><span class="p">:</span> <span class="n">weights</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="k">if</span> <span class="n">scale</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">scale</span><span class="p">[</span><span class="n">name</span><span class="p">])</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">survivors</span>
+            <span class="p">}</span>
+            <span class="n">total</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">rates</span><span class="o">.</span><span class="n">values</span><span class="p">())</span>
+            <span class="k">if</span> <span class="n">total</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">rate</span> <span class="ow">in</span> <span class="n">rates</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">peak</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">peak</span><span class="p">[</span><span class="n">name</span><span class="p">],</span> <span class="n">rate</span> <span class="o">/</span> <span class="n">total</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">peak</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_produce_chunk</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">SampleId</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span><span class="p">:</span>
+            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">produce</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">)</span>
+        <span class="n">strategy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">strategy</span><span class="p">,</span> <span class="n">TokenAwareStrategy</span><span class="p">)</span>
+        <span class="n">components</span><span class="p">,</span> <span class="n">token_cost</span> <span class="o">=</span> <span class="n">strategy</span><span class="o">.</span><span class="n">produce_with_token_cost</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">components</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span> <span class="o">+=</span> <span class="n">token_cost</span>
+            <span class="n">decision</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span>
+            <span class="k">assert</span> <span class="n">decision</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">decision</span><span class="o">.</span><span class="n">split_boundary</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">size</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">len</span><span class="p">,</span> <span class="n">components</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
+                <span class="k">if</span> <span class="n">size</span> <span class="o">&lt;</span> <span class="n">decision</span><span class="o">.</span><span class="n">chunk_size</span><span class="p">:</span>
+                    <span class="c1"># One short lane invalidates the prediction for the whole round.</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span> <span class="o">=</span> <span class="n">decision</span><span class="o">.</span><span class="n">_replace</span><span class="p">(</span><span class="n">split_boundary</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">components</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_token_round_at</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Schedule position and per-lane chunk size of a token-positioned round.</span>
+
+<span class="sd">        Decided once, from the tokens drawn before the round, and checkpointed:</span>
+<span class="sd">        a restore inside the round must not redo it from later cursors. A</span>
+<span class="sd">        completed split round ends at its breakpoint even if its records cost</span>
+<span class="sd">        more or less than estimated, so no second short round chases the estimate.</span>
+<span class="sd">        """</span>
+        <span class="n">decided</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span>
+        <span class="k">if</span> <span class="n">decided</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">decided</span><span class="o">.</span><span class="n">chunk_round</span> <span class="o">==</span> <span class="n">chunk_round</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">decided</span><span class="o">.</span><span class="n">position</span><span class="p">,</span> <span class="n">decided</span><span class="o">.</span><span class="n">chunk_size</span>
+        <span class="n">schedule</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">schedule</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_canon</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">clock</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span>
+        <span class="n">position</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">clock</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">decided</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">position</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">position</span><span class="p">,</span> <span class="n">decided</span><span class="o">.</span><span class="n">split_boundary</span> <span class="ow">or</span> <span class="n">decided</span><span class="o">.</span><span class="n">position</span><span class="p">)</span>
+        <span class="n">chunk_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span>
+        <span class="n">split_boundary</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">breakpoints</span> <span class="o">=</span> <span class="n">schedule</span><span class="o">.</span><span class="n">_curriculum</span><span class="o">.</span><span class="n">token_boundaries</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">bisect_right</span><span class="p">(</span><span class="n">breakpoints</span><span class="p">,</span> <span class="n">position</span><span class="p">),</span> <span class="nb">len</span><span class="p">(</span><span class="n">breakpoints</span><span class="p">)):</span>
+            <span class="n">boundary</span> <span class="o">=</span> <span class="n">breakpoints</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="n">per_record</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_per_record</span><span class="p">(</span><span class="n">schedule</span><span class="o">.</span><span class="n">weights_at</span><span class="p">(</span><span class="n">position</span><span class="p">))</span>
+            <span class="k">if</span> <span class="n">per_record</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">break</span>
+            <span class="c1"># Records each lane would draw before the boundary. The clock keeps</span>
+            <span class="c1"># counting what was actually drawn, so an estimate that misses</span>
+            <span class="c1"># does not carry into later boundaries.</span>
+            <span class="n">records</span> <span class="o">=</span> <span class="p">(</span><span class="n">boundary</span> <span class="o">-</span> <span class="n">clock</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_canon</span> <span class="o">*</span> <span class="n">per_record</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">records</span> <span class="o">&gt;</span> <span class="n">chunk_size</span><span class="p">:</span>
+                <span class="k">break</span>
+            <span class="k">if</span> <span class="n">records</span> <span class="o">&gt;=</span> <span class="mf">0.5</span><span class="p">:</span>
+                <span class="n">chunk_size</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">records</span> <span class="o">+</span> <span class="mf">0.5</span><span class="p">)</span>
+                <span class="n">split_boundary</span> <span class="o">=</span> <span class="n">boundary</span>
+                <span class="k">break</span>
+            <span class="c1"># Less than half a record per lane away: the boundary has arrived.</span>
+            <span class="n">position</span> <span class="o">=</span> <span class="n">boundary</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span> <span class="o">=</span> <span class="n">_TokenRound</span><span class="p">(</span>
+            <span class="n">chunk_round</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">chunk_size</span><span class="p">,</span> <span class="n">split_boundary</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">position</span><span class="p">,</span> <span class="n">chunk_size</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_tokens_per_record</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">weights</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Mean estimated record cost under ``weights``, over datasets that draw."""</span>
+        <span class="n">strategy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">strategy</span><span class="p">,</span> <span class="n">TokenAwareStrategy</span><span class="p">)</span>
+        <span class="n">costs</span> <span class="o">=</span> <span class="n">strategy</span><span class="o">.</span><span class="n">_ensure_cost_table</span><span class="p">()</span>
+        <span class="n">redistributing</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">redistributing</span>
+        <span class="n">drawing</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="n">name</span><span class="p">:</span> <span class="n">weight</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">weight</span> <span class="ow">in</span> <span class="n">weights</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">weight</span> <span class="o">&gt;</span> <span class="mf">0.0</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">redistributing</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">remaining</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="p">}</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">drawing</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="c1"># Token shares draw records in proportion to share / cost.</span>
+        <span class="n">records</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">fsum</span><span class="p">(</span>
+            <span class="n">weight</span> <span class="o">/</span> <span class="n">costs</span><span class="o">.</span><span class="n">mean_cost</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">weight</span> <span class="ow">in</span> <span class="n">drawing</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">fsum</span><span class="p">(</span><span class="n">drawing</span><span class="o">.</span><span class="n">values</span><span class="p">())</span> <span class="o">/</span> <span class="n">records</span>
+
+<div class="viewcode-block" id="ScheduledMixtureWorkSource.next_chunk">
+<a class="viewcode-back" href="../../../api/worksources.html#zephon.work.ScheduledMixtureWorkSource.next_chunk">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">next_chunk</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">WorkChunk</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">chunk</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">next_chunk</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">chunk</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_no_stranded_records</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">chunk</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_no_stranded_records</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Raise if the source ran out while the schedule hid redistributing data."""</span>
+        <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">_active_weights</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">):</span>
+            <span class="c1"># A stop policy or pass limit ended the source, not the schedule.</span>
+            <span class="k">return</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">weights</span>
+        <span class="n">stranded</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">name</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span>
+            <span class="k">if</span> <span class="n">weights</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="mf">0.0</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">remaining</span> <span class="o">&gt;</span> <span class="mi">0</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="n">stranded</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"At chunk round </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_chunk_round</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_global_chunk_index</span><span class="p">)</span><span class="si">}</span><span class="s2">, every "</span>
+                <span class="sa">f</span><span class="s2">"dataset with a positive weight has run dry, but the schedule "</span>
+                <span class="sa">f</span><span class="s2">"holds </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">stranded</span><span class="p">)</span><span class="si">}</span><span class="s2"> at weight 0 with records left. Give them "</span>
+                <span class="s2">"a positive weight here so redistribution can read them."</span>
+            <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_execution</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">deterministic</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">output_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">records_changed_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+        <span class="n">records_undeclared_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span><span class="p">,</span> <span class="n">StepMixturePlan</span><span class="p">):</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">deterministic</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"StepMixturePlan requires deterministic=True so later phases "</span>
+                <span class="s2">"cannot overtake earlier ones during parallel execution."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">global_batch_size</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"A StepMixturePlan needs the trainer's global batch size: set "</span>
+                <span class="s2">"Pipeline.options(global_batch_size=...)"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">preserves_cursor_order</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"StepMixturePlan requires a cursor-order-preserving pipeline; "</span>
+                <span class="s2">"remove shuffle, ensure_mixture, pack_sequences, or other "</span>
+                <span class="s2">"reordering operators"</span>
+            <span class="p">)</span>
+        <span class="c1"># Steps are mapped to source records by count, so one dropped or</span>
+        <span class="c1"># added record shifts every later transition.</span>
+        <span class="k">if</span> <span class="n">records_changed_by</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"StepMixturePlan requires one source record per training example, "</span>
+                <span class="s2">"but these operators can drop, duplicate, split, or merge records: "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">list</span><span class="p">(</span><span class="n">records_changed_by</span><span class="p">)</span><span class="si">}</span><span class="s2">. Filter the dataset before loading, "</span>
+                <span class="s2">"pass drop_none=False to map_transform, or use a chunk-round "</span>
+                <span class="s2">"MixtureSchedule."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">records_undeclared_by</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"StepMixturePlan requires one source record per training example, "</span>
+                <span class="s2">"but these operators do not declare whether they keep every "</span>
+                <span class="sa">f</span><span class="s2">"record: </span><span class="si">{</span><span class="nb">list</span><span class="p">(</span><span class="n">records_undeclared_by</span><span class="p">)</span><span class="si">}</span><span class="s2">. Declare "</span>
+                <span class="s2">"preserves_records=True in OpTraits or add_op for operators that "</span>
+                <span class="s2">"keep every record. For map_batch, set preserves_records=True "</span>
+                <span class="s2">"and drop_none=False."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">output_batch_size</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"StepMixturePlan requires a pipeline that ends in batch()"</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_execution_layout</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">plan</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">plan</span><span class="p">,</span> <span class="n">StepMixturePlan</span><span class="p">):</span>
+            <span class="k">return</span>
+        <span class="c1"># _validate_execution rejects a step plan without a global batch size.</span>
+        <span class="k">assert</span> <span class="n">global_batch_size</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">layout</span> <span class="o">=</span> <span class="p">{</span>
+            <span class="s2">"samples_per_step"</span><span class="p">:</span> <span class="n">global_batch_size</span><span class="p">,</span>
+            <span class="s2">"chunk_size"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span><span class="p">,</span>
+            <span class="s2">"canonical_replicas"</span><span class="p">:</span> <span class="n">canonical_replicas</span><span class="p">,</span>
+        <span class="p">}</span>
+        <span class="c1"># Engines may bind one source concurrently: the first binding compiles,</span>
+        <span class="c1"># validates and then publishes rounds and layout together; any other</span>
+        <span class="c1"># layout is rejected.</span>
+        <span class="k">with</span> <span class="n">_BIND_LOCK</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="o">!=</span> <span class="n">layout</span><span class="p">:</span>
+                    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                        <span class="s2">"StepMixturePlan was already compiled for "</span>
+                        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span><span class="si">}</span><span class="s2">; cannot reuse this work source "</span>
+                        <span class="sa">f</span><span class="s2">"with </span><span class="si">{</span><span class="n">layout</span><span class="si">}</span><span class="s2">"</span>
+                    <span class="p">)</span>
+                <span class="k">return</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">_compile</span><span class="p">(</span><span class="o">**</span><span class="n">layout</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_validate_mixture</span><span class="p">()</span>
+            <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span> <span class="o">=</span> <span class="kc">None</span>
+                <span class="k">raise</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_last_scheduled_round</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="o">=</span> <span class="n">layout</span>
+        <span class="k">if</span> <span class="n">plan</span><span class="o">.</span><span class="n">on_misaligned_breakpoint</span> <span class="o">==</span> <span class="s2">"warn"</span><span class="p">:</span>
+            <span class="n">blended</span> <span class="o">=</span> <span class="n">plan</span><span class="o">.</span><span class="n">_blended_boundaries</span><span class="p">(</span><span class="o">**</span><span class="n">layout</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">blended</span><span class="p">:</span>
+                <span class="n">_logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                    <span class="s2">"StepMixturePlan breakpoints fall inside a chunk round and are "</span>
+                    <span class="s2">"averaged over it (StepMixturePlan.describe() lists every "</span>
+                    <span class="s2">"breakpoint):</span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span>
+                    <span class="n">_list_blended</span><span class="p">(</span><span class="n">blended</span><span class="p">,</span> <span class="n">rejected</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+                <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_apply_round_weights</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">chunk_round</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">_last_scheduled_round</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="n">rounds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span>
+        <span class="k">assert</span> <span class="n">rounds</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"lanes are cloned after compiling"</span>
+        <span class="n">strategy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span>
+        <span class="c1"># A fresh or restored scheduled source never uses the legacy allocator.</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">strategy</span><span class="p">,</span> <span class="n">_ReweightableStrategy</span><span class="p">)</span>
+        <span class="n">chunk_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span><span class="p">:</span>
+            <span class="n">position</span><span class="p">,</span> <span class="n">chunk_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round_at</span><span class="p">(</span><span class="n">chunk_round</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">position</span><span class="p">,</span> <span class="n">chunk_size</span> <span class="o">=</span> <span class="n">chunk_round</span><span class="p">,</span> <span class="n">rounds</span><span class="o">.</span><span class="n">_chunk_size_at</span><span class="p">(</span><span class="n">chunk_round</span><span class="p">)</span>
+        <span class="n">strategy</span><span class="o">.</span><span class="n">set_weights</span><span class="p">(</span><span class="n">rounds</span><span class="o">.</span><span class="n">weights_at</span><span class="p">(</span><span class="n">position</span><span class="p">))</span>
+        <span class="n">strategy</span><span class="o">.</span><span class="n">set_chunk_size</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span> <span class="k">if</span> <span class="n">chunk_size</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">chunk_size</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="ow">and</span> <span class="n">position</span> <span class="o">&gt;=</span> <span class="n">rounds</span><span class="o">.</span><span class="n">_final_round</span><span class="p">():</span>
+            <span class="c1"># Datasets at weight 0 never draw again, so one passing check holds</span>
+            <span class="c1"># for the rest of the run; a failing one repeats on every retry.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_final_mixture_can_stop</span><span class="p">(</span><span class="n">chunk_round</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_scheduled_round</span> <span class="o">=</span> <span class="n">chunk_round</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_final_mixture_can_stop</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">chunk_round</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Raise if the final mixture leaves this source unable to stop.</span>
+
+<span class="sd">        A dataset at weight 0 never draws again, so it never finishes a pass or</span>
+<span class="sd">        runs dry. Whether it finished before its weight dropped depends on the</span>
+<span class="sd">        draws, so this runs once the weights stop changing, not at construction.</span>
+<span class="sd">        """</span>
+        <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">weights</span>
+        <span class="n">idle</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span> <span class="k">if</span> <span class="n">weights</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="mf">0.0</span><span class="p">}</span>
+        <span class="n">stranded</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">name</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">idle</span>
+            <span class="ow">and</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">remaining</span> <span class="o">&gt;</span> <span class="mi">0</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="n">stranded</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"From chunk round </span><span class="si">{</span><span class="n">chunk_round</span><span class="si">}</span><span class="s2"> on, the schedule holds </span><span class="si">{</span><span class="n">stranded</span><span class="si">}</span><span class="s2"> "</span>
+                <span class="s2">"at weight 0 with records left, so redistribution would never "</span>
+                <span class="s2">"read them. Keep a positive final weight until they run dry."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">cfg</span><span class="o">.</span><span class="n">stop_after_passes</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">unfinished</span> <span class="o">=</span> <span class="p">[</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span>
+                <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">idle</span>
+                <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">_epoch</span>
+                <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">remaining</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
+                <span class="o">&lt;</span> <span class="n">cfg</span><span class="o">.</span><span class="n">stop_after_passes</span>
+            <span class="p">]</span>
+            <span class="k">if</span> <span class="n">unfinished</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"From chunk round </span><span class="si">{</span><span class="n">chunk_round</span><span class="si">}</span><span class="s2"> on, the schedule holds "</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">unfinished</span><span class="si">}</span><span class="s2"> at weight 0 before they complete "</span>
+                    <span class="sa">f</span><span class="s2">"stop_after_passes=</span><span class="si">{</span><span class="n">cfg</span><span class="o">.</span><span class="n">stop_after_passes</span><span class="si">}</span><span class="s2"> pass(es), so this "</span>
+                    <span class="s2">"work source would never stop. Keep a positive final weight, "</span>
+                    <span class="s2">"or use exhausted_policy='repeat' and end training by step count."</span>
+                <span class="p">)</span>
+            <span class="k">return</span>
+        <span class="n">drawing</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">idle</span><span class="p">]</span>
+        <span class="c1"># Redistributing datasets run dry and leave, so only a stop policy or</span>
+        <span class="c1"># repeat cap among the datasets still drawing can end the source.</span>
+        <span class="k">if</span> <span class="n">_is_unbounded</span><span class="p">(</span><span class="n">cfg</span><span class="p">,</span> <span class="n">drawing</span><span class="p">)</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_is_unbounded</span><span class="p">(</span><span class="n">cfg</span><span class="p">):</span>
+            <span class="n">stops_on</span> <span class="o">=</span> <span class="p">[</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">component_order</span>
+                <span class="k">if</span> <span class="n">cfg</span><span class="o">.</span><span class="n">exhausted_policy</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"stop"</span>
+                <span class="ow">or</span> <span class="n">cfg</span><span class="o">.</span><span class="n">max_repeats</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="p">]</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"From chunk round </span><span class="si">{</span><span class="n">chunk_round</span><span class="si">}</span><span class="s2"> on, the schedule holds every "</span>
+                <span class="sa">f</span><span class="s2">"dataset that can stop this work source (</span><span class="si">{</span><span class="n">stops_on</span><span class="si">}</span><span class="s2">) at weight 0, "</span>
+                <span class="s2">"so it would never stop. Keep a positive final weight, or end "</span>
+                <span class="s2">"training by step count."</span>
+            <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_chunk_target_mixture</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]:</span>
+        <span class="c1"># The round's scheduled mixture, so a chunk's rounding does not move</span>
+        <span class="c1"># the target that downstream EnsureMixture enforces.</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">_active_weights</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">))</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_schedule_config</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+        <span class="n">curriculum</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">curriculum</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{</span><span class="s2">"plan"</span><span class="p">:</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()}</span>
+        <span class="k">return</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">_checkpoint_config</span><span class="p">(</span><span class="o">**</span><span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_recompute_total_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="c1"># A stop, cap, or pass limit can end the run before its final phase.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">inf</span> <span class="k">if</span> <span class="n">_is_unbounded</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_repeat_covers_remaining_schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Can a surviving repeat draw at every remaining position?"""</span>
+        <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">True</span>
+        <span class="n">curriculum</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="n">position</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_global_chunk_index</span><span class="p">:</span>
+            <span class="n">last</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_chunk_round</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_global_chunk_index</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span><span class="p">:</span>
+                <span class="n">position</span> <span class="o">=</span> <span class="n">last</span>
+            <span class="k">elif</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span><span class="o">.</span><span class="n">chunk_round</span> <span class="o">==</span> <span class="n">last</span>
+            <span class="p">):</span>
+                <span class="n">position</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span><span class="o">.</span><span class="n">position</span>
+
+        <span class="n">repeat_indices</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">i</span>
+            <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">curriculum</span><span class="o">.</span><span class="n">names</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">cfg</span><span class="o">.</span><span class="n">redistributing</span>
+        <span class="p">]</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">has_repeat</span><span class="p">(</span><span class="n">weights</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="o">...</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+            <span class="k">return</span> <span class="nb">any</span><span class="p">(</span><span class="n">weights</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mf">0.0</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">repeat_indices</span><span class="p">)</span>
+
+        <span class="c1"># Nonnegative affine weights with a positive sum at both ends also</span>
+        <span class="c1"># have a positive sum between them. Skip phases already completed.</span>
+        <span class="k">return</span> <span class="n">has_repeat</span><span class="p">(</span><span class="n">curriculum</span><span class="o">.</span><span class="n">mixture_at</span><span class="p">(</span><span class="n">position</span><span class="p">))</span> <span class="ow">and</span> <span class="nb">all</span><span class="p">(</span>
+            <span class="n">has_repeat</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">at</span><span class="p">,</span> <span class="n">weights</span> <span class="ow">in</span> <span class="n">curriculum</span><span class="o">.</span><span class="n">endpoints</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">at</span> <span class="o">&gt;</span> <span class="n">position</span>
+        <span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_schedule_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="p">{</span>
+            <span class="s2">"tokens_drawn"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span><span class="p">,</span>
+            <span class="s2">"round"</span><span class="p">:</span> <span class="kc">None</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span><span class="o">.</span><span class="n">_asdict</span><span class="p">(),</span>
+        <span class="p">}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_load_schedule_state</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="s2">"checkpoint has token-schedule state, but no token schedule"</span>
+                <span class="p">)</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">state</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"checkpoint of a token-positioned schedule has no token count"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">"round"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"invalid checkpoint token round state"</span><span class="p">)</span>
+        <span class="n">index</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_global_chunk_index</span>
+        <span class="n">tokens</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"tokens_drawn"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="nb">isinstance</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">tokens</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">))</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">tokens</span><span class="p">)</span>
+            <span class="ow">or</span> <span class="ow">not</span> <span class="mi">0</span> <span class="o">&lt;=</span> <span class="n">index</span> <span class="o">&lt;=</span> <span class="n">tokens</span>
+            <span class="ow">or</span> <span class="p">(</span><span class="n">index</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">tokens</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid checkpoint tokens_drawn </span><span class="si">{</span><span class="n">tokens</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+
+        <span class="n">decided</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"round"</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">decided</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">index</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="s2">"invalid checkpoint token round: missing after first chunk"</span>
+                <span class="p">)</span>
+            <span class="n">token_round</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">decided</span><span class="p">,</span> <span class="nb">dict</span><span class="p">)</span> <span class="ow">or</span> <span class="n">decided</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">!=</span> <span class="nb">set</span><span class="p">(</span>
+                <span class="n">_TokenRound</span><span class="o">.</span><span class="n">_fields</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid checkpoint token round </span><span class="si">{</span><span class="n">decided</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="n">token_round</span> <span class="o">=</span> <span class="n">_TokenRound</span><span class="p">(</span><span class="o">**</span><span class="n">decided</span><span class="p">)</span>
+            <span class="n">chunk_round</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">size</span><span class="p">,</span> <span class="n">boundary</span> <span class="o">=</span> <span class="n">token_round</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="n">n</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">int</span> <span class="k">for</span> <span class="n">n</span> <span class="ow">in</span> <span class="p">(</span><span class="n">chunk_round</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">size</span><span class="p">)):</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid checkpoint token round </span><span class="si">{</span><span class="n">decided</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="n">schedule</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+            <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">schedule</span><span class="p">,</span> <span class="n">MixtureSchedule</span><span class="p">)</span>
+            <span class="n">boundaries</span> <span class="o">=</span> <span class="n">schedule</span><span class="o">.</span><span class="n">_curriculum</span><span class="o">.</span><span class="n">token_boundaries</span>
+            <span class="n">after</span> <span class="o">=</span> <span class="n">bisect_right</span><span class="p">(</span><span class="n">boundaries</span><span class="p">,</span> <span class="n">position</span><span class="p">)</span>
+            <span class="c1"># A terminal attempt can have decided the round following the last</span>
+            <span class="c1"># committed chunk. A split may anticipate its boundary by rounding.</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_chunk_round</span><span class="p">(</span><span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">index</span> <span class="o">-</span> <span class="mi">1</span><span class="p">))</span>
+                <span class="o">&lt;=</span> <span class="n">chunk_round</span>
+                <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_chunk_round</span><span class="p">(</span><span class="n">index</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="n">position</span> <span class="o">&gt;=</span> <span class="mi">0</span>
+                <span class="ow">and</span> <span class="p">(</span><span class="n">position</span> <span class="o">&lt;=</span> <span class="n">tokens</span> <span class="ow">or</span> <span class="n">position</span> <span class="ow">in</span> <span class="n">boundaries</span><span class="p">)</span>
+                <span class="ow">and</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">size</span> <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span>
+                <span class="ow">and</span> <span class="p">(</span>
+                    <span class="n">boundary</span> <span class="ow">is</span> <span class="kc">None</span>
+                    <span class="ow">or</span> <span class="p">(</span>
+                        <span class="nb">type</span><span class="p">(</span><span class="n">boundary</span><span class="p">)</span> <span class="ow">is</span> <span class="nb">int</span>
+                        <span class="ow">and</span> <span class="n">after</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="n">boundaries</span><span class="p">)</span>
+                        <span class="ow">and</span> <span class="n">boundary</span> <span class="o">==</span> <span class="n">boundaries</span><span class="p">[</span><span class="n">after</span><span class="p">]</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"invalid checkpoint token round </span><span class="si">{</span><span class="n">decided</span><span class="si">!r}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span> <span class="o">=</span> <span class="n">token_round</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">tokens</span><span class="p">)</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">total_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""``float("inf")`` when unbounded; otherwise undefined for a schedule."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_repeat_covers_remaining_schedule</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"total_samples is unavailable for a scheduled work source: its "</span>
+                <span class="s2">"length depends on the schedule"</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__len__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"len() is not defined for a scheduled work source: its length "</span>
+            <span class="s2">"depends on the schedule"</span>
+        <span class="p">)</span>
+
+<div class="viewcode-block" id="ScheduledMixtureWorkSource.clone_for_lane">
+<a class="viewcode-back" href="../../../api/worksources.html#zephon.work.ScheduledMixtureWorkSource.clone_for_lane">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">clone_for_lane</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lane_id</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">WorkSource</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Lane clone that shares the schedule and installs its round on first use."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"StepMixturePlan must be prepared by the engine before cloning lanes"</span>
+            <span class="p">)</span>
+        <span class="n">clone</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">clone_for_lane</span><span class="p">(</span><span class="n">lane_id</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">clone</span><span class="p">,</span> <span class="n">ScheduledMixtureWorkSource</span><span class="p">)</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_curriculum</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_curriculum</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_rounds</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rounds</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_token_positions</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_positions</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_tokens_drawn</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tokens_drawn</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_token_round</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_round</span>
+        <span class="c1"># The clone's strategy starts at the full chunk size.</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_last_scheduled_round</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span>
+        <span class="k">return</span> <span class="n">clone</span></div>
+
+
+<div class="viewcode-block" id="ScheduledMixtureWorkSource.load_state_dict">
+<a class="viewcode-back" href="../../../api/worksources.html#zephon.work.ScheduledMixtureWorkSource.load_state_dict">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">load_state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Restore a checkpoint written with the same schedule."""</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">load_state_dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="c1"># Re-evaluate the schedule, and the final-mixture check, for the</span>
+        <span class="c1"># restored round.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_scheduled_round</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_final_mixture_checked</span> <span class="o">=</span> <span class="kc">False</span></div>
+</div>
+
+
+
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"ScheduledMixtureWorkSource"</span><span class="p">]</span>
+</pre></div>
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          
+          
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2026, DatologyAI
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer no-toc">
+      
+      
+      
+    </aside>
+  </div>
+</div><script src="../../../_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../../_static/scripts/furo.js?v=46bd48cc"></script>
+    <script src="../../../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../../../_static/copybutton.js?v=f281be69"></script>
+    <script src="../../../_static/embeds.js?v=7adf7591"></script>
+    </body>
+</html>

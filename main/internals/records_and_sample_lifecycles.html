@@ -285,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -621,23 +622,27 @@ token calibration:</p>
 <td><p>Required, no default</p></td>
 <td><p>Records leave in the same chunk/offset order they arrived. <code class="docutils literal notranslate"><span class="pre">False</span></code> for anything that shuffles, packs, or buffers across chunks.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">None</span></code></p></td>
+<td><p>Every record’s identity leaves exactly once, in any order: nothing dropped, duplicated, split, or merged. <code class="docutils literal notranslate"><span class="pre">None</span></code> means unknown. <code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> requires <code class="docutils literal notranslate"><span class="pre">True</span></code> on every operator.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
 <td><p>Whether token calibration may replay the operator before tokenization. See <a class="reference internal" href="../api/operators.html#zephon.ops.OpTraits" title="zephon.ops.OpTraits"><code class="xref py py-class docutils literal notranslate"><span class="pre">OpTraits</span></code></a>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
 <td><p>The operator keeps state across invocations. In deterministic mode the runner raises unless its parallelism is 1.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">False</span></code></p></td>
 <td><p>Output depends on how inputs were grouped into micro-batches. Descriptive only; the runtime does not act on it. Deterministic batch boundaries come from the operator’s accumulator; the runner drops latency-based flushing from <code class="docutils literal notranslate"><span class="pre">CountingAccumulator</span></code> in deterministic mode (see <a class="reference internal" href="operators_and_runners.html"><span class="std std-doc">Operators and runners</span></a>).</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">indexable</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">indexable</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">True</span></code></p></td>
 <td><p>The operator preserves indexability through the plan.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">parallelism</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">parallelism</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Suggested worker count, used when the plan does not override it.</p></td>
 </tr>

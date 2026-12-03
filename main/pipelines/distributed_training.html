@@ -285,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -637,8 +638,8 @@ groups you expect during the run. If it is left unset, it defaults to the initia
 but not more.</p></li>
 <li><p><strong>Keep <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> divisible by each <code class="docutils literal notranslate"><span class="pre">dp_degree</span></code> you use.</strong> Otherwise some
 data-parallel groups own more streams than others, which unbalances the load between
-them. Zephon warns when this happens, and both of our reference integrations check for
-this condition and refuse to start if it isn’t satisfied.
+them. Zephon warns when this happens (and raises when <code class="docutils literal notranslate"><span class="pre">global_batch_size</span></code> is set), and
+both of our reference integrations refuse to start if it isn’t satisfied.
 <a class="reference external" href="https://en.wikipedia.org/wiki/Highly_composite_number">Highly composite numbers</a> are
 your friend here.</p></li>
 <li><p><strong>Consume a multiple of <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> batches per optimizer step.</strong> Each lane
@@ -651,9 +652,9 @@ the same batches no matter how the lanes are assigned to the groups. For example
 batches from each of the eight lanes. A step that consumes only four batches contains
 batches from just four of the lanes, and which four lanes those are depends on the
 current topology, so a run that is resumed on a different topology would group its
-samples into steps differently than the original run would have. Our reference
-integrations check for this condition at startup and will raise an error if this
-doesn’t hold.</p></li>
+samples into steps differently than the original run would have. Set
+<code class="docutils literal notranslate"><span class="pre">Pipeline.options(global_batch_size=...)</span></code> and Zephon checks this condition when the
+pipeline starts, suggesting settings that satisfy it.</p></li>
 </ol>
 <p id="sharing-a-node"><strong>Sharing a node.</strong> Because every rank that loads data will need to run its own
 <code class="docutils literal notranslate"><span class="pre">Pipeline</span></code>, keep in mind that a node that has 8 GPUs will be running 8 independent

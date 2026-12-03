@@ -265,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -505,8 +506,9 @@
     <span class="n">mapping_strategy</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"contiguous"</span><span class="p">,</span> <span class="s2">"interleaved"</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="c1"># Records the trainer consumes per optimizer step across all data-parallel</span>
     <span class="c1"># ranks (its global batch size). When set, Zephon checks that every step</span>
-    <span class="c1"># takes whole batches from every lane and raises otherwise. Leave it unset</span>
-    <span class="c1"># if the run does not need steps to stay identical across elastic resumes.</span>
+    <span class="c1"># takes whole batches from every lane and raises otherwise. Step-based</span>
+    <span class="c1"># curricula (StepMixturePlan) also need it. Leave it unset if the run does</span>
+    <span class="c1"># not need steps to stay identical across elastic resumes.</span>
     <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="c1"># === IPC serialization ===</span>

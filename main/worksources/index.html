@@ -285,6 +285,7 @@
 </li>
 <li class="toctree-l1 current has-children current-page"><a class="current reference internal" href="#">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" checked="" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -401,7 +402,8 @@ relative weights in the mixture (here, a weight of <code class="docutils literal
 selected comes from the example <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>). The <code class="docutils literal notranslate"><span class="pre">seed</span></code> parameter is used to make the
 resulting curriculum reproducible across training runs.</p>
 <p>The remaining subpages explain how to use <code class="docutils literal notranslate"><span class="pre">StaticMixtureWorkSource</span></code> to combine samples
-from multiple <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>s, how to size the work chunks appropriately, and how to control
+from multiple <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>s, how to change that mixture over training with
+<code class="docutils literal notranslate"><span class="pre">ScheduledMixtureWorkSource</span></code>, how to size the work chunks appropriately, and how to control
 how samples are ordered and repeated during training. If you want to write a <code class="docutils literal notranslate"><span class="pre">WorkSource</span></code>
 of your own, or simply want to know how the built-in one decides what goes in a chunk,
 <a class="reference internal" href="../internals/worksources_and_work_chunks.html"><span class="std std-doc">WorkSources and work chunks</span></a> documents the
@@ -409,12 +411,23 @@ interface and the implementation behind it.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p><strong>Future WorkSources.</strong> We’re working on support for more advanced WorkSources, e.g. for
-dynamic curricula or a SQL-like interface inspired by data loaders like
-<a class="reference external" href="https://github.com/eth-easl/mixtera">Mixtera</a>. Stay tuned!</p>
+curricula that react to training signals or a SQL-like interface inspired by data loaders
+like <a class="reference external" href="https://github.com/eth-easl/mixtera">Mixtera</a>. Stay tuned!</p>
 </div>
 <div class="toctree-wrapper compound">
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="changing_the_mixture_over_training.html">Changing the mixture over training</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#two-ways-to-write-a-curriculum">Two ways to write a curriculum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#hard-switches-with-phases">Hard switches with phases</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#interpolation-with-schedules">Interpolation with schedules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#how-optimizer-steps-map-to-the-data-stream">How optimizer steps map to the data stream</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#choosing-settings">Choosing settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#what-step-plans-require">What step plans require</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#schedules-in-chunk-rounds">Schedules in chunk rounds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#resuming-repetition-and-stopping">Resuming, repetition, and stopping</a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </div>

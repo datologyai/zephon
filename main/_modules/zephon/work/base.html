@@ -265,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -701,6 +702,10 @@
                 <span class="sa">f</span><span class="s2">"computed=</span><span class="si">{</span><span class="n">chunk</span><span class="o">.</span><span class="n">_total_samples</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
 
+        <span class="k">if</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">target_mixture</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># The saved target is already normalized; normalizing it again can</span>
+            <span class="c1"># move it by an ulp and change which component wins a replay tie.</span>
+            <span class="n">chunk</span><span class="o">.</span><span class="n">target_mixture</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">ckpt</span><span class="o">.</span><span class="n">target_mixture</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">chunk</span></div>
 </div>
 
@@ -866,7 +871,38 @@
 <span class="sd">        Used for deterministic resume validation. Default None.</span>
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="kc">None</span></div>
-</div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_execution</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">deterministic</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">output_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">records_changed_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+        <span class="n">records_undeclared_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Reject a pipeline this source cannot run under.</span>
+
+<span class="sd">        The engine calls this for every pipeline, before binding the layout.</span>
+<span class="sd">        """</span>
+        <span class="k">del</span> <span class="n">deterministic</span><span class="p">,</span> <span class="n">output_batch_size</span><span class="p">,</span> <span class="n">preserves_cursor_order</span><span class="p">,</span> <span class="n">global_batch_size</span>
+        <span class="k">del</span> <span class="n">records_changed_by</span><span class="p">,</span> <span class="n">records_undeclared_by</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_execution_layout</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Bind configuration that depends on the resolved execution topology.</span>
+
+<span class="sd">        The engine calls this after validation and before it creates lane clones.</span>
+<span class="sd">        """</span>
+        <span class="k">del</span> <span class="n">canonical_replicas</span><span class="p">,</span> <span class="n">global_batch_size</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Whether a curriculum schedule drives this source's per-chunk mixture."""</span>
+        <span class="k">return</span> <span class="kc">False</span></div>
 
 
 

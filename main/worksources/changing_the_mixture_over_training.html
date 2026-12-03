@@ -1,0 +1,777 @@
+<!doctype html>
+<html class="no-js" lang="en" data-content_root="../">
+  <head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="index" title="Index" href="../genindex.html"><link rel="search" title="Search" href="../search.html"><link rel="next" title="Shuffling and repeating samples" href="shuffling_and_repeating_samples.html"><link rel="prev" title="Mixing datasets" href="mixing_datasets.html">
+        <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
+        <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
+
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
+        
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/styles/furo-extensions.css?v=8dab3a3b" />
+    <link rel="stylesheet" type="text/css" href="../_static/theme.css?v=52d7d2fd" />
+    <link rel="stylesheet" type="text/css" href="../_static/figures.css?v=88debe3c" />
+    
+    
+
+
+<style>
+  body {
+    --color-code-background: #f2f2f2;
+  --color-code-foreground: #1e1e1e;
+  --color-brand-primary: #096361;
+  --color-brand-content: #096361;
+  --color-brand-visited: #526e6b;
+  --color-foreground-primary: #112a2b;
+  --color-foreground-secondary: #526e6b;
+  --color-background-secondary: #f0f9f6;
+  --color-background-border: #cee2dd;
+  --color-background-hover: #e6f4f0;
+  --color-table-border: #cee2dd;
+  --color-table-header-background: #f0f9f6;
+  --color-inline-code-background: #f0f9f6;
+  --color-highlight-on-target: #d8f8f3;
+  --color-api-name: #096361;
+  --color-api-pre-name: #526e6b;
+  --color-code-background: #f0f9f6;
+  --color-admonition-title--note: #096361;
+  --color-admonition-title-background--note: #d8f8f3;
+  
+  }
+  @media not print {
+    body[data-theme="dark"] {
+      --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+    }
+    @media (prefers-color-scheme: dark) {
+      body:not([data-theme="light"]) {
+        --color-code-background: #202020;
+  --color-code-foreground: #d0d0d0;
+  --color-brand-primary: #00efb5;
+  --color-brand-content: #00efb5;
+  --color-brand-visited: #7e9b98;
+  --color-background-secondary: #15302f;
+  --color-background-border: #456260;
+  --color-background-hover: #1b3a38;
+  --color-table-border: #456260;
+  --color-table-header-background: #22403e;
+  --color-inline-code-background: #22403e;
+  --color-highlight-on-target: #1b3a38;
+  --color-api-name: #00efb5;
+  --color-api-pre-name: #7e9b98;
+  --color-code-background: #15302f;
+  --color-admonition-title--note: #00efb5;
+  --color-admonition-title-background--note: #1b3a38;
+  
+      }
+    }
+  }
+</style>
+<title>Changing the mixture over training | Zephon Docs</title>
+<link rel="canonical" href="https://docs.zephon.io/main/worksources/changing_the_mixture_over_training.html">
+<meta name="description" content="ScheduledMixtureWorkSource changes its dataset proportions at fixed points in training, for example shifting from web data toward code. The datasets stay the…">
+<meta property="og:title" content="Changing the mixture over training | Zephon Docs">
+<meta property="og:description" content="ScheduledMixtureWorkSource changes its dataset proportions at fixed points in training, for example shifting from web data toward code. The datasets stay the…">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Zephon Docs">
+<meta property="og:url" content="https://docs.zephon.io/main/worksources/changing_the_mixture_over_training.html">
+<meta property="og:image" content="https://docs.zephon.io/_static/og-image.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Changing the mixture over training | Zephon Docs">
+<meta name="twitter:description" content="ScheduledMixtureWorkSource changes its dataset proportions at fixed points in training, for example shifting from web data toward code. The datasets stay the…">
+<meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
+<meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
+<script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="main" data-page="worksources/changing_the_mixture_over_training.html"></script>
+</head>
+  <body>
+    
+    <script>
+      document.body.dataset.theme = localStorage.getItem("theme") || "auto";
+    </script>
+    
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+  <symbol id="svg-toc" viewBox="0 0 24 24">
+    <title>Contents</title>
+    <svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 1024 1024">
+      <path d="M408 442h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8zm-8 204c0 4.4 3.6 8 8 8h480c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8H408c-4.4 0-8 3.6-8 8v56zm504-486H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zm0 632H120c-4.4 0-8 3.6-8 8v56c0 4.4 3.6 8 8 8h784c4.4 0 8-3.6 8-8v-56c0-4.4-3.6-8-8-8zM115.4 518.9L271.7 642c5.8 4.6 14.4.5 14.4-6.9V388.9c0-7.4-8.5-11.5-14.4-6.9L115.4 505.1a8.74 8.74 0 0 0 0 13.8z"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-menu" viewBox="0 0 24 24">
+    <title>Menu</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-menu">
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-arrow-right" viewBox="0 0 24 24">
+    <title>Expand</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="feather-chevron-right">
+      <polyline points="9 18 15 12 9 6"></polyline>
+    </svg>
+  </symbol>
+  <symbol id="svg-sun" viewBox="0 0 24 24">
+    <title>Light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="feather-sun">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon" viewBox="0 0 24 24">
+    <title>Dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-moon">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z" />
+    </svg>
+  </symbol>
+  <symbol id="svg-sun-with-moon" viewBox="0 0 24 24">
+    <title>Auto light/dark, in light mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path style="opacity: 50%" d="M 5.411 14.504 C 5.471 14.504 5.532 14.504 5.591 14.504 C 3.639 16.319 4.383 19.569 6.931 20.352 C 7.693 20.586 8.512 20.551 9.25 20.252 C 8.023 23.207 4.056 23.725 2.11 21.184 C 0.166 18.642 1.702 14.949 4.874 14.536 C 5.051 14.512 5.231 14.5 5.411 14.5 L 5.411 14.504 Z"/>
+      <line x1="14.5" y1="3.25" x2="14.5" y2="1.25"/>
+      <line x1="14.5" y1="15.85" x2="14.5" y2="17.85"/>
+      <line x1="10.044" y1="5.094" x2="8.63" y2="3.68"/>
+      <line x1="19" y1="14.05" x2="20.414" y2="15.464"/>
+      <line x1="8.2" y1="9.55" x2="6.2" y2="9.55"/>
+      <line x1="20.8" y1="9.55" x2="22.8" y2="9.55"/>
+      <line x1="10.044" y1="14.006" x2="8.63" y2="15.42"/>
+      <line x1="19" y1="5.05" x2="20.414" y2="3.636"/>
+      <circle cx="14.5" cy="9.55" r="3.6"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-moon-with-sun" viewBox="0 0 24 24">
+    <title>Auto light/dark, in dark mode</title>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round"
+      class="icon-custom-derived-from-feather-sun-and-tabler-moon">
+      <path d="M 8.282 7.007 C 8.385 7.007 8.494 7.007 8.595 7.007 C 5.18 10.184 6.481 15.869 10.942 17.24 C 12.275 17.648 13.706 17.589 15 17.066 C 12.851 22.236 5.91 23.143 2.505 18.696 C -0.897 14.249 1.791 7.786 7.342 7.063 C 7.652 7.021 7.965 7 8.282 7 L 8.282 7.007 Z"/>
+      <line style="opacity: 50%" x1="18" y1="3.705" x2="18" y2="2.5"/>
+      <line style="opacity: 50%" x1="18" y1="11.295" x2="18" y2="12.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="4.816" x2="14.464" y2="3.964"/>
+      <line style="opacity: 50%" x1="20.711" y1="10.212" x2="21.563" y2="11.063"/>
+      <line style="opacity: 50%" x1="14.205" y1="7.5" x2="13.001" y2="7.5"/>
+      <line style="opacity: 50%" x1="21.795" y1="7.5" x2="23" y2="7.5"/>
+      <line style="opacity: 50%" x1="15.316" y1="10.184" x2="14.464" y2="11.036"/>
+      <line style="opacity: 50%" x1="20.711" y1="4.789" x2="21.563" y2="3.937"/>
+      <circle style="opacity: 50%" cx="18" cy="7.5" r="2.169"/>
+    </svg>
+  </symbol>
+  <symbol id="svg-pencil" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-pencil-code">
+      <path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4" />
+      <path d="M13.5 6.5l4 4" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+  <symbol id="svg-eye" viewBox="0 0 24 24">
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="icon-tabler-eye-code">
+      <path stroke="none" d="M0 0h24v24H0z" fill="none" />
+      <path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" />
+      <path
+        d="M11.11 17.958c-3.209 -.307 -5.91 -2.293 -8.11 -5.958c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6c-.21 .352 -.427 .688 -.647 1.008" />
+      <path d="M20 21l2 -2l-2 -2" />
+      <path d="M17 17l-2 2l2 2" />
+    </svg>
+  </symbol>
+</svg>
+
+<input type="checkbox" class="sidebar-toggle" name="__navigation" id="__navigation" aria-label="Toggle site navigation sidebar">
+<input type="checkbox" class="sidebar-toggle" name="__toc" id="__toc" aria-label="Toggle table of contents sidebar">
+<label class="overlay sidebar-overlay" for="__navigation"></label>
+<label class="overlay toc-overlay" for="__toc"></label>
+
+<a class="skip-to-content muted-link" href="#furo-main-content">Skip to content</a>
+
+
+
+<div class="page">
+  <header class="mobile-header">
+    <div class="header-left">
+      <label class="nav-overlay-icon" for="__navigation">
+        <span class="icon"><svg><use href="#svg-menu"></use></svg></span>
+      </label>
+    </div>
+    <div class="header-center">
+      <a href="../index.html"><div class="brand">Zephon</div></a>
+    </div>
+    <div class="header-right">
+      <div class="theme-toggle-container theme-toggle-header">
+        <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+          <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+          <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+          <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+          <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+        </button>
+      </div>
+      <label class="toc-overlay-icon toc-header-icon" for="__toc">
+        <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+      </label>
+    </div>
+  </header>
+  <aside class="sidebar-drawer">
+    <div class="sidebar-container">
+      
+      <div class="sidebar-sticky"><a class="sidebar-brand" href="../index.html">
+  <div class="sidebar-logo-container">
+    <img class="sidebar-logo only-light" src="../_static/zephon-wordmark-teal.png" alt="Light Logo"/>
+    <img class="sidebar-logo only-dark" src="../_static/zephon-wordmark-mint.png" alt="Dark Logo"/>
+  </div>
+  
+  
+</a><form class="sidebar-search-container" method="get" action="../search.html" role="search">
+  <input class="sidebar-search" placeholder="Search" name="q" aria-label="Search">
+  <input type="hidden" name="check_keywords" value="yes">
+  <input type="hidden" name="area" value="default">
+</form>
+<div id="searchbox"></div><div class="sidebar-scroll"><div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">User guide</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../basic_concepts.html">Basic concepts</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../why_zephon.html">Why Zephon?</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../datasets/index.html">Working with datasets</a><input aria-label="Toggle navigation of Working with datasets" class="toctree-checkbox" id="toctree-checkbox-1" name="toctree-checkbox-1" role="switch" type="checkbox"/><label for="toctree-checkbox-1"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../datasets/jsonl.html">JSONL</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../datasets/parquet.html">Parquet</a></li>
+<li class="toctree-l2 has-children"><a class="reference internal" href="../datasets/binary_shard_formats/index.html">Binary shard formats</a><input aria-label="Toggle navigation of Binary shard formats" class="toctree-checkbox" id="toctree-checkbox-2" name="toctree-checkbox-2" role="switch" type="checkbox"/><label for="toctree-checkbox-2"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../datasets/storage_backends_and_shard_cache.html">Storage backends and shard cache</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current has-children"><a class="reference internal" href="index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" checked="" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul class="current">
+<li class="toctree-l2"><a class="reference internal" href="mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2 current current-page"><a class="current reference internal" href="#">Changing the mixture over training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
+</ul>
+</li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../pipelines/index.html">Pipelines: from a curriculum to training batches</a><input aria-label="Toggle navigation of Pipelines: from a curriculum to training batches" class="toctree-checkbox" id="toctree-checkbox-4" name="toctree-checkbox-4" role="switch" type="checkbox"/><label for="toctree-checkbox-4"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/how_pipelines_run.html">How pipelines run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/preparing_samples.html">Preparing samples</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/shuffling_and_maintaining_mixtures.html">Shuffling and maintaining mixtures</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/packing.html">Packing</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/building_training_batches.html">Building training batches</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/inspecting_and_tuning_pipelines.html">Inspecting and tuning pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/distributed_training.html">Distributed training</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/checkpointing_and_resuming.html">Checkpointing and resuming pipelines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../pipelines/user_defined_operators.html">User-defined operators</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Internals</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../internals/index.html">Internals overview</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../internals/worksources_and_work_chunks.html">WorkSources and work chunks</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../internals/elastic_determinism.html">Elastic determinism</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../internals/operators_and_runners.html">Operators and runners</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../internals/records_and_sample_lifecycles.html">Records and sample lifecycles</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../internals/checkpoint_replay.html">Checkpoint replay and bounded recovery</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">API reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../api/datasets.html">Datasets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/worksources.html">WorkSources</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/pipeline.html">Pipeline</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/operators.html">Operators</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/records.html">Records and batches</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/runtime.html">Runtime and tuning</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../api/tools.html">Tools</a></li>
+</ul>
+
+</div>
+</div>
+
+      </div>
+      
+    </div>
+  </aside>
+  <div class="main">
+    <div class="content">
+      <div class="article-container">
+        <a href="#" class="back-to-top muted-link">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12z"></path>
+          </svg>
+          <span>Back to top</span>
+        </a>
+        <div class="content-icon-container">
+          <div class="view-this-page">
+  <a class="muted-link" href="../_sources/worksources/changing_the_mixture_over_training.md.txt" title="View this page">
+    <svg><use href="#svg-eye"></use></svg>
+    <span class="visually-hidden">View this page</span>
+  </a>
+</div>
+<div class="theme-toggle-container theme-toggle-content">
+            <button class="theme-toggle" aria-label="Toggle Light / Dark / Auto color theme">
+              <svg class="theme-icon-when-auto-light"><use href="#svg-sun-with-moon"></use></svg>
+              <svg class="theme-icon-when-auto-dark"><use href="#svg-moon-with-sun"></use></svg>
+              <svg class="theme-icon-when-dark"><use href="#svg-moon"></use></svg>
+              <svg class="theme-icon-when-light"><use href="#svg-sun"></use></svg>
+            </button>
+          </div>
+          <label class="toc-overlay-icon toc-content-icon" for="__toc">
+            <span class="icon"><svg><use href="#svg-toc"></use></svg></span>
+          </label>
+        </div>
+        <article role="main" id="furo-main-content">
+          <section id="changing-the-mixture-over-training">
+<h1>Changing the mixture over training<a class="headerlink" href="#changing-the-mixture-over-training" title="Link to this heading">¶</a></h1>
+<p><code class="docutils literal notranslate"><span class="pre">ScheduledMixtureWorkSource</span></code> changes its dataset proportions at fixed points in
+training, for example shifting from web data toward code. The datasets stay the same, and
+the whole schedule is fixed before training starts. It takes the same datasets and options
+as <code class="docutils literal notranslate"><span class="pre">StaticMixtureWorkSource</span></code>. A step plan does not support <code class="docutils literal notranslate"><span class="pre">exhausted_policy=&quot;redistribute&quot;</span></code>
+or <code class="docutils literal notranslate"><span class="pre">token_estimation</span></code>; a chunk-round schedule supports both.</p>
+<section id="two-ways-to-write-a-curriculum">
+<h2>Two ways to write a curriculum<a class="headerlink" href="#two-ways-to-write-a-curriculum" title="Link to this heading">¶</a></h2>
+<p>A <code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> describes the mixture at every optimizer step, in one of two forms:</p>
+<ul class="simple">
+<li><p><strong><code class="docutils literal notranslate"><span class="pre">phases</span></code>: hard switches.</strong> A list of <code class="docutils literal notranslate"><span class="pre">(step,</span> <span class="pre">mixture)</span></code> pairs. Each mixture holds from
+its step until the next phase, then the mixture changes all at once.</p></li>
+<li><p><strong><code class="docutils literal notranslate"><span class="pre">schedules</span></code>: interpolation.</strong> One schedule per dataset, giving its weight at chosen
+breakpoints. A <code class="docutils literal notranslate"><span class="pre">PiecewiseLinearSchedule</span></code> interpolates linearly between them, so the mixture
+changes gradually.</p></li>
+</ul>
+<p>The two forms request different mixtures between breakpoints. With 80/20 at step 0 and
+20/80 at step 1000, phases still request 80/20 at step 500, while linear schedules through
+the same points request 50/50 there.</p>
+<p>Both forms take relative weights, and both are checked and serialized the same way. Pass
+the plan as the work source’s <code class="docutils literal notranslate"><span class="pre">schedule</span></code>, and set <code class="docutils literal notranslate"><span class="pre">Pipeline.options(global_batch_size=...)</span></code>
+to the trainer’s global batch size.</p>
+</section>
+<section id="hard-switches-with-phases">
+<h2>Hard switches with phases<a class="headerlink" href="#hard-switches-with-phases" title="Link to this heading">¶</a></h2>
+<div class="literal-block-wrapper docutils container" id="id1">
+<div class="code-block-caption"><span class="caption-text">examples/guide/worksources/step_curriculum.py</span><a class="headerlink" href="#id1" title="Link to this code">¶</a></div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="sd">"""Change the mixture at predetermined optimizer steps."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon</span><span class="w"> </span><span class="kn">import</span> <span class="n">Pipeline</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work</span><span class="w"> </span><span class="kn">import</span> <span class="n">ScheduledMixtureWorkSource</span><span class="p">,</span> <span class="n">StepMixturePlan</span>
+
+<span class="n">code</span> <span class="o">=</span> <span class="n">Dataset</span><span class="o">.</span><span class="n">from_path</span><span class="p">(</span><span class="s2">"code"</span><span class="p">,</span> <span class="s2">"s3://my-bucket/corpora/code"</span><span class="p">)</span>
+<span class="n">web</span> <span class="o">=</span> <span class="n">Dataset</span><span class="o">.</span><span class="n">from_path</span><span class="p">(</span><span class="s2">"web"</span><span class="p">,</span> <span class="s2">"s3://my-bucket/corpora/web"</span><span class="p">)</span>
+
+<span class="c1"># Mostly web for the first 8,192 steps, then mostly code. Weights are relative.</span>
+<span class="n">plan</span> <span class="o">=</span> <span class="n">StepMixturePlan</span><span class="p">(</span>
+    <span class="n">phases</span><span class="o">=</span><span class="p">[</span>
+        <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="p">{</span><span class="s2">"code"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"web"</span><span class="p">:</span> <span class="mi">8</span><span class="p">}),</span>
+        <span class="p">(</span><span class="mi">8_192</span><span class="p">,</span> <span class="p">{</span><span class="s2">"code"</span><span class="p">:</span> <span class="mi">8</span><span class="p">,</span> <span class="s2">"web"</span><span class="p">:</span> <span class="mi">2</span><span class="p">}),</span>
+    <span class="p">],</span>
+    <span class="n">total_steps</span><span class="o">=</span><span class="mi">80_000</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">work_source</span> <span class="o">=</span> <span class="n">ScheduledMixtureWorkSource</span><span class="p">(</span>
+    <span class="n">datasets</span><span class="o">=</span><span class="p">[</span><span class="n">code</span><span class="p">,</span> <span class="n">web</span><span class="p">],</span> <span class="n">schedule</span><span class="o">=</span><span class="n">plan</span><span class="p">,</span> <span class="n">chunk_size</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span>
+<span class="p">)</span>
+<span class="c1"># Records per optimizer step across all data-parallel ranks.</span>
+<span class="n">pipeline</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">Pipeline</span><span class="p">(</span><span class="n">work_source</span><span class="p">)</span><span class="o">.</span><span class="n">batch</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="n">canonical_replicas</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">global_batch_size</span><span class="o">=</span><span class="mi">32</span><span class="p">)</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</div>
+<p>Phase steps increase strictly and stay below <code class="docutils literal notranslate"><span class="pre">total_steps</span></code>, and every phase names every
+dataset. Weights are relative, as in a fixed mixture: <code class="docutils literal notranslate"><span class="pre">{&quot;code&quot;:</span> <span class="pre">2,</span> <span class="pre">&quot;web&quot;:</span> <span class="pre">8}</span></code> is 20% code.
+A weight may be 0, but every dataset must be active in some phase. The first phase’s
+mixture also holds before its step. <code class="docutils literal notranslate"><span class="pre">total_steps</span></code> only bounds the plan: training can run
+longer, and the last mixture keeps holding.</p>
+</section>
+<section id="interpolation-with-schedules">
+<h2>Interpolation with schedules<a class="headerlink" href="#interpolation-with-schedules" title="Link to this heading">¶</a></h2>
+<p>Pass <code class="docutils literal notranslate"><span class="pre">schedules</span></code>, one per dataset, to change the mixture gradually. <code class="docutils literal notranslate"><span class="pre">PiecewiseLinearSchedule</span></code>
+interpolates between <code class="docutils literal notranslate"><span class="pre">(step,</span> <span class="pre">weight)</span></code> breakpoints; <code class="docutils literal notranslate"><span class="pre">PiecewiseConstantSchedule</span></code> holds each
+weight until the next breakpoint; a <code class="docutils literal notranslate"><span class="pre">ConstantSchedule</span></code> or a plain number keeps one weight.
+Weights are relative and normalized at every step. Datasets can mix schedule types. Before
+its first breakpoint a schedule holds its first weight, and after its last breakpoint its
+last weight. A linear schedule’s last breakpoint may equal <code class="docutils literal notranslate"><span class="pre">total_steps</span></code> to mark the end
+of an interpolation. Every other breakpoint must be below it.</p>
+<div class="literal-block-wrapper docutils container" id="id2">
+<div class="code-block-caption"><span class="caption-text">examples/guide/worksources/linear_step_curriculum.py</span><a class="headerlink" href="#id2" title="Link to this code">¶</a></div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="sd">"""Interpolate the mixture linearly over optimizer steps."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work</span><span class="w"> </span><span class="kn">import</span> <span class="n">PiecewiseLinearSchedule</span><span class="p">,</span> <span class="n">StepMixturePlan</span>
+
+<span class="c1"># Code goes linearly from 20% to 60% over the first 8,192 steps, then holds.</span>
+<span class="n">plan</span> <span class="o">=</span> <span class="n">StepMixturePlan</span><span class="p">(</span>
+    <span class="n">schedules</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"code"</span><span class="p">:</span> <span class="n">PiecewiseLinearSchedule</span><span class="p">([(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">),</span> <span class="p">(</span><span class="mi">8_192</span><span class="p">,</span> <span class="mf">0.6</span><span class="p">)]),</span>
+        <span class="s2">"web"</span><span class="p">:</span> <span class="n">PiecewiseLinearSchedule</span><span class="p">([(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.8</span><span class="p">),</span> <span class="p">(</span><span class="mi">8_192</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">)]),</span>
+    <span class="p">},</span>
+    <span class="n">total_steps</span><span class="o">=</span><span class="mi">80_000</span><span class="p">,</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</section>
+<section id="how-optimizer-steps-map-to-the-data-stream">
+<h2>How optimizer steps map to the data stream<a class="headerlink" href="#how-optimizer-steps-map-to-the-data-stream" title="Link to this heading">¶</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">global_batch_size</span></code> is the number of records one optimizer step consumes across all
+data-parallel ranks:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>global_batch_size = micro_batch_size × dp_degree × gradient_accumulation_steps
+</pre></div>
+</div>
+<p>Pass that, not the per-rank batch, the microbatch, or a token count. Zephon assumes one
+record is one training example, as in a pretokenized, fixed-window pipeline.</p>
+<p>Zephon hands out data in chunks of <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> records to <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> lanes. It
+changes the mixture only between chunk rounds (one chunk per lane), so every lane uses the
+same mixture for a round, however many workers, ranks, or resumes are involved:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>records_per_round = chunk_size × canonical_replicas
+steps_per_round   = records_per_round / global_batch_size
+</pre></div>
+</div>
+<p>Each round trains on the average of the mixtures its steps request, each step weighted by
+the records it contributes to the round. With six records per round and four per step,
+round 0 takes four records from step 0 and two from step 1, so their weights are ⅔ and ⅓.
+A breakpoint is
+aligned when it starts a round, that is, when <code class="docutils literal notranslate"><span class="pre">step</span> <span class="pre">×</span> <span class="pre">global_batch_size</span></code> is a multiple of
+<code class="docutils literal notranslate"><span class="pre">records_per_round</span></code>. For any other breakpoint, <code class="docutils literal notranslate"><span class="pre">on_misaligned_breakpoint</span></code> decides:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;split&quot;</span></code> (the default) ends the round in progress at the breakpoint. Every lane gets a
+shorter chunk that stops exactly at that step, and full rounds start again from there.
+Because rounds restart at a cut, a later breakpoint that would have been aligned may be
+cut as well.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;warn&quot;</span></code> keeps every chunk full. The round containing the breakpoint trains on a blend
+of both mixtures, weighted by how many of its records fall on each side, and Zephon logs a
+warning.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;error&quot;</span></code> refuses to start, and the error names the nearest aligned steps.</p></li>
+</ul>
+<p>A switch from 100% <code class="docutils literal notranslate"><span class="pre">a</span></code> to 100% <code class="docutils literal notranslate"><span class="pre">b</span></code> at step 1000 lands like this, assuming
+<code class="docutils literal notranslate"><span class="pre">exhausted_policy=&quot;repeat&quot;</span></code> and a trainer that stops by step count (with the default,
+Zephon raises if <code class="docutils literal notranslate"><span class="pre">a</span></code> still has unread records when its weight drops to 0):</p>
+<div class="table-wrapper colwidths-auto docutils container">
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Global batch (micro × DP × GA)</p></th>
+<th class="head"><p>chunk_size</p></th>
+<th class="head"><p>canonical_replicas</p></th>
+<th class="head"><p>Steps per round</p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">&quot;split&quot;</span></code></p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">&quot;warn&quot;</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>512 (8 × 8 × 8)</p></td>
+<td><p>16384</p></td>
+<td><p>8</p></td>
+<td><p>256</p></td>
+<td><p>round 3 ends after step 999, with 14848 records per lane</p></td>
+<td><p>steps 768–1023 train on 91% a / 9% b</p></td>
+</tr>
+<tr class="row-odd"><td><p>512 (8 × 8 × 8)</p></td>
+<td><p>16384</p></td>
+<td><p>64</p></td>
+<td><p>2048</p></td>
+<td><p>round 0 ends after step 999, with 8000 records per lane</p></td>
+<td><p>steps 0–2047 train on 49% a / 51% b: the first phase is blended away entirely</p></td>
+</tr>
+<tr class="row-even"><td><p>512 (8 × 8 × 8)</p></td>
+<td><p>1024</p></td>
+<td><p>8</p></td>
+<td><p>16</p></td>
+<td><p>round 62 ends after step 999, with 512 records per lane</p></td>
+<td><p>steps 992–1007: 50% / 50%</p></td>
+</tr>
+<tr class="row-odd"><td><p>256 (8 × 8 × 4)</p></td>
+<td><p>16384</p></td>
+<td><p>8</p></td>
+<td><p>512</p></td>
+<td><p>round 1 ends after step 999, with 15616 records per lane</p></td>
+<td><p>steps 512–1023: 95% a / 5% b</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Splitting makes a round start at every breakpoint, but each round still trains on the
+average of its steps. Say <code class="docutils literal notranslate"><span class="pre">code</span></code> interpolates from 0% at step 0 to 100% at step 4 and back
+to 0% at step 8, with <code class="docutils literal notranslate"><span class="pre">web</span></code> taking the rest and four steps per round. A round starts
+exactly at step 4, where the plan asks for 100% code, but its four steps request 100%,
+75%, 50% and 25%, so the round trains on 62.5% code. An interpolation becomes a staircase
+<code class="docutils literal notranslate"><span class="pre">steps_per_round</span></code> steps wide, even when all its breakpoints are aligned. Changing
+<code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> changes the record order, and under <code class="docutils literal notranslate"><span class="pre">&quot;warn&quot;</span></code> also where blends fall.</p>
+<p><code class="docutils literal notranslate"><span class="pre">describe()</span></code> shows where every breakpoint lands, so you can check a plan before launching:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="nb">print</span><span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">describe</span><span class="p">(</span><span class="n">global_batch_size</span><span class="o">=</span><span class="mi">512</span><span class="p">,</span> <span class="n">chunk_size</span><span class="o">=</span><span class="mi">16384</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="o">=</span><span class="mi">8</span><span class="p">))</span>
+</pre></div>
+</div>
+</section>
+<section id="choosing-settings">
+<h2>Choosing settings<a class="headerlink" href="#choosing-settings" title="Link to this heading">¶</a></h2>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;split&quot;</span></code> handles a breakpoint at any step. If every chunk must be full size, use
+<code class="docutils literal notranslate"><span class="pre">&quot;warn&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;error&quot;</span></code> and put breakpoints on aligned steps (with 256 steps per round,
+768 or 1024 rather than 1000).</p></li>
+<li><p>To follow interpolation more closely, lower <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> or <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code>.
+Lowering <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> is usually fine; scheduling overhead mainly matters when chunks get
+extremely small. Lowering <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> caps how far you can scale out on resume;
+see <a class="reference internal" href="../pipelines/distributed_training.html"><span class="std std-doc">Distributed training</span></a>.</p></li>
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> explicitly. If unset, it equals the first run’s <code class="docutils literal notranslate"><span class="pre">dp_degree</span></code>, so
+the curriculum’s resolution would depend on cluster size.</p></li>
+</ul>
+</section>
+<section id="what-step-plans-require">
+<h2>What step plans require<a class="headerlink" href="#what-step-plans-require" title="Link to this heading">¶</a></h2>
+<p>Zephon checks these when the pipeline starts:</p>
+<ul class="simple">
+<li><p><strong>Whole microbatches per lane.</strong> The pipeline must end in <code class="docutils literal notranslate"><span class="pre">.batch(micro_batch_size)</span></code>.
+<code class="docutils literal notranslate"><span class="pre">global_batch_size</span> <span class="pre">/</span> <span class="pre">micro_batch_size</span></code> must be a multiple of <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> a multiple of <code class="docutils literal notranslate"><span class="pre">dp_degree</span></code>, so every lane and every rank contributes
+equally to each step, and a split round ends at the same step on every lane. The error
+suggests values that work. This check applies to any pipeline that sets
+<code class="docutils literal notranslate"><span class="pre">global_batch_size</span></code>, with or without a curriculum.</p></li>
+<li><p><strong>Keep <code class="docutils literal notranslate"><span class="pre">deterministic=True</span></code> (the default).</strong> Parallel workers can otherwise deliver
+records from a later phase before the current optimizer step is complete.</p></li>
+<li><p><strong>Records stay in order.</strong> <code class="docutils literal notranslate"><span class="pre">shuffle</span></code>, <code class="docutils literal notranslate"><span class="pre">ensure_mixture</span></code>, <code class="docutils literal notranslate"><span class="pre">pack_sequences</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">pack_flat</span></code> are rejected. To shuffle, set <code class="docutils literal notranslate"><span class="pre">shuffle_within_shard=True</span></code> on the work source.</p></li>
+<li><p><strong>One record per training example.</strong> Every operator must declare
+<code class="docutils literal notranslate"><span class="pre">preserves_records=True</span></code>, so these are rejected: <code class="docutils literal notranslate"><span class="pre">map_transform</span></code> unless
+<code class="docutils literal notranslate"><span class="pre">drop_none=False</span></code>, <code class="docutils literal notranslate"><span class="pre">map_batch</span></code> unless <code class="docutils literal notranslate"><span class="pre">preserves_records=True</span></code> and <code class="docutils literal notranslate"><span class="pre">drop_none=False</span></code>,
+<code class="docutils literal notranslate"><span class="pre">tokenize_chat</span></code>, <code class="docutils literal notranslate"><span class="pre">tokenize(split_long_samples=True)</span></code>, <code class="docutils literal notranslate"><span class="pre">expand_chat</span></code>,
+<code class="docutils literal notranslate"><span class="pre">stateful_transform</span></code>, and custom operators that do not declare it. The error names each operator and says whether it
+can change records or does not declare.</p></li>
+</ul>
+<p>A dropped record would shift every later breakpoint, so filter before loading the
+dataset, or use a chunk-round <code class="docutils literal notranslate"><span class="pre">MixtureSchedule</span></code>.</p>
+</section>
+<section id="schedules-in-chunk-rounds">
+<h2>Schedules in chunk rounds<a class="headerlink" href="#schedules-in-chunk-rounds" title="Link to this heading">¶</a></h2>
+<p>To work in Zephon’s own units, pass a <code class="docutils literal notranslate"><span class="pre">MixtureSchedule</span></code> as the <code class="docutils literal notranslate"><span class="pre">schedule</span></code>. Breakpoints are
+then chunk rounds, and nothing is averaged. It takes the same <code class="docutils literal notranslate"><span class="pre">schedules</span></code> or <code class="docutils literal notranslate"><span class="pre">phases</span></code> as a
+step plan, with positions in rounds. Filtering and packing work here. A round’s size
+depends on <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> and <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code>, so prefer <code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> unless you
+control both.</p>
+<p>This is the step example above in rounds. With <code class="docutils literal notranslate"><span class="pre">chunk_size=128</span></code> and eight lanes, a round
+is 1,024 records, or 32 steps of 32, so the switch at step 8,192 is round 256:</p>
+<div class="literal-block-wrapper docutils container" id="id3">
+<div class="code-block-caption"><span class="caption-text">examples/guide/worksources/chunk_round_schedule.py</span><a class="headerlink" href="#id3" title="Link to this code">¶</a></div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="sd">"""Drive the mixture from a schedule measured in chunk rounds."""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon</span><span class="w"> </span><span class="kn">import</span> <span class="n">Pipeline</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work</span><span class="w"> </span><span class="kn">import</span> <span class="n">MixtureSchedule</span><span class="p">,</span> <span class="n">ScheduledMixtureWorkSource</span>
+
+<span class="n">code</span> <span class="o">=</span> <span class="n">Dataset</span><span class="o">.</span><span class="n">from_path</span><span class="p">(</span><span class="s2">"code"</span><span class="p">,</span> <span class="s2">"s3://my-bucket/corpora/code"</span><span class="p">)</span>
+<span class="n">web</span> <span class="o">=</span> <span class="n">Dataset</span><span class="o">.</span><span class="n">from_path</span><span class="p">(</span><span class="s2">"web"</span><span class="p">,</span> <span class="s2">"s3://my-bucket/corpora/web"</span><span class="p">)</span>
+
+<span class="c1"># The step plan's switch at step 8,192, in chunk rounds: 128 records x 8 lanes</span>
+<span class="c1"># is 32 steps of 32 records per round, so it lands on round 256.</span>
+<span class="n">schedule</span> <span class="o">=</span> <span class="n">MixtureSchedule</span><span class="p">(</span>
+    <span class="n">phases</span><span class="o">=</span><span class="p">[</span>
+        <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="p">{</span><span class="s2">"code"</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span> <span class="s2">"web"</span><span class="p">:</span> <span class="mi">8</span><span class="p">}),</span>
+        <span class="p">(</span><span class="mi">256</span><span class="p">,</span> <span class="p">{</span><span class="s2">"code"</span><span class="p">:</span> <span class="mi">8</span><span class="p">,</span> <span class="s2">"web"</span><span class="p">:</span> <span class="mi">2</span><span class="p">}),</span>
+    <span class="p">]</span>
+<span class="p">)</span>
+
+<span class="n">work_source</span> <span class="o">=</span> <span class="n">ScheduledMixtureWorkSource</span><span class="p">(</span>
+    <span class="n">datasets</span><span class="o">=</span><span class="p">[</span><span class="n">code</span><span class="p">,</span> <span class="n">web</span><span class="p">],</span> <span class="n">schedule</span><span class="o">=</span><span class="n">schedule</span><span class="p">,</span> <span class="n">chunk_size</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">42</span>
+<span class="p">)</span>
+<span class="n">pipeline</span> <span class="o">=</span> <span class="n">Pipeline</span><span class="p">(</span><span class="n">work_source</span><span class="p">)</span><span class="o">.</span><span class="n">batch</span><span class="p">(</span><span class="mi">4</span><span class="p">)</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="n">canonical_replicas</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+<p>The schedule is fixed for the life of the work source. Lanes evaluate it when they produce
+a chunk, rounds ahead of the trainer and in their own processes, so a schedule that reacts
+to training could not produce a deterministic stream.</p>
+<p><code class="docutils literal notranslate"><span class="pre">ensure_mixture()</span></code> follows the scheduled mixture round by round and rejects <code class="docutils literal notranslate"><span class="pre">mixture=</span></code>;
+see <a class="reference internal" href="../pipelines/shuffling_and_maintaining_mixtures.html"><span class="std std-doc">Shuffling and maintaining mixtures</span></a>.</p>
+<section id="reading-every-record-once">
+<h3>Reading every record once<a class="headerlink" href="#reading-every-record-once" title="Link to this heading">¶</a></h3>
+<p>A chunk-round schedule can read a fixed set of records exactly once, changing only the
+order in which they arrive. Use <code class="docutils literal notranslate"><span class="pre">exhausted_policy=&quot;redistribute&quot;</span></code>: when a dataset runs dry,
+it leaves the mix and its scheduled share goes to the datasets that still have records, in
+proportion to their scheduled weights. The source ends when every dataset has run dry.
+Near the end, the mixture therefore follows whatever is left rather than the schedule.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">token_estimation</span></code>, the scheduled weights are token shares: a dataset of documents
+five times longer gets a fifth as many records for the same weight. Fix each dataset’s
+token budget when you select its records; Zephon then reads each record once.</p>
+<p>A dataset that the schedule holds at weight 0 is not read while it is there. If the source
+would end, or the schedule would finish, with such a dataset still holding records, Zephon
+raises instead of skipping them; keep a small positive weight until it runs dry.
+Redistribution works with both chunk-round and token-positioned schedules. A dataset that
+runs dry can end its chunk early, which would move every later optimizer step of a step plan.</p>
+</section>
+<section id="phases-in-tokens">
+<h3>Phases in tokens<a class="headerlink" href="#phases-in-tokens" title="Link to this heading">¶</a></h3>
+<p>A full chunk holds <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code> records, so a round of long documents carries more tokens
+than a round of short ones, and phases of equal length in rounds hold unequal token
+volumes. To place phase boundaries in tokens, pass <code class="docutils literal notranslate"><span class="pre">unit=&quot;token&quot;</span></code> to the <code class="docutils literal notranslate"><span class="pre">MixtureSchedule</span></code>
+along with <code class="docutils literal notranslate"><span class="pre">token_estimation</span></code>. Positions then count the estimated tokens of every record
+drawn so far, across all lanes:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">lead</span><span class="p">(</span><span class="n">name</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">{</span><span class="n">other</span><span class="p">:</span> <span class="mi">95</span> <span class="k">if</span> <span class="n">other</span> <span class="o">==</span> <span class="n">name</span> <span class="k">else</span> <span class="mi">1</span> <span class="k">for</span> <span class="n">other</span> <span class="ow">in</span> <span class="n">names</span><span class="p">}</span>
+
+<span class="n">work_source</span> <span class="o">=</span> <span class="n">ScheduledMixtureWorkSource</span><span class="p">(</span>
+    <span class="n">datasets</span><span class="p">,</span>  <span class="c1"># one Dataset per difficulty bucket, names in `names`</span>
+    <span class="n">MixtureSchedule</span><span class="p">(</span>
+        <span class="n">phases</span><span class="o">=</span><span class="p">[(</span><span class="mi">0</span><span class="p">,</span> <span class="n">lead</span><span class="p">(</span><span class="s2">"easy"</span><span class="p">)),</span> <span class="p">(</span><span class="mi">100_000_000</span><span class="p">,</span> <span class="n">lead</span><span class="p">(</span><span class="s2">"medium"</span><span class="p">)),</span> <span class="p">(</span><span class="mi">200_000_000</span><span class="p">,</span> <span class="n">lead</span><span class="p">(</span><span class="s2">"hard"</span><span class="p">))],</span>
+        <span class="n">unit</span><span class="o">=</span><span class="s2">"token"</span><span class="p">,</span>
+    <span class="p">),</span>
+    <span class="n">exhausted_policy</span><span class="o">=</span><span class="s2">"redistribute"</span><span class="p">,</span>
+    <span class="n">token_estimation</span><span class="o">=</span><span class="n">TokenEstimation</span><span class="p">(),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>Near a boundary, the current mixture’s mean estimated record cost determines how many
+records each lane should draw. A boundary exactly one round away uses a full chunk.
+If every lane draws its planned number of records, the next round switches
+even when their estimated costs differ from the mean. If redistribution cuts any lane
+short, the next round uses the tokens actually drawn to decide when to switch. Repeated
+breakpoints within a constant normalized mixture keep the usual chunk size.</p>
+</section>
+</section>
+<section id="resuming-repetition-and-stopping">
+<h2>Resuming, repetition, and stopping<a class="headerlink" href="#resuming-repetition-and-stopping" title="Link to this heading">¶</a></h2>
+<ul class="simple">
+<li><p><strong>Resuming.</strong> Checkpoints store the schedule, and for a step plan the
+<code class="docutils literal notranslate"><span class="pre">global_batch_size</span></code>, <code class="docutils literal notranslate"><span class="pre">chunk_size</span></code>, and <code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code> it was compiled for. Before
+calling <code class="docutils literal notranslate"><span class="pre">restore</span></code>, rebuild the work source with the same schedule and settings; a missing
+or different schedule is rejected, and the error names what differs. <code class="docutils literal notranslate"><span class="pre">to_dict()</span></code> and
+<code class="docutils literal notranslate"><span class="pre">from_dict()</span></code> save and rebuild a schedule.</p></li>
+<li><p><strong>Repeating datasets.</strong> With <code class="docutils literal notranslate"><span class="pre">exhausted_policy=&quot;repeat&quot;</span></code>, each dataset must be large
+enough for the largest per-chunk share the schedule ever gives it, including shares it
+takes over from redistributing datasets that ran dry, and in token mode the share of
+records its token weight implies. For token-positioned schedules, each repeat dataset must be able to
+supply the records actually allocated to it in a chunk in one pass.</p></li>
+<li><p><strong>Stopping.</strong> A dataset at weight 0 never finishes a pass or runs out. Under
+<code class="docutils literal notranslate"><span class="pre">stop_after_passes</span></code> (the default is 1), every dataset must finish, so a dataset may end
+at 0 only once it has completed its passes. With <code class="docutils literal notranslate"><span class="pre">stop</span></code> policies or <code class="docutils literal notranslate"><span class="pre">max_repeats</span></code>, at
+least one dataset that can stop the source must keep a positive final weight. The source
+checks this when it reaches its final mixture and raises if it would never stop. To end
+at weight 0 regardless, use <code class="docutils literal notranslate"><span class="pre">exhausted_policy=&quot;repeat&quot;</span></code> and stop training by step count.
+<code class="docutils literal notranslate"><span class="pre">len()</span></code> is undefined for a scheduled source. For an uncapped repeat source, use the
+trainer’s step count to decide when to stop.</p></li>
+</ul>
+</section>
+</section>
+
+        </article>
+      </div>
+      <footer>
+        
+        <div class="related-pages">
+          <a class="next-page" href="shuffling_and_repeating_samples.html">
+              <div class="page-info">
+                <div class="context">
+                  <span>Next</span>
+                </div>
+                <div class="title">Shuffling and repeating samples</div>
+              </div>
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+            </a>
+          <a class="prev-page" href="mixing_datasets.html">
+              <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
+              <div class="page-info">
+                <div class="context">
+                  <span>Previous</span>
+                </div>
+                
+                <div class="title">Mixing datasets</div>
+                
+              </div>
+            </a>
+        </div>
+        <div class="bottom-of-page">
+          <div class="left-details">
+            <div class="copyright">
+                Copyright &#169; 2026, DatologyAI
+            </div>
+            Made with <a href="https://www.sphinx-doc.org/">Sphinx</a> and <a class="muted-link" href="https://pradyunsg.me">@pradyunsg</a>'s
+            
+            <a href="https://github.com/pradyunsg/furo">Furo</a>
+            
+          </div>
+          <div class="right-details">
+            
+          </div>
+        </div>
+        
+      </footer>
+    </div>
+    <aside class="toc-drawer">
+      
+      
+      <div class="toc-sticky toc-scroll">
+        <div class="toc-title-container">
+          <span class="toc-title">
+            On this page
+          </span>
+        </div>
+        <div class="toc-tree-container">
+          <div class="toc-tree">
+            <ul>
+<li><a class="reference internal" href="#">Changing the mixture over training</a><ul>
+<li><a class="reference internal" href="#two-ways-to-write-a-curriculum">Two ways to write a curriculum</a></li>
+<li><a class="reference internal" href="#hard-switches-with-phases">Hard switches with phases</a></li>
+<li><a class="reference internal" href="#interpolation-with-schedules">Interpolation with schedules</a></li>
+<li><a class="reference internal" href="#how-optimizer-steps-map-to-the-data-stream">How optimizer steps map to the data stream</a></li>
+<li><a class="reference internal" href="#choosing-settings">Choosing settings</a></li>
+<li><a class="reference internal" href="#what-step-plans-require">What step plans require</a></li>
+<li><a class="reference internal" href="#schedules-in-chunk-rounds">Schedules in chunk rounds</a><ul>
+<li><a class="reference internal" href="#reading-every-record-once">Reading every record once</a></li>
+<li><a class="reference internal" href="#phases-in-tokens">Phases in tokens</a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#resuming-repetition-and-stopping">Resuming, repetition, and stopping</a></li>
+</ul>
+</li>
+</ul>
+
+          </div>
+        </div>
+      </div>
+      
+      
+    </aside>
+  </div>
+</div><script src="../_static/documentation_options.js?v=5929fcd5"></script>
+    <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/scripts/furo.js?v=46bd48cc"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=f281be69"></script>
+    <script src="../_static/embeds.js?v=7adf7591"></script>
+    </body>
+</html>

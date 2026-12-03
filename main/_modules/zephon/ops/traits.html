@@ -265,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -356,6 +357,15 @@
 <span class="sd">    transforms, non-reordering filters) or ``False`` (reorders, shuffles,</span>
 <span class="sd">    packs) call.</span>
 
+<span class="sd">    ``preserves_records`` — whether every input record's identity leaves the</span>
+<span class="sd">    operator exactly once, in batches or not. Order is</span>
+<span class="sd">    ``preserves_cursor_order``'s concern, so a shuffle preserves records, and</span>
+<span class="sd">    so does a batcher that drops only the partial batch at the end of the</span>
+<span class="sd">    stream.</span>
+<span class="sd">    ``False`` means the operator can drop, duplicate, split, or merge records;</span>
+<span class="sd">    ``None`` (the default) means the author has not said. A</span>
+<span class="sd">    ``StepMixturePlan`` refuses to start unless every operator says ``True``.</span>
+
 <span class="sd">    ``calibration_replayable`` — set True if processing each fetched record</span>
 <span class="sd">    independently produces the same output payloads and record counts as normal</span>
 <span class="sd">    execution, including which records are dropped. Otherwise leave False</span>
@@ -395,6 +405,7 @@
 
     <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
     <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span>
+    <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">calibration_replayable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
     <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>

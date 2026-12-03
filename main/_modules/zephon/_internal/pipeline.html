@@ -265,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -792,6 +793,7 @@
         <span class="n">transform_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">SampleBatch</span><span class="p">],</span> <span class="n">SampleBatch</span> <span class="o">|</span> <span class="kc">None</span><span class="p">],</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">drop_none</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
@@ -806,6 +808,11 @@
 <span class="sd">                If it returns None and drop_none=True, the batch is filtered out.</span>
 <span class="sd">                Supports lambdas, closures, and nested functions.</span>
 <span class="sd">            drop_none: If True, drop batches where transform_fn returns None.</span>
+<span class="sd">            preserves_records: Set True to promise that transform_fn returns</span>
+<span class="sd">                the same records, by identity and order, as it receives;</span>
+<span class="sd">                requires ``drop_none=False``. An optimizer-step curriculum</span>
+<span class="sd">                (``StepMixturePlan``) runs only pipelines whose ops all</span>
+<span class="sd">                preserve records. Default None (unknown).</span>
 <span class="sd">            placement: Placement hint for this operator.</span>
 <span class="sd">            parallelism: Override default parallelism for this operator.</span>
 
@@ -815,7 +822,9 @@
 <span class="sd">        Example:</span>
 <span class="sd">            &gt;&gt;&gt; pipeline.batch(32).map_batch(lambda b: process(b))</span>
 <span class="sd">        """</span>
-        <span class="n">op</span> <span class="o">=</span> <span class="n">MapBatchTransform</span><span class="p">(</span><span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">)</span>
+        <span class="n">op</span> <span class="o">=</span> <span class="n">MapBatchTransform</span><span class="p">(</span>
+            <span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">,</span> <span class="n">preserves_records</span><span class="o">=</span><span class="n">preserves_records</span>
+        <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"map_batch"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
@@ -1082,7 +1091,8 @@
 <span class="sd">                If None (default), no warnings are emitted.</span>
 <span class="sd">            mixture: Explicit mixture target {component_name: float}. If None, derived</span>
 <span class="sd">                from chunk mixture via engine context. EOD sentinel handling also applies</span>
-<span class="sd">                to this override.</span>
+<span class="sd">                to this override. Not allowed with a ``ScheduledMixtureWorkSource``,</span>
+<span class="sd">                whose schedule it would replace.</span>
 <span class="sd">            placement: Placement hint for this operator.</span>
 <span class="sd">            parallelism: Override default parallelism for this operator.</span>
 

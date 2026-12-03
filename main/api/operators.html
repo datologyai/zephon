@@ -285,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -874,7 +875,7 @@ signature.</p>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.ops.OpTraits">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">OpTraits</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">indexable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_cursor_order</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">calibration_replayable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_shape_sensitive</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">requires_serial_state</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">retains_inputs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/traits.html#OpTraits"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.OpTraits" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">OpTraits</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">indexable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_cursor_order</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_records</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">calibration_replayable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_shape_sensitive</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">requires_serial_state</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">retains_inputs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/traits.html#OpTraits"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.OpTraits" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
 <p>Static capabilities an operator advertises to the planner.</p>
 <p><code class="docutils literal notranslate"><span class="pre">indexable</span></code> — whether the operator preserves indexability through the
@@ -884,6 +885,14 @@ cursor order (no reordering across chunk/offset/lineage). Required —
 every operator author must make an explicit <code class="docutils literal notranslate"><span class="pre">True</span></code> (1:1 maps, payload
 transforms, non-reordering filters) or <code class="docutils literal notranslate"><span class="pre">False</span></code> (reorders, shuffles,
 packs) call.</p>
+<p><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code> — whether every input record’s identity leaves the
+operator exactly once, in batches or not. Order is
+<code class="docutils literal notranslate"><span class="pre">preserves_cursor_order</span></code>’s concern, so a shuffle preserves records, and
+so does a batcher that drops only the partial batch at the end of the
+stream.
+<code class="docutils literal notranslate"><span class="pre">False</span></code> means the operator can drop, duplicate, split, or merge records;
+<code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) means the author has not said. A
+<code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> refuses to start unless every operator says <code class="docutils literal notranslate"><span class="pre">True</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code> — set True if processing each fetched record
 independently produces the same output payloads and record counts as normal
 execution, including which records are dropped. Otherwise leave False
@@ -925,6 +934,11 @@ the normal transport memory policy.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.ops.OpTraits.preserves_cursor_order">
 <span class="sig-name descname"><span class="pre">preserves_cursor_order</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><a class="headerlink" href="#zephon.ops.OpTraits.preserves_cursor_order" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.ops.OpTraits.preserves_records">
+<span class="sig-name descname"><span class="pre">preserves_records</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.ops.OpTraits.preserves_records" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -1288,6 +1302,7 @@ A lane may finish without observing a final EOD, so do not wait for it to flush.
 <li><a class="reference internal" href="#zephon.ops.OpTraits"><code class="docutils literal notranslate"><span class="pre">OpTraits</span></code></a><ul>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.indexable"><code class="docutils literal notranslate"><span class="pre">indexable</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.preserves_cursor_order"><code class="docutils literal notranslate"><span class="pre">preserves_cursor_order</span></code></a></li>
+<li><a class="reference internal" href="#zephon.ops.OpTraits.preserves_records"><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.calibration_replayable"><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.parallelism"><code class="docutils literal notranslate"><span class="pre">parallelism</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.batch_shape_sensitive"><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code></a></li>

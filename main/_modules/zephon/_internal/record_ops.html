@@ -265,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -490,6 +491,7 @@
         <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span> <span class="o">...</span>
 
     <span class="nd">@_mutates_graph</span>
@@ -510,6 +512,7 @@
         <span class="n">indexable</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">requires_serial_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserves_records</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Append a custom operator — two forms.</span>
 
@@ -614,6 +617,11 @@
 <span class="sd">                across parallel worker instances. In deterministic mode</span>
 <span class="sd">                the planner pins ``parallelism=1`` for ops with this</span>
 <span class="sd">                trait.</span>
+<span class="sd">            preserves_records: Kwargs form. Set True when every input record's</span>
+<span class="sd">                identity leaves the op exactly once (no filtering,</span>
+<span class="sd">                duplication, splitting, or merging), False when it may not.</span>
+<span class="sd">                An optimizer-step curriculum (``StepMixturePlan``) runs only</span>
+<span class="sd">                pipelines whose ops all declare True. Default None (unknown).</span>
 
 <span class="sd">        Returns:</span>
 <span class="sd">            Self for method chaining.</span>
@@ -666,6 +674,7 @@
                     <span class="p">(</span><span class="s2">"indexable"</span><span class="p">,</span> <span class="n">indexable</span><span class="p">),</span>
                     <span class="p">(</span><span class="s2">"batch_shape_sensitive"</span><span class="p">,</span> <span class="n">batch_shape_sensitive</span><span class="p">),</span>
                     <span class="p">(</span><span class="s2">"requires_serial_state"</span><span class="p">,</span> <span class="n">requires_serial_state</span><span class="p">),</span>
+                    <span class="p">(</span><span class="s2">"preserves_records"</span><span class="p">,</span> <span class="n">preserves_records</span><span class="p">),</span>
                 <span class="p">)</span>
                 <span class="k">if</span> <span class="n">val</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
             <span class="p">]</span>
@@ -723,6 +732,7 @@
                 <span class="n">requires_serial_state</span><span class="o">=</span><span class="p">(</span>
                     <span class="kc">False</span> <span class="k">if</span> <span class="n">requires_serial_state</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">requires_serial_state</span>
                 <span class="p">),</span>
+                <span class="n">preserves_records</span><span class="o">=</span><span class="n">preserves_records</span><span class="p">,</span>
             <span class="p">),</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>

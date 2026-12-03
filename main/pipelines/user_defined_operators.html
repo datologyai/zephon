@@ -285,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -705,6 +706,9 @@ such as <code class="docutils literal notranslate"><span class="pre">spawn_child
 <li><p><code class="docutils literal notranslate"><span class="pre">indexable</span></code> says whether the pipeline can be accessed by position (à la PyTorch
 map-style dataset).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">parallelism</span></code> notes the preference for how many workers should be given to the operator.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code> says every record’s identity leaves your operator exactly once.
+<code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> refuses to start unless every operator sets it to <code class="docutils literal notranslate"><span class="pre">True</span></code>; leave it
+unset if unsure.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code> causes the operator to run with parallelism 1 in deterministic
 mode.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">retains_inputs</span></code> is handy if your accumulator holds on to records for a while.
