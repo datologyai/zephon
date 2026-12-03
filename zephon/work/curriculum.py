@@ -656,6 +656,14 @@ class MixtureSchedule:
         """The position from which the mixture no longer changes."""
         return self._curriculum.breakpoints()[-1]
 
+    def _chunk_size_at(self, chunk_round: int) -> None:
+        """Every round uses the work source's ``chunk_size``."""
+        del chunk_round
+
+    def _peak_by_chunk_size(self, name: str) -> dict[int | None, float]:
+        """``name``'s peak, in full-size rounds: every round has the same size."""
+        return {None: self.max_weight(name)}
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
