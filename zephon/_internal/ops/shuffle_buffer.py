@@ -572,6 +572,7 @@ class ShuffleBuffer(BaseOp):
             preserves_cursor_order=False,
             preserves_records=True,
             parallelism=1,
+            retains_inputs=self.algorithm == "streaming" and self.buffer_size > 1,
         )
 
     def accumulator(

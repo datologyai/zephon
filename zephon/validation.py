@@ -154,7 +154,10 @@ def _synthesize_records(*, n_lanes: int = 3, per_lane: int = 4) -> list[SampleRe
                 chunk_id=offset // 2,
                 chunk_offset=offset,
             )
-            payload = {"text": f"sample_{lane}_{offset}", "value": offset}
+            payload: dict[str, Any] = {
+                "text": f"sample_{lane}_{offset}",
+                "value": offset,
+            }
             records.append(SampleRecord(meta=meta, payload=payload))
     return records
 
@@ -226,7 +229,7 @@ def _first_non_stream_item(out: Any) -> tuple[Any, str] | None:
             continue
         if isinstance(item, SampleBatch):
             for j, rec in enumerate(item.records):
-                if not isinstance(rec, SampleRecord):  # pyright: ignore[reportUnnecessaryIsInstance]
+                if not isinstance(rec, SampleRecord):
                     return rec, f"output[{i}].records[{j}]"
             continue
         return item, f"output[{i}]"

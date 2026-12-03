@@ -42,7 +42,7 @@ def _load_tokenizer(source: bytes) -> tuple[Any, dict[str, Any]]:
     with tempfile.TemporaryDirectory(prefix="zephon-tokenizer-") as tmp:
         path = Path(tmp) / "tokenizer.json"
         path.write_bytes(source)
-        tokenizer = Tokenizer.from_file(str(path))
+        tokenizer: Any = Tokenizer.from_file(str(path))
     # Editable tokenizer specifications need compiling before encoding.
     compile_spec = getattr(tokenizer, "compile", None)
     tokenizer = compile_spec() if compile_spec else tokenizer
@@ -154,6 +154,11 @@ class TokenizerV1:
     @property
     def pad_token_id(self) -> int | None:
         return self._ids.get(self.pad_token)
+
+    @property
+    def padding_side(self) -> str:
+        """The saved padding direction, ``"left"`` or ``"right"``."""
+        return self._padding_side
 
     def __getstate__(self) -> dict[str, Any]:
         # Released v1 pickles can change IDs; rebuild from the captured JSON.

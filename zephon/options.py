@@ -200,6 +200,8 @@ class RuntimeOptions:
     # ProcessStageRunner only.  Re-dispatches per crashed seq before
     # giving up; 0 disables.  In non-deterministic mode an exhausted
     # seq is dropped instead of failing the pipeline.
+    # Corrupted shared Linux socketpair queues fail the run regardless of
+    # this limit.
     max_worker_retries: int = 3
 
     # Where all workers/ranks dump their local state. For multi-node, must be a shared filesystem

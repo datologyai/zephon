@@ -5,10 +5,11 @@
 
 import math
 import numbers
+from collections.abc import ItemsView, Iterator
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
-from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 
@@ -49,6 +50,33 @@ def _validate_weights(
     return parsed
 
 
+class _ReadOnlyWeights(Mapping[str, float]):
+    """Owned raw weights. dataclasses.asdict() deep-copies these to a plain dict."""
+
+    __slots__ = ("_values",)
+
+    def __init__(self, weights: Mapping[str, float]) -> None:
+        self._values = dict(weights)
+
+    def __getitem__(self, key: str) -> float:
+        return self._values[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def items(self) -> ItemsView[str, float]:
+        return self._values.items()
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __repr__(self) -> str:
+        return repr(self._values)
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, float]:
+        return deepcopy(self._values, memo)
+
+
 @dataclass(frozen=True)
 class MixtureSpec:
     """Mixture weight specification with shared validation/normalisation logic."""
@@ -60,19 +88,19 @@ class MixtureSpec:
             # Keep the weights as validated: no later change, to the caller's
             # mapping or to this one, may reach a spec that already reported
             # its mixture.
-            object.__setattr__(self, "weights", MappingProxyType(dict(self.weights)))
+            object.__setattr__(self, "weights", _ReadOnlyWeights(self.weights))
         # Eagerly validate so bad specs fail on construction, not on first use.
         # This also populates the cached_property once.
-        _ = self.normalized
+        _ = self._normalized
 
     def __reduce__(self) -> "tuple[type[MixtureSpec], tuple[dict[str, float]]]":
-        # A mapping proxy does not pickle; rebuild from a plain copy.
+        # Rebuild the read-only snapshot and its derived cache together.
         return (type(self), (dict(self.weights),))
 
     def validate_for(self, components: Iterable[str]) -> None:
         """Ensure this mixture matches the provided component names exactly."""
         ordered = list(components)
-        normalized = self.normalized
+        normalized = self._normalized
 
         missing = [name for name in ordered if name not in normalized]
         if missing:
@@ -89,7 +117,7 @@ class MixtureSpec:
 
     def normalized_for(self, components: Iterable[str]) -> dict[str, float]:
         """Return normalised weights ordered according to ``components``."""
-        normalized = self.normalized
+        normalized = self._normalized
         ordered = list(components)
         missing = [name for name in ordered if name not in normalized]
         if missing:
@@ -98,8 +126,13 @@ class MixtureSpec:
             )
         return {name: normalized[name] for name in ordered}
 
-    @cached_property
+    @property
     def normalized(self) -> dict[str, float]:
+        """Return an independent copy of the normalized weights."""
+        return self._normalized.copy()
+
+    @cached_property
+    def _normalized(self) -> dict[str, float]:
         normalized = _validate_weights(
             self.weights, owner="MixtureSpec", allow_zero=False
         )

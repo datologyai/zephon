@@ -548,3 +548,29 @@ def test_v1_loader_downloads_tokenizer_files(
 def test_v1_loader_missing_tokenizer_json_is_actionable(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="tokenizer.json"):
         load_v1_tokenizer(str(tmp_path))
+
+
+def test_v1_left_padding_side_survives_batch_time_padding(tokenizer_dir: Path) -> None:
+    """batch() pads tokenizer_default rows on the saved padding side."""
+    from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
+    from zephon import Pipeline
+
+    _update_json(tokenizer_dir / "tokenizer_config.json", padding_side="left")
+    tok = TokenizerV1(str(tokenizer_dir))
+    assert tok.padding_side == "left"
+
+    rows = [{"text": "hello world"}, {"text": "hello"}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("v1", rows), chunk_size=2)
+    pipe = (
+        Pipeline(ws)
+        .tokenize(tok, field="text", padding=True, special_tokens="tokenizer_default")
+        .batch(microbatch_size=2, drop_last=False)
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    (batch,) = list(pipe)
+
+    payloads = [record.payload for record in batch.records]
+    assert all(isinstance(payload, dict) for payload in payloads)
+    # <bos>=0 hello=4 world=5 <eos>=1 <pad>=2
+    assert [p["input_ids"] for p in payloads] == [[0, 4, 5, 1], [2, 0, 4, 1]]  # type: ignore[index]
+    assert [p["attention_mask"] for p in payloads] == [[1, 1, 1, 1], [0, 1, 1, 1]]  # type: ignore[index]

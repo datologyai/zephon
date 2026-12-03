@@ -180,22 +180,22 @@ class SampleCursor:
         )
 
     def __lt__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() < other._cmp_key()
 
     def __le__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() <= other._cmp_key()
 
     def __gt__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() > other._cmp_key()
 
     def __ge__(self, other: "SampleCursor") -> bool:
-        if not isinstance(other, SampleCursor):  # pyright: ignore[reportUnnecessaryIsInstance]
+        if not isinstance(other, SampleCursor):
             return NotImplemented
         return self._cmp_key() >= other._cmp_key()
 
@@ -211,6 +211,13 @@ class ContributorRef:
 
     cursor: SampleCursor
     is_last_child: bool = True
+
+
+# ``SampleMeta.tags`` key ``batch()`` sets on a record it padded for
+# ``tokenize(padding=True)``: ``{"field": str | None, "padding_length": int,
+# "left": bool}``. ``field`` is the padded token field, or ``None`` when the
+# payload is itself the token row.
+_BATCH_PADDING_TAG = "_batch_padding"
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +361,23 @@ class SampleMeta:
         else:
             tags.pop("_tombstone", None)
         return replace(self, tags=tags)
+
+
+def _token_padding(meta: SampleMeta, tokens_field: str | None) -> tuple[int, int]:
+    """Return the (left, right) pad counts of a record's token row.
+
+    Right padding includes a flat ``pack_flat`` record's ``padding_length``.
+    Padding ``batch()`` added for ``tokenize(padding=True)`` counts only when
+    it went into ``tokens_field`` (``None`` for a payload that is itself the
+    token row), so another field read as tokens is not masked.
+    """
+    right = meta.padding_length or 0
+    padded = meta.tags.get(_BATCH_PADDING_TAG)
+    if not padded or padded["field"] != tokens_field:
+        return 0, right
+    if padded["left"]:
+        return padded["padding_length"], right
+    return 0, right + padded["padding_length"]
 
 
 @dataclass(slots=True)
@@ -655,8 +679,12 @@ class SampleBatch:
                 zero. Callbacks must return their empty result or raise a clear
                 ValueError when they do not support empty batches.
             ignore_index: Loss-ignore sentinel (default ``-100``). With
-                ``return_labels``, each record's trailing pad labels
-                (``meta.padding_length``) are set to this value.
+                ``return_labels``, each record's pad labels are set to this
+                value: trailing ones from ``meta.padding_length``, and those
+                ``batch()`` added to ``tokens_field`` for
+                ``tokenize(padding=True)`` on either side. With n leading pads
+                the first n labels are masked, which includes the first real
+                token, as nothing real precedes it.
             rename_fields: Optional ``{emitted_key: new_key}`` mapping applied to
                 the output dict before exclusion (e.g. ``{"input_ids":
                 "input"}``). Source keys must be present in the output, except
@@ -678,8 +706,10 @@ class SampleBatch:
                 and exclude_fields like other sequence fields.
             return_padding_mask: Include a boolean input-aligned "padding_mask",
                 True only for trailing padding described by each record's
-                ``meta.padding_length`` plus padding added by pad_to_length
-                (missing metadata means no pre-existing padding).
+                ``meta.padding_length``, padding ``batch()`` added to
+                ``tokens_field`` for ``tokenize(padding=True)`` (leading or
+                trailing), plus padding added by pad_to_length (missing
+                metadata means no pre-existing padding).
                 Uses bool tensors/arrays or Python bools for lists. With labels,
                 drops the last token like input_ids; then follows flatten,
                 rename_fields, and exclude_fields. Independent of loss_mask:
@@ -987,10 +1017,18 @@ class SampleBatch:
                 "field_collators require mapping payloads with named fields"
             )
         custom_values = {name: extra_data.pop(name) for name in collators}
-        pad_lengths = [r.meta.padding_length or 0 for r in items]
+        # batch() padding for tokenize(padding=True) applies only to the field
+        # it padded; a bare token-row payload has no field name.
+        row_field = resolved_tokens_field if isinstance(payloads[0], dict) else None
+        pad_counts = [_token_padding(r.meta, row_field) for r in items]
+        left_pad_lengths = [lead for lead, _ in pad_counts]
+        pad_lengths = [pad for _, pad in pad_counts]
         if pad_to_length is not None:
             lengths = [len(values) for values in token_lists]
-            if any(not 0 <= pad <= length for pad, length in zip(pad_lengths, lengths)):
+            if any(
+                not 0 <= lead + pad <= length
+                for lead, pad, length in zip(left_pad_lengths, pad_lengths, lengths)
+            ):
                 raise ValueError(
                     "padding_length must lie within its token document's length"
                 )
@@ -1037,6 +1075,7 @@ class SampleBatch:
                 pad_lengths,
                 framework,
                 shifted=return_labels,
+                left_pad_lengths=left_pad_lengths,
             )
             if return_padding_mask:
                 result["padding_mask"] = padding_mask
@@ -1046,20 +1085,29 @@ class SampleBatch:
             result["input_ids"] = _slice_last_dim(tokens, slice(None, -1), framework)
             labels = _slice_last_dim(tokens, slice(1, None), framework)
             # After the shift, a record's trailing padding_length labels are
-            # exactly its right-pad tokens; mask by position, not by id.
-            if any(pad_lengths):
+            # exactly its right-pad tokens; mask by position, not by id. With n
+            # left pads, the first n labels are pads or the first real token,
+            # which has no real token before it to predict it from.
+            if any(pad_lengths) or any(left_pad_lengths):
                 # An all-padding row loses one padding label in the shift too.
+                row_lengths = [
+                    pad_to_length if pad_to_length is not None else len(row)
+                    for row in token_lists
+                ]
                 label_pad_lengths = [
-                    n
-                    - int(
-                        n > 0
-                        and n
-                        == (pad_to_length if pad_to_length is not None else len(row))
-                    )
-                    for n, row in zip(pad_lengths, token_lists)
+                    n - int(n > 0 and n == length)
+                    for n, length in zip(pad_lengths, row_lengths)
+                ]
+                label_lead_lengths = [
+                    n - int(n > 0 and n == length)
+                    for n, length in zip(left_pad_lengths, row_lengths)
                 ]
                 labels = _mask_padding_labels(
-                    labels, label_pad_lengths, ignore_index, framework
+                    labels,
+                    label_pad_lengths,
+                    ignore_index,
+                    framework,
+                    left_pad_lengths=label_lead_lengths,
                 )
             result["labels"] = labels
         else:

@@ -83,8 +83,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     scheduled share goes to the datasets that still have records, so every
     record is read once. A redistributing dataset the schedule holds at
     weight 0 is never read while it is there; the source raises rather than
-    stop with records left in it. ``len()`` and ``total_samples`` are
-    undefined, because the length depends on the schedule.
+    stop with records left in it. The schedule determines the length, so
+    ``len()`` is undefined. ``total_samples`` returns infinity for an
+    unbounded source and is otherwise unavailable.
 
     Checkpoints store the schedule's configuration (for a step plan, also the
     layout it was compiled for); restoring one requires a work source built

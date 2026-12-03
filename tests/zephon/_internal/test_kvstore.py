@@ -1,3 +1,6 @@
+from datetime import timedelta
+from unittest.mock import Mock, call
+
 import pytest
 
 from tests.helpers.kvstore import InMemoryKVStore
@@ -15,6 +18,25 @@ def test_polling_wait_checks_readiness_without_budget() -> None:
     store.set("ready", b"1")
     assert store.wait(["ready"], 0)
     assert not store.wait(["ready", "missing"], 0)
+
+
+@pytest.mark.parametrize("key_present", [False, True])
+def test_torch_store_wait_rechecks_after_native_timeout(
+    monkeypatch: pytest.MonkeyPatch, key_present: bool
+) -> None:
+    dist = pytest.importorskip("torch.distributed")
+    client = Mock(spec=["wait", "check"])
+    client.wait.side_effect = dist.DistStoreError("wait timed out")
+    client.check.return_value = key_present
+    store = TorchKVStore(timeout_s=5.0)
+    monkeypatch.setattr(store, "_client", lambda: client)
+
+    keys = ["ready", "pending"]
+    assert store.wait(keys, 0.05) is key_present
+    assert client.mock_calls == [
+        call.wait(keys, timedelta(milliseconds=50)),
+        call.check(keys),
+    ]
 
 
 def test_torch_store_uri_parsing(monkeypatch: pytest.MonkeyPatch) -> None:

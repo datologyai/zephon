@@ -121,7 +121,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import optree
 
-from zephon._internal.stream import LazyPayload
+from zephon._internal.stream import LazyPayload, resolve_lazy_payloads
 from zephon._internal.utils.shm import is_shm_error, wait_for_shm_space
 from zephon.types import (
     SampleBatch,
@@ -135,7 +135,7 @@ from zephon.types import (
 try:
     from numpy.lib.array_utils import byte_bounds as _byte_bounds
 except ImportError:
-    from numpy import byte_bounds as _byte_bounds
+    from numpy import byte_bounds as _byte_bounds  # ty: ignore[missing-module-member]
 
 
 # ---------------------------------------------------------------------------
@@ -620,9 +620,11 @@ def _struct_info(cls: type) -> tuple[str, ...]:
     if dataclasses.is_dataclass(cls):
         names = tuple(f.name for f in dataclasses.fields(cls) if f.init)
     elif hasattr(cls, "model_fields"):
-        names = tuple(cls.model_fields.keys())
+        model_fields: Any = getattr(cls, "model_fields")
+        names = tuple(model_fields.keys())
     else:
-        names = tuple(a.name for a in cls.__attrs_attrs__)
+        attrs_fields: Any = getattr(cls, "__attrs_attrs__")
+        names = tuple(a.name for a in attrs_fields)
     _struct_info_cache[cls] = names
     return names
 
@@ -719,7 +721,7 @@ class _ShmBytes312:
         if view is None:
             # Memoryview validates byte ranges and slice lengths without NumPy
             # broadcasting or integer coercion. Cache it only when used.
-            self._write_view = view = memoryview(self._np_view)
+            self._write_view = view = memoryview(cast(Any, self._np_view))
         try:
             view[key] = value
         except (TypeError, ValueError):
@@ -739,7 +741,7 @@ class _ShmBytes312:
         return bytes(self._np_view).decode(encoding, errors)
 
     def __buffer__(self, flags: int) -> memoryview:  # type: ignore[override]
-        return self._np_view.__buffer__(flags)
+        return cast(Any, self._np_view).__buffer__(flags)
 
 
 def _rebuild_shm_bytes(buffer: Any, offset: int, length: int) -> _ShmBytes312:
@@ -786,6 +788,7 @@ _ShmBytes = _make_shm_bytes_class(sys.version_info[:3])
 # pytree-based leaf collection
 # ---------------------------------------------------------------------------
 _PRIMITIVE_TYPES = (int, float, str, bool, type(None))
+_PRIMITIVE_TYPE_SET = frozenset(_PRIMITIVE_TYPES)
 
 
 def _is_leaf(obj: Any) -> bool:
@@ -980,10 +983,17 @@ class _BufferPayload:
         raise RuntimeError("Buffer payload was serialized before preparation finished")
 
 
-def _inline_buffer(source: Any, slot: Any, shared: bool) -> Any:
+def _inline_buffer(
+    source: Any, slot: Any, shared: bool, *, copy_shared: bool = False
+) -> Any:
     if isinstance(slot, _TensorSlot):
+        if shared and copy_shared:
+            source = source.detach().clone().requires_grad_(source.requires_grad)
         return _InlineTensor(source)
     if isinstance(slot, _NdarraySlot) and (shared or not source.flags.writeable):
+        if shared and copy_shared:
+            copy = source.copy()
+            return copy if slot.writable else _InlineNumpy(copy, writable=False)
         return _InlineNumpy(source)
     if isinstance(source, memoryview):
         return source.tobytes() if source.readonly else bytearray(source)
@@ -1031,23 +1041,18 @@ class _PayloadPreparation:
         self._needs_payload_replacement = False
         self._record_payloads: list[tuple[SampleRecord, Any]] = []
 
-    @classmethod
-    def collect(
-        cls, items: list[StreamItem], policy: PayloadMemoryPolicy
-    ) -> _PayloadPreparation:
+    def collect_items(self, items: list[StreamItem]) -> None:
         """Collect candidates and record descriptions without replacing payloads."""
-        preparation = cls(policy)
         for item in items:
             if isinstance(item, SampleRecord):
-                preparation._record_payloads.append(
-                    (item, preparation._collect_record_payload(item.payload))
+                self._record_payloads.append(
+                    (item, self._collect_record_payload(item.payload))
                 )
             elif isinstance(item, SampleBatch):
                 for record in item.records:
-                    preparation._record_payloads.append(
-                        (record, preparation._collect_record_payload(record.payload))
+                    self._record_payloads.append(
+                        (record, self._collect_record_payload(record.payload))
                     )
-        return preparation
 
     def prepare_destinations(self) -> dict[str, Any]:
         """Select backing, validate fresh values, then allocate each final group.
@@ -1546,8 +1551,9 @@ def _reconstruct_struct(slot: _StructSlot, fields_dict: dict[str, Any]) -> Any:
     """Rebuild a structured object from its ``_StructSlot`` and resolved fields."""
     cls = slot.cls
     # Pydantic: bypass validators via model_construct.
-    if hasattr(cls, "model_construct"):
-        return cls.model_construct(**fields_dict)
+    model_construct: Any = getattr(cls, "model_construct", None)
+    if model_construct is not None:
+        return model_construct(**fields_dict)
     return cls(**fields_dict)
 
 
@@ -1670,7 +1676,8 @@ def prepare_microbatch(
     """
     if _get_torch() is None:
         return MicrobatchEnvelope(items, {})
-    preparation = _PayloadPreparation.collect(items, policy)
+    preparation = _PayloadPreparation(policy)
+    preparation.collect_items(items)
     buffers = preparation.prepare_destinations()
     preparation.replace_record_payloads()
     return MicrobatchEnvelope(items, buffers)
@@ -1697,3 +1704,219 @@ def _reconstruct_microbatch_lazy(
             for rec in item.records:
                 rec.payload = bind(rec.payload)
     return skeleton
+
+
+@dataclass(slots=True)
+class _OwnedSequenceSlot(_LeafDescriptor):
+    """An opaque sequence with deferred replacements at specific indices."""
+
+    items: list[Any]
+    deferred: list[int]
+    as_tuple: bool
+
+    def __reduce__(self) -> tuple:
+        return type(self), (self.items, self.deferred, self.as_tuple)
+
+    def nbytes(self, buffers: dict[str, Any]) -> int:
+        return _slots_nbytes(self.items, buffers)
+
+    def restore(self, buffers: dict[str, Any]) -> Any:
+        items = self.items.copy()
+        for index in self.deferred:
+            value = items[index]
+            items[index] = (
+                value.restore(buffers)
+                if isinstance(value, _LeafDescriptor)
+                else value.resolve_payload()
+            )
+        return tuple(items) if self.as_tuple else items
+
+
+class _InputOwnershipPreparation(_PayloadPreparation):
+    """Copy shared leaves while keeping the payload's structure deferred."""
+
+    def __init__(self, *, copy_tensor_slots_as_bytes: bool) -> None:
+        super().__init__(DEFAULT_PAYLOAD_MEMORY_POLICY)
+        self._copy_tensor_slots_as_bytes = copy_tensor_slots_as_bytes
+        self._source_buffers: dict[str, Any] = {}
+        self._byte_views: dict[int, tuple[np.ndarray, int]] = {}
+        self._open_sequences: dict[int, bool] | None = None
+
+    def _collect_record_payload(self, payload: Any) -> Any:
+        already_changed = self._needs_payload_replacement
+        self._needs_payload_replacement = False
+        if isinstance(payload, ShmLazyPayload):
+            self._source_buffers = payload._buffers
+            prepared = _FlatSkeleton(
+                [self._collect_leaf(slot) for slot in payload._slots], payload._spec
+            )
+        elif isinstance(payload, _ShmLeafPayload):
+            self._source_buffers = payload._buffers
+            prepared = self._collect_leaf(payload._descriptor)
+        else:
+            prepared = super()._collect_record_payload(payload)
+        changed = self._needs_payload_replacement
+        self._needs_payload_replacement = already_changed or changed
+        self._source_buffers = {}
+        if not changed:
+            return payload
+        return (
+            prepared.bind({}) if isinstance(prepared, _PayloadDescriptor) else prepared
+        )
+
+    def _collect_leaf(self, leaf: Any) -> Any:
+        if type(leaf) in _PRIMITIVE_TYPES:
+            return leaf
+        if isinstance(leaf, _StructSlot):
+            inner = leaf.inner_skeleton
+            return _StructSlot(
+                leaf.cls,
+                _FlatSkeleton(
+                    [self._collect_leaf(slot) for slot in inner.slots], inner.spec
+                ),
+            )
+        if isinstance(leaf, _LeafDescriptor):
+            if not leaf.buffer_keys():
+                return leaf
+            # Lists and legacy byte wrappers already copy during restoration.
+            self._needs_payload_replacement = True
+            if self._copy_tensor_slots_as_bytes and isinstance(leaf, _TensorSlot):
+                buffer = self._source_buffers.get(leaf.buffer_key or leaf.dtype_key)
+                if buffer is not None:
+                    # Slots index dense one-dimensional transport buffers. Copy
+                    # directly into the bytes the worker will unpickle.
+                    key = id(buffer)
+                    entry = self._byte_views.get(key)
+                    if entry is None:
+                        entry = (
+                            buffer.view(_get_torch().uint8).numpy(),
+                            buffer.element_size(),
+                        )
+                        self._byte_views[key] = entry
+                    view, width = entry
+                    start = leaf.offset * width
+                    end = start + _numel(leaf.shape) * width
+                    return _InlineTensorData(
+                        view[start:end].tobytes(),
+                        buffer.dtype,
+                        leaf.shape,
+                        leaf.requires_grad,
+                    )
+            return _inline_buffer(
+                leaf.restore(self._source_buffers), leaf, shared=True, copy_shared=True
+            )
+        if isinstance(leaf, np.ndarray):
+            # The NumPy reducer can forward dtypes that cannot be coalesced
+            # into a Torch buffer, including structured and datetime arrays.
+            if _shared_numpy_storage(leaf) is not None:
+                self._needs_payload_replacement = True
+                copy = leaf.copy()
+                return (
+                    copy if leaf.flags.writeable else _InlineNumpy(copy, writable=False)
+                )
+            return leaf
+        leaf_type = type(leaf)
+        if leaf_type is list or leaf_type is tuple:
+            # A scalar at each end is enough for transport to leave a sequence
+            # opaque. At retention time, check for shared values in the middle.
+            if _PRIMITIVE_TYPE_SET.issuperset(map(type, leaf)):
+                return leaf
+            return self._collect_opaque_sequence(leaf)
+        if _is_struct(leaf):
+            already_changed = self._needs_payload_replacement
+            self._needs_payload_replacement = False
+            prepared = super()._collect_leaf(leaf)
+            if self._needs_payload_replacement:
+                return prepared
+            self._needs_payload_replacement = already_changed
+            return leaf
+        value = _describe_buffer(leaf)
+        if value is None or not value.source_is_shared:
+            return leaf
+        self._needs_payload_replacement = True
+        return _inline_buffer(leaf, value.slot, shared=True, copy_shared=True)
+
+    def _collect_opaque_sequence(self, sequence: list[Any] | tuple[Any, ...]) -> Any:
+        open_sequences = self._open_sequences
+        if open_sequences is None:
+            open_sequences = self._open_sequences = {}
+        identity = id(sequence)
+        if identity in open_sequences:
+            # Optree works with trees. Preserve a cyclic sequence as supplied.
+            open_sequences[identity] = True
+            return sequence
+
+        # Visit only non-scalar children. Copy the sequence once, on the first
+        # replacement, and record just the indices that the worker must resolve.
+        already_changed = self._needs_payload_replacement
+        items: list[Any] | None = None
+        deferred: list[int] = []
+        open_sequences[identity] = False
+        try:
+            for index, item_type in enumerate(map(type, sequence)):
+                if item_type in _PRIMITIVE_TYPE_SET:
+                    continue
+                value = sequence[index]
+                if isinstance(value, dict):
+                    self._needs_payload_replacement = False
+                    tree = self._collect_tree(value)
+                    if not self._needs_payload_replacement:
+                        continue
+                    replacement = tree.bind({})
+                else:
+                    replacement = self._collect_leaf(value)
+                    if replacement is value:
+                        continue
+                if items is None:
+                    items = list(sequence)
+                items[index] = replacement
+                if isinstance(replacement, (_LeafDescriptor, LazyPayload)):
+                    deferred.append(index)
+        finally:
+            cyclic = open_sequences.pop(identity)
+        if items is None or cyclic:
+            self._needs_payload_replacement = already_changed
+            return sequence
+        self._needs_payload_replacement = True
+        as_tuple = type(sequence) is tuple
+        if deferred:
+            return _OwnedSequenceSlot(items, deferred, as_tuple)
+        return tuple(items) if as_tuple else items
+
+
+def own_shared_payloads(
+    items: list[Any], *, for_process_queue: bool = True, reads_payload: bool = False
+) -> None:
+    """Detach supported shared inputs before an accumulator retains them.
+
+    Copy shared leaves independently, including forwarded storage, just as fresh
+    transport preparation does; overlapping leaf aliases are not preserved.
+    Private payloads and unsupported values remain unchanged. Collection finishes
+    before replacement so a failed copy leaves every input record intact.
+
+    With ``for_process_queue=False``, leave ordinary private arrays and tensors
+    on the records. A thread gets the tensor object directly, with its dtype
+    and shape already on the tensor.
+
+    With ``for_process_queue=True`` and a metadata-only accumulator, keep
+    copied tensors in the inline format. A coalesced tensor is copied directly
+    to bytes with its dtype and shape alongside them. The worker builds the
+    tensor after dequeue, so Torch's reducer cannot move it back into SHM
+    during dispatch. If the accumulator reads payloads, the runner builds the
+    tensor before ``push_many()``.
+    """
+    if _get_torch() is None:
+        return
+    preparation = _InputOwnershipPreparation(
+        copy_tensor_slots_as_bytes=for_process_queue and not reads_payload
+    )
+    preparation.collect_items(items)
+    preparation.replace_record_payloads()
+    if not for_process_queue:
+        resolve_lazy_payloads(
+            [
+                record
+                for record, _ in preparation._record_payloads
+                if isinstance(record.payload, (ShmLazyPayload, _ShmLeafPayload))
+            ]
+        )
