@@ -10,7 +10,6 @@ from typing import Any, Literal, Protocol
 from zephon.io.dataset import Dataset
 from zephon.work.base import WorkSource
 from zephon.work.curriculum import MixtureSchedule, StepMixturePlan, _list_blended
-from zephon.work.mixture import MixtureSpec
 from zephon.work.static_mixture import (
     _STOP_AFTER_PASSES_UNSET,
     ShuffleBlockSpec,
@@ -89,9 +88,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         # repeat guard checked and the checkpoint stored.
         if type(schedule) is StepMixturePlan:
             schedule.validate_for(names)
-            # Placeholder weights: the compiled plan replaces them from the
-            # first chunk and is checked for liveness when it is compiled.
             peaks = schedule.peak_proportions
+            # Step 0's mixture until the first chunk installs compiled round 0;
+            # the compiled plan is checked for liveness when it is compiled.
+            initial = dict(
+                zip(schedule.component_names, schedule._curriculum.mixture_at(0))
+            )
         elif type(schedule) is MixtureSchedule:
             if set(schedule.component_names) != set(names):
                 raise ValueError(
@@ -99,8 +101,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     f"names. work_source={names}, "
                     f"schedule={schedule.component_names}"
                 )
-            # Peak shares only seed the config; the first chunk installs round 0.
             peaks = {name: schedule.max_weight(name) for name in names}
+            initial = schedule.weights_at(0)
         else:
             raise TypeError(
                 "schedule must be a MixtureSchedule or StepMixturePlan, got "
@@ -122,7 +124,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         self._final_mixture_checked = False
         super().__init__(
             datasets,
-            MixtureSpec(peaks),
+            initial,
             chunk_size=chunk_size,
             seed=seed,
             shuffle_shards=shuffle_shards,
@@ -135,6 +137,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             lane_assignment=lane_assignment,
         )
 
+    @property
     def _has_schedule(self) -> bool:
         return True
 
@@ -288,6 +291,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         # the target that downstream EnsureMixture enforces.
         return dict(self._strategy._active_weights(self._cursors))
 
+    @property
     def _schedule_config(self) -> dict[str, Any]:
         curriculum = self._curriculum
         if isinstance(curriculum, MixtureSchedule):

@@ -5736,3 +5736,29 @@ def test_pre_v6_checkpoint_resumes_onto_its_original_stream(mode: str) -> None:
 
     assert resumed == golden["next"]
     assert restored.state_dict()["_legacy_repeat_skip_tail"] is True
+
+
+def test_v6_checkpoint_resumes_onto_its_original_stream() -> None:
+    # Recorded by v6 allocators just after c's only sample: c retires with
+    # fractional debt, which restarts all rounding, so b comes next.
+    golden = json.loads(
+        Path(__file__).with_name("golden_static_mixture_v6.json").read_text()
+    )
+    restored = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
+            for name, size in (("a", 4), ("b", 5), ("c", 1))
+        ],
+        {"a": 1.0, "b": 2.0, "c": 2.0},
+        chunk_size=1,
+        seed=3,
+        exhausted_policy="redistribute",
+    ).clone_for_lane(0, 1)
+    restored.load_state_dict(golden["state"])
+
+    resumed = [
+        {k: [list(s) for s in v] for k, v in sorted(chunk.components.items())}
+        for chunk in iter(restored.next_chunk, None)
+    ]
+
+    assert resumed == golden["next"]

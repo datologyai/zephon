@@ -500,6 +500,7 @@ class WorkSource(ABC):
         """
         del canonical_replicas, global_batch_size
 
+    @property
     def _has_schedule(self) -> bool:
         """Whether a curriculum schedule drives this source's per-chunk mixture."""
         return False
