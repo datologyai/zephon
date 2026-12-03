@@ -155,6 +155,7 @@ class _RecordOps:
         indexable: bool = False,
         batch_shape_sensitive: bool = False,
         requires_serial_state: bool = False,
+        preserves_records: bool | None = None,
     ) -> _RecordOpsT: ...
 
     @_mutates_graph
@@ -175,6 +176,7 @@ class _RecordOps:
         indexable: Optional[bool] = None,
         batch_shape_sensitive: Optional[bool] = None,
         requires_serial_state: Optional[bool] = None,
+        preserves_records: Optional[bool] = None,
     ) -> _RecordOpsT:
         """Append a custom operator — two forms.
 
@@ -279,6 +281,11 @@ class _RecordOps:
                 across parallel worker instances. In deterministic mode
                 the planner pins ``parallelism=1`` for ops with this
                 trait.
+            preserves_records: Kwargs form. Set True when every input record's
+                identity leaves the op exactly once (no filtering,
+                duplication, splitting, or merging), False when it may not.
+                An optimizer-step curriculum (``StepMixturePlan``) runs only
+                pipelines whose ops all declare True. Default None (unknown).
 
         Returns:
             Self for method chaining.
@@ -331,6 +338,7 @@ class _RecordOps:
                     ("indexable", indexable),
                     ("batch_shape_sensitive", batch_shape_sensitive),
                     ("requires_serial_state", requires_serial_state),
+                    ("preserves_records", preserves_records),
                 )
                 if val is not None
             ]
@@ -388,6 +396,7 @@ class _RecordOps:
                 requires_serial_state=(
                     False if requires_serial_state is None else requires_serial_state
                 ),
+                preserves_records=preserves_records,
             ),
         )
         self._attach(

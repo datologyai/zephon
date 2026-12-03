@@ -325,6 +325,8 @@ class Engine:
             output_batch_size=self._plan.batch_size_hint,
             preserves_cursor_order=self._preserves_cursor_order,
             global_batch_size=self._opts.global_batch_size,
+            records_changed_by=self._plan.records_changed_by,
+            records_undeclared_by=self._plan.records_undeclared_by,
         )
         work._bind_execution_layout(
             canonical_replicas=self._world.canonical_replicas,

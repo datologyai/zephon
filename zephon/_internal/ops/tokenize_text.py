@@ -430,6 +430,7 @@ class TokenizeText(TokenizeBase):
             batch_shape_sensitive=pads_to_batch,
             indexable=True,
             preserves_cursor_order=True,
+            preserves_records=not self.split_long_samples,
             parallelism=4,
         )
 

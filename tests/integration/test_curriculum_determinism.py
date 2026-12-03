@@ -154,7 +154,7 @@ def _with_tokens(payload: Any) -> Any:
 
 
 def _racy_map(pipe: Pipeline) -> Pipeline:
-    return pipe.map_transform(_jitter, parallelism=8)
+    return pipe.map_transform(_jitter, drop_none=False, parallelism=8)
 
 
 def _build(
@@ -376,7 +376,9 @@ def test_stream_is_independent_of_execution_config(
         _build(
             api,
             options=options,
-            ops=lambda p: _racy_map(p).map_transform(_jitter, parallelism=3),
+            ops=lambda p: _racy_map(p).map_transform(
+                _jitter, drop_none=False, parallelism=3
+            ),
         ),
         RECORDS_TO_CONSUME,
         consumer_sleep_s=consumer_sleep_s,
@@ -613,11 +615,6 @@ def _pack_flush_every(k: int) -> dict[str, Any]:
             "step_ramps",
             {"work_kwargs": {"lane_assignment": "modulo"}},
             id="step-modulo",
-        ),
-        pytest.param(
-            "step_phases",
-            {"ops": lambda p: p.map_transform(_drop_every_fifth, parallelism=8)},
-            id="step-filter",
         ),
         *(
             pytest.param(

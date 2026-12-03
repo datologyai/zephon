@@ -140,10 +140,15 @@ Zephon checks these when the pipeline starts:
   records from a later phase before the current optimizer step is complete.
 - **Records stay in order.** `shuffle`, `ensure_mixture`, `pack_sequences`, and
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
+- **One record per training example.** Every operator must declare
+  `preserves_records=True`, so these are rejected: `map_transform` unless
+  `drop_none=False`, `map_batch` unless `preserves_records=True` and `drop_none=False`,
+  `tokenize_chat`, `tokenize(split_long_samples=True)`, `expand_chat`,
+  `stateful_transform`, and custom operators that do not declare it. The error names each operator and says whether it
+  can change records or does not declare.
 
-Dropped records are not detected yet: a `map_transform` that returns `None`, or a
-`map_batch` that changes the batch size, shifts every later breakpoint without an error.
-Packed pipelines cannot use step plans; attach a chunk-round `MixtureSchedule` instead.
+A dropped record would shift every later breakpoint, so filter before loading the
+dataset, or use a chunk-round `MixtureSchedule`.
 
 ## Schedules in chunk rounds
 

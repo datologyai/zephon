@@ -19,6 +19,15 @@ class OpTraits:
     transforms, non-reordering filters) or ``False`` (reorders, shuffles,
     packs) call.
 
+    ``preserves_records`` — whether every input record's identity leaves the
+    operator exactly once, in batches or not. Order is
+    ``preserves_cursor_order``'s concern, so a shuffle preserves records, and
+    so does a batcher that drops only the partial batch at the end of the
+    stream.
+    ``False`` means the operator can drop, duplicate, split, or merge records;
+    ``None`` (the default) means the author has not said. A
+    ``StepMixturePlan`` refuses to start unless every operator says ``True``.
+
     ``calibration_replayable`` — set True if processing each fetched record
     independently produces the same output payloads and record counts as normal
     execution, including which records are dropped. Otherwise leave False
@@ -58,6 +67,7 @@ class OpTraits:
 
     indexable: bool = True
     preserves_cursor_order: bool
+    preserves_records: bool | None = None
     calibration_replayable: bool = False
     parallelism: int = 1
     batch_shape_sensitive: bool = False

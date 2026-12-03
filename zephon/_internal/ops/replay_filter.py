@@ -47,6 +47,7 @@ class ReplayFilter(BaseOp):
         return OpTraits(
             indexable=True,
             preserves_cursor_order=True,
+            preserves_records=True,
             batch_shape_sensitive=False,
         )
 

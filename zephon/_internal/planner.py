@@ -93,6 +93,8 @@ class Planner:
 
         indexable = True
         preserves_cursor_order = True
+        records_changed_by: list[str] = []
+        records_undeclared_by: list[str] = []
         for stage in stages:
             for nd in stage.nodes:
                 traits = nd.op.traits()
@@ -100,6 +102,10 @@ class Planner:
                 preserves_cursor_order = (
                     preserves_cursor_order and traits.preserves_cursor_order
                 )
+                if traits.preserves_records is False:
+                    records_changed_by.append(nd.name)
+                elif traits.preserves_records is None:
+                    records_undeclared_by.append(nd.name)
 
         batch_size_hint = None
         for stage in stages:
@@ -119,6 +125,8 @@ class Planner:
             indexable=indexable,
             preserves_cursor_order=preserves_cursor_order,
             batch_size_hint=batch_size_hint,
+            records_changed_by=tuple(records_changed_by),
+            records_undeclared_by=tuple(records_undeclared_by),
         )
 
     @staticmethod

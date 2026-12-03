@@ -191,6 +191,9 @@ Configuring `traits` is essential to get the operator to work the way you want i
 - `indexable` says whether the pipeline can be accessed by position (à la PyTorch
   map-style dataset).
 - `parallelism` notes the preference for how many workers should be given to the operator.
+- `preserves_records` says every record's identity leaves your operator exactly once.
+  `StepMixturePlan` refuses to start unless every operator sets it to `True`; leave it
+  unset if unsure.
 - `requires_serial_state` causes the operator to run with parallelism 1 in deterministic
   mode.
 - `retains_inputs` is handy if your accumulator holds on to records for a while.

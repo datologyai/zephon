@@ -2445,6 +2445,18 @@ def test_special_tokens_mode_values() -> None:
     }
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_only_splitting_breaks_preserves_records(split: bool) -> None:
+    op = TokenizeText(
+        tokenizer=None,
+        tokenizer_id="__fallback__",
+        field="text",
+        split_long_samples=split,
+        max_length=8,
+    )
+    assert op.traits().preserves_records is not split
+
+
 @pytest.mark.parametrize(
     ("kwargs", "pads_to_batch"),
     [

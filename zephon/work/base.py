@@ -485,12 +485,15 @@ class WorkSource(ABC):
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
     ) -> None:
         """Reject a pipeline this source cannot run under.
 
         The engine calls this for every pipeline, before binding the layout.
         """
         del deterministic, output_batch_size, preserves_cursor_order, global_batch_size
+        del records_changed_by, records_undeclared_by
 
     def _bind_execution_layout(
         self, *, canonical_replicas: int, global_batch_size: int | None

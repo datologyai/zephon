@@ -16,7 +16,10 @@ class Materialize(BaseOp):
 
     def traits(self) -> OpTraits:
         return OpTraits(
-            calibration_replayable=True, indexable=False, preserves_cursor_order=True
+            calibration_replayable=True,
+            indexable=False,
+            preserves_cursor_order=True,
+            preserves_records=True,
         )
 
     def accumulator(

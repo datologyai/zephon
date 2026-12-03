@@ -188,6 +188,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
     ) -> None:
         if not isinstance(self._curriculum, StepMixturePlan):
             return
@@ -206,6 +208,25 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "StepMixturePlan requires a cursor-order-preserving pipeline; "
                 "remove shuffle, ensure_mixture, pack_sequences, or other "
                 "reordering operators"
+            )
+        # Steps are mapped to source records by count, so one dropped or
+        # added record shifts every later transition.
+        if records_changed_by:
+            raise ValueError(
+                "StepMixturePlan requires one source record per training example, "
+                "but these operators can drop, duplicate, split, or merge records: "
+                f"{list(records_changed_by)}. Filter the dataset before loading, "
+                "pass drop_none=False to map_transform, or use a chunk-round "
+                "MixtureSchedule."
+            )
+        if records_undeclared_by:
+            raise ValueError(
+                "StepMixturePlan requires one source record per training example, "
+                "but these operators do not declare whether they keep every "
+                f"record: {list(records_undeclared_by)}. Declare "
+                "preserves_records=True in OpTraits or add_op for operators that "
+                "keep every record. For map_batch, set preserves_records=True "
+                "and drop_none=False."
             )
         if output_batch_size is None:
             raise ValueError("StepMixturePlan requires a pipeline that ends in batch()")
