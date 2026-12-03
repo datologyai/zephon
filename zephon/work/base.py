@@ -481,17 +481,18 @@ class WorkSource(ABC):
     def _validate_execution(
         self,
         *,
+        deterministic: bool,
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
-        records_changed_by: tuple[str, ...] = (),
-        records_undeclared_by: tuple[str, ...] = (),
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
     ) -> None:
         """Reject a pipeline this source cannot run under.
 
         The engine calls this for every pipeline, before binding the layout.
         """
-        del output_batch_size, preserves_cursor_order, global_batch_size
+        del deterministic, output_batch_size, preserves_cursor_order, global_batch_size
         del records_changed_by, records_undeclared_by
 
     def _bind_execution_layout(

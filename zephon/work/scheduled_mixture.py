@@ -71,8 +71,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     ``canonical_replicas`` is resolved, using
     ``Pipeline.options(global_batch_size=...)`` as records per step. A round
     that the plan splits at a breakpoint gives every lane a shorter chunk.
-    Every pipeline using the source must keep records in order, end in
-    ``batch()`` and set ``global_batch_size``.
+    Every pipeline using a step plan must keep ``deterministic=True``, preserve
+    record order, end in ``batch()`` and set ``global_batch_size``.
 
     Datasets, shuffling, exhaustion policies, token-denominated mixtures
     (``token_estimation``) and lane assignment work as in
@@ -372,14 +372,20 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _validate_execution(
         self,
         *,
+        deterministic: bool,
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
-        records_changed_by: tuple[str, ...] = (),
-        records_undeclared_by: tuple[str, ...] = (),
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
     ) -> None:
         if not isinstance(self._curriculum, StepMixturePlan):
             return
+        if not deterministic:
+            raise ValueError(
+                "StepMixturePlan requires deterministic=True so later phases "
+                "cannot overtake earlier ones during parallel execution."
+            )
         if global_batch_size is None:
             raise ValueError(
                 "A StepMixturePlan needs the trainer's global batch size: set "
@@ -406,8 +412,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 "StepMixturePlan requires one source record per training example, "
                 "but these operators do not declare whether they keep every "
                 f"record: {list(records_undeclared_by)}. Declare "
-                "preserves_records=True (OpTraits, add_op, or map_batch) on "
-                "operators that do."
+                "preserves_records=True in OpTraits or add_op for operators that "
+                "keep every record. For map_batch, set preserves_records=True "
+                "and drop_none=False."
             )
         if output_batch_size is None:
             raise ValueError("StepMixturePlan requires a pipeline that ends in batch()")

@@ -321,6 +321,7 @@ class Engine:
         if datasets_by_id := self._ctx["datasets_by_id"]:
             finalize_dataset_catalogs(datasets_by_id, opts.io_options)
         work._validate_execution(
+            deterministic=self._opts.deterministic,
             output_batch_size=self._plan.batch_size_hint,
             preserves_cursor_order=self._preserves_cursor_order,
             global_batch_size=self._opts.global_batch_size,
