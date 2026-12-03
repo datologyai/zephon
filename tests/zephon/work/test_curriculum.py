@@ -3,6 +3,7 @@
 
 import copy
 import functools
+import json
 import math
 import operator
 import pickle
@@ -661,7 +662,7 @@ def test_schedule_survives_checkpoint_resume() -> None:
 
     work_load = _two_dataset_work(200, chunk_size=10, schedule=_crossfade(10))
     ws_load = work_load.clone_for_lane(0, canonical_replicas=1)
-    ws_load.load_state_dict(state)
+    ws_load.load_state_dict(json.loads(json.dumps(state)))
 
     for _ in range(3):
         assert ws_load.next_chunk().components == ws_save.next_chunk().components
@@ -893,6 +894,7 @@ def test_schedule_to_dict_round_trip() -> None:
         }
     )
     blob = original.to_dict()
+    assert json.loads(json.dumps(blob)) == blob
     assert {name: s["type"] for name, s in blob["schedules"].items()} == {
         "alpha": "PiecewiseLinearSchedule",
         "beta": "PiecewiseConstantSchedule",
@@ -1121,6 +1123,7 @@ def test_curricula_round_trip_both_forms_at_version_1(build: Any, form: str) -> 
             schedules={"a": PiecewiseLinearSchedule([(0, 0.2), (40, 0.6)]), "b": 0.5}
         )
     payload = curriculum.to_dict()
+    assert json.loads(json.dumps(payload)) == payload
     assert payload["version"] == 1
     assert form in payload
     assert type(curriculum).from_dict(payload) == curriculum
@@ -1141,8 +1144,7 @@ def test_curriculum_from_dict_is_strict(cls: Any) -> None:
         cls.from_dict({**payload, "schedules": {"a": {"type": "ConstantSchedule"}}})
 
 
-def test_mixture_schedule_keeps_its_schedules_payload() -> None:
-    # Checkpoints store this payload: the schedules form must not change.
+def test_mixture_schedule_serializes_its_schedules() -> None:
     schedule = MixtureSchedule({"a": PiecewiseConstantSchedule([(0, 1.0)]), "b": 1.0})
     assert schedule.to_dict() == {
         "type": "MixtureSchedule",

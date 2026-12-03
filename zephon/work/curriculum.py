@@ -576,7 +576,7 @@ def _curriculum_from_payload(
 
 
 def _check_payload_fields(
-    state: Any, type_name: str, *, required: Iterable[str], optional: Iterable[str]
+    state: Any, type_name: str, *, required: Iterable[str]
 ) -> Mapping[str, Any]:
     """Check a versioned curriculum payload holding exactly one input form."""
     if not isinstance(state, Mapping):
@@ -593,7 +593,7 @@ def _check_payload_fields(
     if len(forms) != 1:
         raise ValueError(f"{type_name} payload needs exactly one of schedules, phases")
     required = {"type", "version", *required, *forms}
-    unknown = sorted(set(state) - required - set(optional))
+    unknown = sorted(set(state) - required)
     if unknown:
         raise ValueError(f"unknown {type_name} fields: {unknown}")
     missing = sorted(required - set(state))
@@ -675,9 +675,7 @@ class MixtureSchedule:
     @classmethod
     def from_dict(cls, state: Mapping[str, Any]) -> MixtureSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _check_payload_fields(
-            state, "MixtureSchedule", required=(), optional=()
-        )
+        payload = _check_payload_fields(state, "MixtureSchedule", required=())
         schedule = cls.__new__(cls)
         schedule._curriculum = _curriculum_from_payload(
             payload, owner="MixtureSchedule", unit="chunk round"
@@ -870,7 +868,6 @@ class StepMixturePlan:
             state,
             "StepMixturePlan",
             required=("total_steps", "on_misaligned_breakpoint"),
-            optional=(),
         )
         form = "phases" if "phases" in payload else "schedules"
         if form == "schedules":
