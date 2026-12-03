@@ -261,21 +261,17 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
-def _normalize(
-    raw: Sequence[float], *, order: Sequence[int], position: int, unit: str
-) -> tuple[float, ...]:
-    # Left to right in ``order`` (component names sorted), exactly as a compiled
-    # step plan sums its rows, so both units give the same mixture bit for bit.
-    # sum() compensates from Python 3.12 on and numpy sums pairwise.
-    total = 0.0
-    for index in order:
-        total += raw[index]
-    if not math.isfinite(total) or total <= 0.0:
-        raise ValueError(
-            f"mixture weights at {unit} position {position} must have a positive "
-            f"finite total, got {total}"
-        )
-    return tuple(weight / total for weight in raw)
+def _normalized_shares(raw: Sequence[float], total: float) -> tuple[float, ...]:
+    """Round each share once, even when the total itself rounded."""
+    if math.fsum((*raw, -total)) == 0.0:
+        return tuple(weight / total for weight in raw)
+    # Binary floats have power-of-two denominators. Express all weights in
+    # the same units so integer division rounds the final proportion directly.
+    ratios = [weight.as_integer_ratio() for weight in raw]
+    bits = max(den.bit_length() for _, den in ratios)
+    units = [num << (bits - den.bit_length()) for num, den in ratios]
+    total_units = sum(units)
+    return tuple(weight / total_units for weight in units)
 
 
 _Mixture = tuple[float, ...]
@@ -314,6 +310,7 @@ class _Curriculum:
         init=False, compare=False, repr=False
     )
     _breakpoints: tuple[int, ...] = field(init=False, compare=False, repr=False)
+    endpoints: Mapping[int, _Mixture] = field(init=False, compare=False, repr=False)
     sum_order: tuple[int, ...] = field(init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -321,20 +318,35 @@ class _Curriculum:
         object.__setattr__(self, "_breakpoints", tuple(sorted(merged)))
         order = sorted(range(len(self.names)), key=self.names.__getitem__)
         object.__setattr__(self, "sum_order", tuple(order))
-        held, ranges, reached = self._scan_segments()
+        held, ranges, endpoints = self._scan_segments()
+        object.__setattr__(self, "endpoints", endpoints)
         object.__setattr__(self, "held", held)
         object.__setattr__(self, "ranges", ranges)
-        object.__setattr__(self, "peaks", tuple(map(max, zip(*reached))))
-        varies = any(not _same_mixture(m, reached[0]) for m in reached)
+        object.__setattr__(self, "peaks", tuple(map(max, zip(*endpoints.values()))))
+        varies = any(not _same_mixture(m, endpoints[0]) for m in endpoints.values())
         object.__setattr__(self, "varies", varies)
 
-    def normalized_at(self, position: int) -> _Mixture:
-        return _normalize(
-            [schedule.value(position) for schedule in self.schedules],
-            order=self.sum_order,
-            position=position,
-            unit=self.unit,
-        )
+    def normalized_at(self, position: int, *, exact: bool = True) -> _Mixture:
+        raw = [schedule.value(position) for schedule in self.schedules]
+        if not exact:
+            # Interior rows use the same left-to-right sum as the compiler.
+            total = 0.0
+            for index in self.sum_order:
+                total += raw[index]
+            if 0.0 < total < math.inf:
+                return tuple(weight / total for weight in raw)
+        # Endpoints establish allocation bounds. Also check a nonfinite fast
+        # sum here: rounding can overflow even when the true total is finite.
+        try:
+            total = math.fsum(raw)
+        except OverflowError:
+            total = math.inf
+        if not math.isfinite(total) or total <= 0.0:
+            raise ValueError(
+                f"mixture weights at {self.unit} position {position} must have a "
+                f"positive finite total, got {total}"
+            )
+        return _normalized_shares(raw, total)
 
     def mixture_at(self, position: int) -> _Mixture:
         """The normalized mixture, bounded by its segment's ends."""
@@ -343,14 +355,16 @@ class _Curriculum:
         held = self.held.get(segment)
         if held is not None:
             return held
+        if position in self.endpoints:
+            return self.endpoints[position]
         # Each normalized weight is monotone across its segment, so it lies
         # between its values at the segment's ends. Clamping keeps rounding
         # from lifting a weight above its peak or moving one that is the same
         # at both ends.
         low, high = self.ranges[segment]
+        weights = self.normalized_at(position, exact=False)
         return tuple(
-            min(max(weight, lo), hi)
-            for weight, lo, hi in zip(self.normalized_at(position), low, high)
+            min(max(weight, lo), hi) for weight, lo, hi in zip(weights, low, high)
         )
 
     def breakpoints(self) -> tuple[int, ...]:
@@ -360,7 +374,7 @@ class _Curriculum:
     def _scan_segments(
         self,
     ) -> tuple[
-        dict[int, _Mixture], dict[int, tuple[_Mixture, _Mixture]], list[_Mixture]
+        dict[int, _Mixture], dict[int, tuple[_Mixture, _Mixture]], dict[int, _Mixture]
     ]:
         """Each segment's mixture at its ends, normalized once per position.
 
@@ -388,7 +402,7 @@ class _Curriculum:
             for position in schedule._positions[1:]
         }
         firsts = [self.normalized_at(start) for start in starts]
-        reached: list[_Mixture] = []
+        reached: dict[int, _Mixture] = {}
         held: dict[int, _Mixture] = {}
         ranges: dict[int, tuple[_Mixture, _Mixture]] = {}
         previous: _Mixture | None = None
@@ -404,15 +418,15 @@ class _Curriculum:
                     tuple(map(max, first, last)),
                 )
                 # A linear end is the next segment's start, reached there.
-                reached.append(first)
+                reached[start] = first
                 if before_jump:
-                    reached.append(last)
+                    reached[starts[index + 1] - 1] = last
                 previous = None
                 continue
             if previous is not None and _same_mixture(previous, first):
                 first = previous
             held[start] = previous = first
-            reached.append(first)
+            reached[start] = first
         return held, ranges, reached
 
     def to_payload(self) -> dict[str, Any]:
@@ -976,7 +990,10 @@ class StepMixturePlan:
         # config, not on mapping order.
         names = tuple(sorted(self._curriculum.names))
         mixtures = average_rounds(
-            names, layout, self._requested_pieces(names, samples_per_step, layout)
+            names,
+            layout,
+            self._requested_pieces(names, samples_per_step, layout),
+            samples_per_step=samples_per_step,
         )
         return CompiledStepPlan(layout, mixtures)
 
@@ -1022,19 +1039,28 @@ class StepMixturePlan:
                 raw = np.stack(
                     [_segment_values(s, left, block) for s in schedules], axis=1
                 )
-                # ``names`` is sorted, so this is _normalize's order.
+                # ``names`` is sorted, so this sums in curriculum.sum_order.
                 totals = raw[:, 0].copy()
-                for column in range(1, raw.shape[1]):
-                    totals += raw[:, column]
-                if not np.all(np.isfinite(totals)) or np.any(totals <= 0.0):
-                    raise ValueError(
-                        f"StepMixturePlan weights between steps {begin} and "
-                        f"{begin + len(block)} must have a positive finite total"
-                    )
+                with np.errstate(over="ignore"):
+                    for column in range(1, raw.shape[1]):
+                        totals += raw[:, column]
+                invalid = ~np.isfinite(totals) | (totals <= 0.0)
+                for i in np.flatnonzero(invalid):
+                    # Retry just this row using the scalar endpoint arithmetic.
+                    raw[i] = np.asarray(curriculum.normalized_at(int(block[i])))[order]
+                    totals[i] = 1.0
+                np.divide(raw, totals[:, None], out=raw)
+                mixtures = np.clip(raw, low, high, out=raw)
+                # Use the same precomputed endpoints as scalar queries. These
+                # are the positions that establish the allocation bounds.
+                for index in (0, -1):
+                    endpoint = curriculum.endpoints.get(int(block[index]))
+                    if endpoint is not None:
+                        mixtures[index] = np.asarray(endpoint)[order]
                 yield Pieces(
                     block * samples_per_step,
                     np.full(len(block), samples_per_step, dtype=np.int64),
-                    np.clip(raw / totals[:, None], low, high),
+                    mixtures,
                 )
         # Hold the final mixture through the round it starts in and one more.
         start = steps[-1] * samples_per_step

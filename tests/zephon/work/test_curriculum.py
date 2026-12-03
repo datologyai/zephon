@@ -243,6 +243,41 @@ def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
     assert schedule.max_weight("a") == 0.25
 
 
+@pytest.mark.parametrize("divisor", [1, 10, 13])
+def test_rescaling_a_ramp_preserves_its_integral_chunk_share(divisor: int) -> None:
+    schedules = {
+        name: PiecewiseLinearSchedule([(0, first / divisor), (20, last / divisor)])
+        for name, first, last in zip("abc", (1, 1, 8), (4, 33, 3))
+    }
+    schedule = MixtureSchedule(schedules)
+    assert schedule.max_weight("a") == 0.1
+    assert {schedule.weights_at(i)["a"] for i in range(21)} == {0.1}
+
+
+def test_exactly_proportional_weights_have_identical_peaks() -> None:
+    # Doubling a float is exact. Both triples have identical relative weights.
+    for unit in (1.0, 0.7):
+        schedule = MixtureSchedule({"a": unit, "b": 2 * unit, "c": 4 * unit})
+        assert schedule.max_weight("a") == 1 / 7
+        assert schedule.weights_at(0)["a"] == 1 / 7
+
+
+def test_round_queries_reuse_exact_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    schedules = {
+        name: PiecewiseLinearSchedule([(0, first / 13), (20, last / 13)])
+        for name, first, last in zip("abc", (1, 1, 8), (4, 33, 3))
+    }
+    schedule = MixtureSchedule(schedules)
+
+    def unexpected_normalization(*args: Any) -> None:
+        pytest.fail("exact normalization repeated after construction")
+
+    monkeypatch.setattr(
+        "zephon.work.curriculum._normalized_shares", unexpected_normalization
+    )
+    assert {schedule.weights_at(i)["a"] for i in range(22)} == {0.1}
+
+
 def test_a_tiny_positive_share_stays_positive() -> None:
     schedule = MixtureSchedule(
         {"a": PiecewiseLinearSchedule([(0, 0.0), (10, 1e-15)]), "b": 1.0}
@@ -1223,7 +1258,9 @@ def test_a_switch_to_a_tiny_positive_share_stays_positive() -> None:
         total_steps=16,
     )
     compiled = plan._compile(samples_per_step=1, chunk_size=4, canonical_replicas=1)
-    assert [compiled.weights_at(r)["a"] for r in range(4)] == [0.0, 0.0, 1e-16, 1e-16]
+    numerator, denominator = (1e-16).as_integer_ratio()
+    share = numerator / (denominator + numerator)
+    assert [compiled.weights_at(r)["a"] for r in range(4)] == [0.0, 0.0, share, share]
 
 
 def test_describe_explains_ramp_averaging_even_when_aligned() -> None:
@@ -1434,14 +1471,83 @@ def test_proportional_ramps_compile_to_one_mixture(
     ],
     ids=["two-ramps", "mixed", "phases", "one-share-constant"],
 )
-def test_step_plan_matches_schedule_when_one_step_is_one_round(
-    inputs: dict[str, Any],
+@pytest.mark.parametrize("rounds_per_step", [1, 3])
+def test_aligned_rounds_take_the_step_mixture(
+    inputs: dict[str, Any], rounds_per_step: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("zephon.work.curriculum._STEP_BLOCK", 2)
     schedule = MixtureSchedule(**inputs)
     plan = StepMixturePlan(**inputs, total_steps=12)
-    compiled = plan._compile(samples_per_step=5, chunk_size=5, canonical_replicas=1)
-    for chunk_round in range(14):
-        assert compiled.weights_at(chunk_round) == schedule.weights_at(chunk_round)
+    compiled = plan._compile(
+        samples_per_step=10 * rounds_per_step, chunk_size=5, canonical_replicas=2
+    )
+    expected = [
+        schedule.weights_at(r // rounds_per_step) for r in range(14 * rounds_per_step)
+    ]
+    assert [compiled.weights_at(r) for r in range(len(expected))] == expected
+    assert compiled.mixtures.change_rounds() == [
+        i for i, row in enumerate(expected) if i == 0 or row != expected[i - 1]
+    ]
+
+
+def test_finite_weight_total_can_overflow_left_to_right_addition() -> None:
+    largest = float.fromhex("0x1.fffffffffffffp+1023")
+    ulp = math.ulp(largest)
+    schedules = {
+        "a": math.nextafter(largest, 0.0),
+        "b": 0.51 * ulp,
+        "c": PiecewiseLinearSchedule([(0, 0.51 * ulp), (4, 0.65 * ulp)]),
+    }
+    schedule = MixtureSchedule(schedules)
+    plan = StepMixturePlan(schedules, total_steps=4)
+    compiled = plan._compile(samples_per_step=1, chunk_size=1, canonical_replicas=1)
+    for step in range(5):
+        weights = schedule.weights_at(step)
+        assert compiled.weights_at(step) == weights
+        assert all(weight > 0.0 for weight in weights.values())
+        assert math.fsum(weights.values()) == 1.0
+
+
+@pytest.mark.parametrize("divisor", [1, 10, 13])
+def test_rescaling_a_ramp_preserves_compiled_share_and_repeat_capacity(
+    divisor: int,
+) -> None:
+    schedules = {
+        name: PiecewiseLinearSchedule([(0, first / divisor), (20, last / divisor)])
+        for name, first, last in zip("abc", (1, 1, 8), (4, 33, 3))
+    }
+    schedule = MixtureSchedule(schedules)
+    compiled = StepMixturePlan(schedules, total_steps=20)._compile(
+        samples_per_step=10, chunk_size=10, canonical_replicas=1
+    )
+    assert compiled.max_weight("a") == 0.1
+    assert all(compiled.weights_at(i) == schedule.weights_at(i) for i in range(21))
+
+    # An integral share of one in a varying mixture may require two records.
+    source = ScheduledMixtureWorkSource(
+        [_make_dataset("a", 2), _make_dataset("b", 100), _make_dataset("c", 100)],
+        schedule,
+        chunk_size=10,
+        exhausted_policy="repeat",
+    )
+    lane = source.clone_for_lane(0, 1)
+    for _ in range(21):
+        assert _counts(lane.next_chunk())["a"] == 1
+
+
+@pytest.mark.parametrize("block_size", [2, 3, 4])
+def test_averaging_preserves_small_positive_weights(
+    block_size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Round 0 starts at 100% A. Round 1 contains tiny but positive shares
+    # at steps 2 and 3, in one block or on opposite sides of a block boundary.
+    monkeypatch.setattr("zephon.work.curriculum._STEP_BLOCK", block_size)
+    plan = StepMixturePlan(
+        {"a": 1.0, "b": PiecewiseLinearSchedule([(0, 0), (4, 4e16)])}, total_steps=4
+    )
+    compiled = plan._compile(samples_per_step=1, chunk_size=2, canonical_replicas=1)
+    expected = (1 / (1 + 2e16) + 1 / (1 + 3e16)) / 2
+    assert compiled.weights_at(1)["a"] == pytest.approx(expected, rel=1e-14, abs=0)
 
 
 def test_a_component_constant_across_an_averaged_breakpoint_stays_exact() -> None:
@@ -1475,6 +1581,7 @@ def test_phase_reads_the_weights_its_mixture_spec_validated() -> None:
     raw = {"a": 1.0, "b": 1.0}
     spec = MixtureSpec(raw)
     raw["a"] = 9.0
+    spec.normalized["a"] = 0.9
     assert MixtureSchedule(phases=[(0, spec)]).weights_at(0) == spec.normalized
 
 
@@ -1491,7 +1598,7 @@ def test_flat_linear_segment_compiles_as_a_hold() -> None:
 
 def test_rounds_inside_one_step_are_compiled_in_bulk() -> None:
     # 65536 records per step and 128 per round: 512 rounds per step. A
-    # 40,000-step ramp covers 20 million rounds but stores two rows per step.
+    # 40,000-step ramp covers 20 million rounds but needs at most one row per step.
     plan = StepMixturePlan(
         schedules={
             name: PiecewiseLinearSchedule([(0, 1.0 + i), (40_000, 8.0 - i)])
