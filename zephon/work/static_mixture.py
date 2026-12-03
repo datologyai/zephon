@@ -2290,7 +2290,7 @@ class _MixtureWorkSource(WorkSource):
     def __init__(
         self,
         datasets: list[Dataset],
-        mixture: MixtureSpec,
+        weights: Mapping[str, float],
         chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
@@ -2340,15 +2340,11 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        mixture_spec = mixture
-        mixture_spec.validate_for(component_order)
-
         self._dataset_ids: dict[str, int] = {}
         self._datasets_by_id: dict[int, Dataset] = {}
         self._cursors: dict[str, _DatasetCursor] = {}
-        self._weights: dict[str, float] = dict(
-            mixture_spec.normalized
-        )  # create an internal copy
+        # The normalized starting weights; a scheduled source may hold some at 0.
+        self._weights = {name: weights[name] for name in component_order}
         self._global_chunk_index = 0
         self._lane_assignment: str = lane_assignment
         # _perm_* memoize the current block's permutation (reshuffled once per block).
@@ -2861,7 +2857,7 @@ class _MixtureWorkSource(WorkSource):
             shuffle_block_size_spec=self._shuffle_block_size_spec,
             cursor_block_sizes=cursor_block_sizes,
             global_chunk_index=int(self._global_chunk_index),
-            weights=dict(cfg.weights),
+            weights=dict(self._strategy.weights),
             component_order=list(cfg.component_order),
             dataset_ids=dict(self._dataset_ids),
             cursor_states=cursor_states,
@@ -3146,9 +3142,11 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
                 "StaticMixtureWorkSource takes fixed weights; use "
                 "ScheduledMixtureWorkSource for a MixtureSchedule"
             )
+        spec = MixtureSpec(mixture) if isinstance(mixture, Mapping) else mixture
+        spec.validate_for(tuple(ds.name for ds in datasets))
         super().__init__(
             datasets,
-            MixtureSpec(mixture) if isinstance(mixture, Mapping) else mixture,
+            spec.normalized,
             chunk_size=chunk_size,
             seed=seed,
             shuffle_shards=shuffle_shards,

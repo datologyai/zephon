@@ -9,7 +9,6 @@ from typing import Any, Literal
 from zephon.io.dataset import Dataset
 from zephon.work.base import WorkSource
 from zephon.work.curriculum import MixtureSchedule
-from zephon.work.mixture import MixtureSpec
 from zephon.work.static_mixture import (
     _STOP_AFTER_PASSES_UNSET,
     ShuffleBlockSpec,
@@ -82,10 +81,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         self._schedule = schedule
         self._last_scheduled_round = -1
         self._final_mixture_checked = False
-        # Peak shares only seed the config; the first chunk installs round 0.
         super().__init__(
             datasets,
-            MixtureSpec({name: schedule.max_weight(name) for name in names}),
+            schedule.weights_at(0),
             chunk_size=chunk_size,
             seed=seed,
             shuffle_shards=shuffle_shards,

@@ -883,3 +883,22 @@ def test_static_source_points_schedules_to_the_scheduled_source() -> None:
             [_make_dataset("alpha", 10), _make_dataset("beta", 10)],
             cast(Any, _crossfade(4)),
         )
+
+
+def test_checkpoint_weights_are_the_installed_round() -> None:
+    schedule = MixtureSchedule(
+        {
+            "alpha": PiecewiseConstantSchedule([(0, 1.0), (1, 0.0)]),
+            "beta": PiecewiseConstantSchedule([(0, 0.0), (1, 1.0)]),
+        }
+    )
+    lane = _two_dataset_work(10, chunk_size=2, schedule=schedule).clone_for_lane(0, 1)
+    recorded = [lane.state_dict()["weights"]]
+    for _ in range(2):
+        lane.next_chunk()
+        recorded.append(lane.state_dict()["weights"])
+    assert recorded == [
+        {"alpha": 1.0, "beta": 0.0},
+        {"alpha": 1.0, "beta": 0.0},
+        {"alpha": 0.0, "beta": 1.0},
+    ]
