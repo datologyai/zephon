@@ -168,9 +168,8 @@ The schedule is fixed for the life of the work source. Lanes evaluate it when th
 a chunk, rounds ahead of the trainer and in their own processes, so a schedule that reacts
 to training could not produce a deterministic stream.
 
-`ensure_mixture()` without `mixture=` follows the scheduled mixture: each lane emits a
-round's records under that round's mixture before moving on to the next. Passing
-`mixture=` would replace the curriculum, so Zephon rejects it.
+`ensure_mixture()` follows the scheduled mixture round by round and rejects `mixture=`;
+see [Shuffling and maintaining mixtures](../pipelines/shuffling_and_maintaining_mixtures.md).
 
 ## Resuming, repetition, and stopping
 
