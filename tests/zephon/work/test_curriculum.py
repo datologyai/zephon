@@ -162,6 +162,53 @@ def test_max_weight_bounds_proportional_interpolations(
         )
 
 
+def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
+    # The total stays 4, so a's share is 0.25 throughout; normalizing round 2
+    # on its own gives 0.25000000000000006.
+    schedule = MixtureSchedule(
+        {
+            "a": 1.0,
+            "b": PhaseLinearSchedule([(0, 0.0), (5, 1.0)]),
+            "c": PhaseLinearSchedule([(0, 3.0), (5, 2.0)]),
+        }
+    )
+    assert {schedule.weights_at(r)["a"] for r in range(7)} == {0.25}
+    assert schedule.max_weight("a") == 0.25
+
+
+def test_a_tiny_positive_share_stays_positive() -> None:
+    schedule = MixtureSchedule(
+        {"a": PhaseLinearSchedule([(0, 0.0), (10, 1e-15)]), "b": 1.0}
+    )
+    assert all(schedule.weights_at(r)["a"] > 0.0 for r in range(1, 12))
+
+
+@pytest.mark.parametrize(
+    "a,evaluations",
+    [
+        (PhaseLinearSchedule([(0, 1), (5, 2), (10, 3), (15, 4)]), 4),
+        # Each jump also needs the round before it.
+        (PhaseConstantSchedule([(0, 1), (5, 2), (10, 3), (15, 4)]), 7),
+    ],
+    ids=["linear", "jumps"],
+)
+def test_construction_normalizes_each_scanned_position_once(
+    a: PhaseLinearSchedule | PhaseConstantSchedule,
+    evaluations: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    positions: list[int] = []
+    normalized_at = MixtureSchedule._normalized_at
+
+    def counting(self: MixtureSchedule, position: int) -> tuple[float, ...]:
+        positions.append(position)
+        return normalized_at(self, position)
+
+    monkeypatch.setattr(MixtureSchedule, "_normalized_at", counting)
+    MixtureSchedule({"a": a, "b": 1.0})
+    assert len(positions) == len(set(positions)) == evaluations
+
+
 @pytest.mark.parametrize(
     "components,position",
     [

@@ -237,6 +237,8 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
+_Mixture = tuple[float, ...]
+
 # Relative tolerance for treating a segment's mixture as constant. Proportional
 # interpolations (1 -> 3 and 2 -> 6) normalize to the same mixture up to rounding.
 _SAME_MIXTURE_REL_TOL = 1e-12
@@ -244,7 +246,9 @@ _SAME_MIXTURE_REL_TOL = 1e-12
 
 def _same_mixture(left: Sequence[float], right: Sequence[float]) -> bool:
     return all(
-        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL, abs_tol=1e-15)
+        # No absolute tolerance: a zero weight means inactive, so it never
+        # matches a positive one, however small.
+        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL)
         for a, b in zip(left, right)
     )
 
@@ -292,8 +296,8 @@ class MixtureSchedule:
         self._breakpoints = tuple(
             sorted({0}.union(*(_breakpoint_positions(s) for s in parsed.values())))
         )
-        self._held = self._find_held_segments()
-        self._peaks = self._compute_peaks()
+        self._held, self._ranges, ends = self._scan_segments()
+        self._peaks = {name: max(column) for name, column in zip(parsed, zip(*ends))}
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -307,7 +311,17 @@ class MixtureSchedule:
     def _mixture_at(self, position: int) -> tuple[float, ...]:
         segment = self._breakpoints[bisect_right(self._breakpoints, position) - 1]
         held = self._held.get(segment)
-        return self._normalized_at(position) if held is None else held
+        if held is not None:
+            return held
+        # Each normalized weight is monotone across its segment, so it lies
+        # between its values at the segment's ends. Clamping keeps rounding
+        # from lifting a weight above max_weight() or moving one that is the
+        # same at both ends.
+        low, high = self._ranges[segment]
+        return tuple(
+            min(max(weight, lo), hi)
+            for weight, lo, hi in zip(self._normalized_at(position), low, high)
+        )
 
     def _normalized_at(self, position: int) -> tuple[float, ...]:
         raw = tuple(schedule.value(position) for schedule in self._schedules.values())
@@ -327,41 +341,55 @@ class MixtureSchedule:
         """Return the largest normalized weight ``name`` reaches."""
         return self._peaks[name]
 
-    def _find_held_segments(self) -> dict[int, tuple[float, ...]]:
-        """The mixture of every segment whose mixture does not change, by start.
+    def _scan_segments(
+        self,
+    ) -> tuple[
+        dict[int, _Mixture], dict[int, tuple[_Mixture, _Mixture]], list[_Mixture]
+    ]:
+        """Each segment's mixture at its ends, normalized once per position.
 
         Between breakpoints every raw weight is affine, so each normalized
-        weight is monotone: equal mixtures at a segment's first and last
-        position hold across it. Returning that one mixture for the whole
-        segment keeps rounding from lifting an interior round above
-        :meth:`max_weight`. The segment after the last breakpoint never changes.
-        """
-        held: dict[int, tuple[float, ...]] = {}
-        starts = self._breakpoints
-        for start, end in zip(starts, (*starts[1:], None)):
-            first = self._normalized_at(start)
-            if end is None or end - 1 == start:
-                held[start] = first
-            elif _same_mixture(first, self._normalized_at(end - 1)):
-                held[start] = first
-        return held
+        weight is monotone. A segment whose mixture is the same at both ends
+        holds one mixture throughout; any other segment keeps the per-weight
+        range its ends span. A linear or constant weight continues through the
+        next breakpoint, so that breakpoint is the segment's far end; only a
+        PhaseConstantSchedule jump needs the position before it. The total is
+        affine on each segment too, so a positive total at every scanned
+        position holds at every position. The segment after the last
+        breakpoint never changes.
 
-    def _compute_peaks(self) -> dict[str, float]:
-        positions: set[int] = set(self._breakpoints)
-        for schedule in self._schedules.values():
-            if isinstance(schedule, PhaseConstantSchedule):
-                positions.update(p - 1 for p in schedule._positions if p > 0)
-        # Each normalized weight is monotone between breakpoints, so it peaks
-        # at an end of its segment. A linear or constant weight continues
-        # through the next breakpoint, so that breakpoint bounds the segment;
-        # only a PhaseConstantSchedule jump needs the round before it. The
-        # total is affine on each segment too, so a positive total at every
-        # scanned position holds at every position.
-        peaks = dict.fromkeys(self._schedules, 0.0)
-        for position in sorted(positions):
-            for name, weight in zip(self._schedules, self._mixture_at(position)):
-                peaks[name] = max(peaks[name], weight)
-        return peaks
+        Returns the held mixtures and the ranges, both by segment start, and
+        the mixture at every scanned position.
+        """
+        starts = self._breakpoints
+        jumps = {
+            position
+            for schedule in self._schedules.values()
+            if isinstance(schedule, PhaseConstantSchedule)
+            for position in schedule._positions[1:]
+        }
+        firsts = [self._normalized_at(start) for start in starts]
+        ends = list(firsts)
+        held: dict[int, _Mixture] = {}
+        ranges: dict[int, tuple[_Mixture, _Mixture]] = {}
+        for index, (start, first) in enumerate(zip(starts, firsts)):
+            if index + 1 == len(starts) or starts[index + 1] - 1 == start:
+                held[start] = first
+                continue
+            end = starts[index + 1]
+            if end in jumps:
+                last = self._normalized_at(end - 1)
+                ends.append(last)
+            else:
+                last = firsts[index + 1]
+            if _same_mixture(first, last):
+                held[start] = first
+            else:
+                ranges[start] = (
+                    tuple(map(min, first, last)),
+                    tuple(map(max, first, last)),
+                )
+        return held, ranges, ends
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
