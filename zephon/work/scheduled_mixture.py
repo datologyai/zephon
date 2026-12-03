@@ -96,6 +96,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             lane_assignment=lane_assignment,
         )
 
+    @property
     def _has_schedule(self) -> bool:
         return True
 
@@ -182,6 +183,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         # the target that downstream EnsureMixture enforces.
         return dict(self._strategy._active_weights(self._cursors))
 
+    @property
     def _schedule_config(self) -> dict[str, Any]:
         return self._schedule.to_dict()
 

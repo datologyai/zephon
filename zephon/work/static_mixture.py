@@ -2575,6 +2575,7 @@ class _MixtureWorkSource(WorkSource):
         """Target to stamp on the next chunk, or None to count the chunk."""
         return self._strategy.target_mixture(self._cursors)
 
+    @property
     def _schedule_config(self) -> dict[str, Any] | None:
         """Schedule configuration a checkpoint must match, if any."""
         return None
@@ -2881,7 +2882,7 @@ class _MixtureWorkSource(WorkSource):
             token_deficits=strategy_state.get("token_deficits"),
             token_ratios=strategy_state.get("token_ratios"),
             _legacy_repeat_skip_tail=cfg._legacy_repeat_skip_tail,
-            schedule=self._schedule_config(),
+            schedule=self._schedule_config,
         )
         return state.to_dict()
 
@@ -2932,7 +2933,7 @@ class _MixtureWorkSource(WorkSource):
                 f"Unknown allocation_mode {ckpt.allocation_mode!r} in checkpoint"
             )
         # The schedule is configuration, so a resume must bring the same one.
-        mismatch = _schedule_mismatch(self._schedule_config(), ckpt.schedule)
+        mismatch = _schedule_mismatch(self._schedule_config, ckpt.schedule)
         if mismatch is not None:
             raise RuntimeError(mismatch)
         if strategy_cls.mixture_unit != self._strategy.mixture_unit:
