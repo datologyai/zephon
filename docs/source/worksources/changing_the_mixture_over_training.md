@@ -140,9 +140,9 @@ Zephon checks these when the pipeline starts:
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
 - **One record per training example.** Every operator must declare
   `preserves_records=True`, so these are rejected: `map_transform` unless
-  `drop_none=False`, `map_batch` unless `preserves_records=True`, `tokenize_chat`,
-  `tokenize(split_long_samples=True)`, `expand_chat`, `stateful_transform`, and custom
-  operators that do not declare it. The error names each operator and says whether it
+  `drop_none=False`, `map_batch` unless `preserves_records=True` and `drop_none=False`,
+  `tokenize_chat`, `tokenize(split_long_samples=True)`, `expand_chat`,
+  `stateful_transform`, and custom operators that do not declare it. The error names each operator and says whether it
   can change records or does not declare.
 
 A dropped record would shift every later breakpoint, so filter before loading the

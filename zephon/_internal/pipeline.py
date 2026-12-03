@@ -455,9 +455,9 @@ class Pipeline(_RecordOps):
                 If it returns None and drop_none=True, the batch is filtered out.
                 Supports lambdas, closures, and nested functions.
             drop_none: If True, drop batches where transform_fn returns None.
-            preserves_records: Set True to promise that transform_fn never
-                returns None and returns the same records, by identity and
-                order, as it receives. An optimizer-step curriculum
+            preserves_records: Set True to promise that transform_fn returns
+                the same records, by identity and order, as it receives;
+                requires ``drop_none=False``. An optimizer-step curriculum
                 (``StepMixturePlan``) runs only pipelines whose ops all
                 preserve records. Default None (unknown).
             placement: Placement hint for this operator.
