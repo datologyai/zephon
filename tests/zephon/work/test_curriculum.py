@@ -1946,3 +1946,22 @@ def test_one_step_per_round_draws_the_same_chunks_in_both_units(
     assert chunks(StepMixturePlan(**inputs, total_steps=12)) == chunks(
         MixtureSchedule(**inputs)
     )
+
+
+def test_checkpoint_weights_are_the_installed_round() -> None:
+    schedule = MixtureSchedule(
+        {
+            "alpha": PiecewiseConstantSchedule([(0, 1.0), (1, 0.0)]),
+            "beta": PiecewiseConstantSchedule([(0, 0.0), (1, 1.0)]),
+        }
+    )
+    lane = _two_dataset_work(10, chunk_size=2, schedule=schedule).clone_for_lane(0, 1)
+    recorded = [lane.state_dict()["weights"]]
+    for _ in range(2):
+        lane.next_chunk()
+        recorded.append(lane.state_dict()["weights"])
+    assert recorded == [
+        {"alpha": 1.0, "beta": 0.0},
+        {"alpha": 1.0, "beta": 0.0},
+        {"alpha": 0.0, "beta": 1.0},
+    ]

@@ -2796,6 +2796,23 @@ def test_strict_mode_discards_leftovers_at_a_scheduled_target_change() -> None:
     assert [r.meta.tombstone for r in switch if r.meta.chunk_id == 0] == [True] * 3
 
 
+@pytest.mark.parametrize("one_call", [True, False], ids=["one-call", "split"])
+def test_a_target_change_emits_what_the_old_target_accepts(one_call: bool) -> None:
+    targets = {0: {0: 0.5, 1: 0.5}, 1: {0: 0.0, 1: 1.0}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    first = [_rec(0, component_id=0), _rec(1, component_id=1)]
+    second = [_rec(i, component_id=1, chunk=1) for i in range(2, 8)]
+    batches = [first + second] if one_call else [first, second]
+    out = [r for batch in batches for r in _flatten_ready(acc.push_many(batch))]
+    out += _flatten_ready(acc.flush())
+    assert sum(not r.meta.tombstone for r in out) == 8
+
+
 def test_scheduled_target_change_restarts_ratio_warmup() -> None:
     targets = {0: {0: 0.9, 1: 0.1}, 1: {0: 0.1, 1: 0.9}}
     acc = EnsureMixtureAccumulator(

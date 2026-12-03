@@ -1433,6 +1433,40 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
 
         return quotas
 
+    def _settle_dropped_debt(self, weights: Mapping[str, float]) -> None:
+        """Settle the fractional debt of components missing from ``weights``."""
+        dropped = [
+            name
+            for name in self._config.component_order
+            if name not in weights and self._accumulators[name] != 0.0
+        ]
+        if any(self._weights[name] > 0.0 for name in dropped):
+            # A positive weight left the mix because its redistributing dataset
+            # ran dry. Retiring nonzero fractional debt unbalances the
+            # survivors' rounding ledger, so restart all rounding. Zeroed
+            # retired entries prevent another reset on checkpoint restore.
+            self._accumulators = dict.fromkeys(self._config.component_order, 0.0)
+        elif dropped:
+            self._hand_debt_to_survivors(dropped, weights)
+
+    def _hand_debt_to_survivors(
+        self, dropped: Sequence[str], weights: Mapping[str, float]
+    ) -> None:
+        """Move the debt of components a schedule holds at weight 0 to the others.
+
+        Split by weight, the accumulators keep their zero-sum balance and each
+        survivor keeps the fraction it has earned toward its next sample. A
+        component that becomes active again rejoins with no debt.
+        """
+        accumulators = dict(self._accumulators)
+        debt = 0.0
+        for name in dropped:
+            debt += accumulators[name]
+            accumulators[name] = 0.0
+        for name, weight in weights.items():
+            accumulators[name] += debt * weight
+        self._accumulators = accumulators
+
     def compute_quotas(
         self, cursors: dict[str, _DatasetCursor]
     ) -> dict[str, int] | None:
@@ -1453,25 +1487,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         # Every terminal None rolls back the accumulator advance, so a checkpoint
         # taken after a prefetched None never stores unfulfilled debits.
         saved = dict(self._accumulators)
-        dropped = [
-            name
-            for name in cfg.component_order
-            if name not in weights and self._accumulators[name] != 0.0
-        ]
-        if dropped:
-            # Hand a dropped component's fractional debt to the survivors by
-            # weight: the accumulators keep their zero-sum balance, and each
-            # survivor keeps the fraction it has earned toward its next sample.
-            # The zeroed entry is not handed on again after a checkpoint restore,
-            # and a component that becomes active again rejoins with no debt.
-            accumulators = dict(self._accumulators)
-            debt = 0.0
-            for name in dropped:
-                debt += accumulators[name]
-                accumulators[name] = 0.0
-            for name, weight in weights.items():
-                accumulators[name] += debt * weight
-            self._accumulators = accumulators
+        self._settle_dropped_debt(weights)
         quotas = self._advance_accumulators(weights)
         wrapping: list[str] = []
         for name in cfg.component_order:
@@ -1522,7 +1538,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
             return None
         reset_carry = any(
             name not in weights and self._accumulators[name] != 0.0
-            for name in cfg.component_order
+            for name in self._redistributing
         )
 
         # Compute quotas, then verify cursors can fulfill them.
@@ -1531,7 +1547,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         while True:
             saved = dict(self._accumulators)
             if reset_carry:
-                # Dropping nonzero fractional debt unbalances the survivors'
+                # Retiring nonzero fractional debt unbalances the survivors'
                 # rounding ledger. Restart all rounding, survivors included.
                 # Zero retired entries prevent another reset on checkpoint restore.
                 # Each retry saves before clearing so terminal attempts roll back
@@ -2286,7 +2302,7 @@ class _MixtureWorkSource(WorkSource):
     def __init__(
         self,
         datasets: list[Dataset],
-        mixture: MixtureSpec,
+        weights: Mapping[str, float],
         chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
@@ -2336,15 +2352,11 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        mixture_spec = mixture
-        mixture_spec.validate_for(component_order)
-
         self._dataset_ids: dict[str, int] = {}
         self._datasets_by_id: dict[int, Dataset] = {}
         self._cursors: dict[str, _DatasetCursor] = {}
-        self._weights: dict[str, float] = dict(
-            mixture_spec.normalized
-        )  # create an internal copy
+        # The normalized starting weights; a scheduled source may hold some at 0.
+        self._weights = {name: weights[name] for name in component_order}
         self._global_chunk_index = 0
         self._lane_assignment: str = lane_assignment
         # _perm_* memoize the current block's permutation (reshuffled once per block).
@@ -2575,6 +2587,7 @@ class _MixtureWorkSource(WorkSource):
         """Target to stamp on the next chunk, or None to count the chunk."""
         return self._strategy.target_mixture(self._cursors)
 
+    @property
     def _schedule_config(self) -> dict[str, Any] | None:
         """Schedule configuration a checkpoint must match, if any."""
         return None
@@ -2857,7 +2870,7 @@ class _MixtureWorkSource(WorkSource):
             shuffle_block_size_spec=self._shuffle_block_size_spec,
             cursor_block_sizes=cursor_block_sizes,
             global_chunk_index=int(self._global_chunk_index),
-            weights=dict(cfg.weights),
+            weights=dict(self._strategy.weights),
             component_order=list(cfg.component_order),
             dataset_ids=dict(self._dataset_ids),
             cursor_states=cursor_states,
@@ -2881,7 +2894,7 @@ class _MixtureWorkSource(WorkSource):
             token_deficits=strategy_state.get("token_deficits"),
             token_ratios=strategy_state.get("token_ratios"),
             _legacy_repeat_skip_tail=cfg._legacy_repeat_skip_tail,
-            schedule=self._schedule_config(),
+            schedule=self._schedule_config,
         )
         return state.to_dict()
 
@@ -2932,7 +2945,7 @@ class _MixtureWorkSource(WorkSource):
                 f"Unknown allocation_mode {ckpt.allocation_mode!r} in checkpoint"
             )
         # The schedule is configuration, so a resume must bring the same one.
-        mismatch = _schedule_mismatch(self._schedule_config(), ckpt.schedule)
+        mismatch = _schedule_mismatch(self._schedule_config, ckpt.schedule)
         if mismatch is not None:
             raise RuntimeError(mismatch)
         if strategy_cls.mixture_unit != self._strategy.mixture_unit:
@@ -3142,9 +3155,11 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
                 "StaticMixtureWorkSource takes fixed weights; use "
                 f"ScheduledMixtureWorkSource for a {type(mixture).__name__}"
             )
+        spec = MixtureSpec(mixture) if isinstance(mixture, Mapping) else mixture
+        spec.validate_for(tuple(ds.name for ds in datasets))
         super().__init__(
             datasets,
-            MixtureSpec(mixture) if isinstance(mixture, Mapping) else mixture,
+            spec.normalized,
             chunk_size=chunk_size,
             seed=seed,
             shuffle_shards=shuffle_shards,
