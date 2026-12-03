@@ -5,7 +5,8 @@
 
 A :class:`MixtureSchedule` is positioned in chunk rounds (``global_chunk_index
 // canonical_replicas``): the chunks of one round, one per canonical lane, share
-a mixture however the lanes are spread over workers and ranks. A
+a mixture however the lanes are spread over workers and ranks. With
+``unit="token"`` it is positioned in estimated source tokens instead. A
 :class:`StepMixturePlan` takes the same inputs positioned in optimizer steps and
 is compiled to chunk rounds when the engine starts.
 """
@@ -19,6 +20,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
+from functools import cached_property
+from itertools import pairwise
 from typing import Any, ClassVar, Literal, final
 
 import numpy as np
@@ -371,6 +374,34 @@ class _Curriculum:
         """Every component's breakpoint positions, merged, with 0."""
         return self._breakpoints
 
+    @cached_property
+    def token_boundaries(self) -> tuple[int, ...]:
+        """Skip knots inside a single held mixture; retain ramp and phase boundaries."""
+        return tuple(
+            right
+            for left, right in pairwise(self._breakpoints)
+            if left not in self.held or self.held[left] != self.held.get(right)
+        )
+
+    def _jumps(self) -> set[int]:
+        """Positions where a PiecewiseConstantSchedule weight can jump."""
+        return {
+            position
+            for schedule in self.schedules
+            if isinstance(schedule, PiecewiseConstantSchedule)
+            for position in schedule._positions[1:]
+        }
+
+    def extreme_positions(self) -> tuple[int, ...]:
+        """Positions where any ratio of the weights reaches its extremes.
+
+        A ratio of affine weights is monotone between breakpoints, so it
+        peaks at an end of its segment: a breakpoint, or the position before
+        a jump.
+        """
+        before_jumps = {position - 1 for position in self._jumps()}
+        return tuple(sorted(before_jumps.union(self._breakpoints)))
+
     def _scan_segments(
         self,
     ) -> tuple[
@@ -395,12 +426,7 @@ class _Curriculum:
         varying segment's ends and every held mixture.
         """
         starts = self._breakpoints
-        jumps = {
-            position
-            for schedule in self.schedules
-            if isinstance(schedule, PiecewiseConstantSchedule)
-            for position in schedule._positions[1:]
-        }
+        jumps = self._jumps()
         firsts = [self.normalized_at(start) for start in starts]
         reached: dict[int, _Mixture] = {}
         held: dict[int, _Mixture] = {}
@@ -603,21 +629,29 @@ def _check_payload_fields(
 
 
 _Phases = Sequence[tuple[int, Mapping[str, float] | MixtureSpec]]
+_ScheduleUnit = Literal["chunk_round", "token"]
+_UNIT_NAMES: dict[str, str] = {"chunk_round": "chunk round", "token": "token"}
 
 
 @final
 class MixtureSchedule:
-    """A mixture that changes over chunk rounds.
+    """A mixture that changes over chunk rounds or estimated tokens.
 
     Give either ``schedules``, one :class:`ConstantSchedule`,
     :class:`PiecewiseConstantSchedule` or :class:`PiecewiseLinearSchedule` per dataset
     (plain numbers are wrapped in :class:`ConstantSchedule`) normalized
-    together at every round, or ``phases``, ``(round, mixture)`` pairs that each
-    hold a complete mixture until the next phase. Weights are relative: they
-    are normalized at every round. Before the first breakpoint the first
-    weights hold, and after the last the last ones do.
+    together at every position, or ``phases``, ``(position, mixture)`` pairs that
+    each hold a complete mixture until the next phase. Weights are relative:
+    they are normalized at every position. Before the first breakpoint the
+    first weights hold, and after the last the last ones do.
 
-    Every round must have a positive total weight; this is checked on
+    ``unit`` says what positions count. ``"chunk_round"`` (the default) counts
+    chunk rounds. ``"token"`` counts estimated source tokens drawn so far, and
+    needs a work source with ``token_estimation``: each round takes the mixture
+    at the tokens drawn before it, and the round that would cross a breakpoint
+    gives every lane a shorter chunk so the switch lands near it.
+
+    Every position must have a positive total weight; this is checked on
     construction.
     """
 
@@ -626,23 +660,34 @@ class MixtureSchedule:
         schedules: Mapping[str, _Schedule | float] | None = None,
         *,
         phases: _Phases | None = None,
+        unit: _ScheduleUnit = "chunk_round",
     ) -> None:
+        if unit not in _UNIT_NAMES:
+            raise ValueError(
+                f"MixtureSchedule unit must be 'chunk_round' or 'token', got {unit!r}"
+            )
+        self._unit: _ScheduleUnit = unit
         self._curriculum = _build_curriculum(
             owner="MixtureSchedule",
-            unit="chunk round",
+            unit=_UNIT_NAMES[unit],
             schedules=schedules,
             phases=phases,
         )
+
+    @property
+    def unit(self) -> _ScheduleUnit:
+        """What positions count: ``"chunk_round"`` or ``"token"``."""
+        return self._unit
 
     @property
     def component_names(self) -> tuple[str, ...]:
         """Component names in insertion order."""
         return self._curriculum.names
 
-    def weights_at(self, chunk_round: int) -> dict[str, float]:
-        """Return the normalized mixture at ``chunk_round``."""
+    def weights_at(self, position: int) -> dict[str, float]:
+        """Return the normalized mixture at ``position``, in :attr:`unit`."""
         curriculum = self._curriculum
-        return dict(zip(curriculum.names, curriculum.mixture_at(chunk_round)))
+        return dict(zip(curriculum.names, curriculum.mixture_at(position)))
 
     def max_weight(self, name: str) -> float:
         """Return the largest normalized weight ``name`` reaches."""
@@ -669,23 +714,28 @@ class MixtureSchedule:
         return {
             "type": "MixtureSchedule",
             "version": 1,
+            "unit": self._unit,
             **self._curriculum.to_payload(),
         }
 
     @classmethod
     def from_dict(cls, state: Mapping[str, Any]) -> MixtureSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _check_payload_fields(state, "MixtureSchedule", required=())
+        payload = _check_payload_fields(state, "MixtureSchedule", required=("unit",))
+        unit = payload["unit"]
+        if unit not in _UNIT_NAMES:
+            raise ValueError(f"unknown MixtureSchedule unit {unit!r}")
         schedule = cls.__new__(cls)
+        schedule._unit = unit
         schedule._curriculum = _curriculum_from_payload(
-            payload, owner="MixtureSchedule", unit="chunk round"
+            payload, owner="MixtureSchedule", unit=_UNIT_NAMES[unit]
         )
         return schedule
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, MixtureSchedule):
             return NotImplemented
-        return self._curriculum == other._curriculum
+        return self._unit == other._unit and self._curriculum == other._curriculum
 
     __hash__: ClassVar[None] = None
 

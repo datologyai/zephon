@@ -3,8 +3,8 @@
 `ScheduledMixtureWorkSource` changes its dataset proportions at fixed points in
 training, for example shifting from web data toward code. The datasets stay the same, and
 the whole schedule is fixed before training starts. It takes the same datasets and options
-as `StaticMixtureWorkSource`, except that `exhausted_policy="redistribute"` and
-`TokenEstimation` are not supported.
+as `StaticMixtureWorkSource`. A step plan does not support `exhausted_policy="redistribute"`
+or `token_estimation`; a chunk-round schedule supports both.
 
 ## Two ways to write a curriculum
 
@@ -173,6 +173,54 @@ to training could not produce a deterministic stream.
 `ensure_mixture()` follows the scheduled mixture round by round and rejects `mixture=`;
 see [Shuffling and maintaining mixtures](../pipelines/shuffling_and_maintaining_mixtures.md).
 
+### Reading every record once
+
+A chunk-round schedule can read a fixed set of records exactly once, changing only the
+order in which they arrive. Use `exhausted_policy="redistribute"`: when a dataset runs dry,
+it leaves the mix and its scheduled share goes to the datasets that still have records, in
+proportion to their scheduled weights. The source ends when every dataset has run dry.
+Near the end, the mixture therefore follows whatever is left rather than the schedule.
+
+With `token_estimation`, the scheduled weights are token shares: a dataset of documents
+five times longer gets a fifth as many records for the same weight. Fix each dataset's
+token budget when you select its records; Zephon then reads each record once.
+
+A dataset that the schedule holds at weight 0 is not read while it is there. If the source
+would end, or the schedule would finish, with such a dataset still holding records, Zephon
+raises instead of skipping them; keep a small positive weight until it runs dry.
+Redistribution works with both chunk-round and token-positioned schedules. A dataset that
+runs dry can end its chunk early, which would move every later optimizer step of a step plan.
+
+### Phases in tokens
+
+A full chunk holds `chunk_size` records, so a round of long documents carries more tokens
+than a round of short ones, and phases of equal length in rounds hold unequal token
+volumes. To place phase boundaries in tokens, pass `unit="token"` to the `MixtureSchedule`
+along with `token_estimation`. Positions then count the estimated tokens of every record
+drawn so far, across all lanes:
+
+```python
+def lead(name):
+    return {other: 95 if other == name else 1 for other in names}
+
+work_source = ScheduledMixtureWorkSource(
+    datasets,  # one Dataset per difficulty bucket, names in `names`
+    MixtureSchedule(
+        phases=[(0, lead("easy")), (100_000_000, lead("medium")), (200_000_000, lead("hard"))],
+        unit="token",
+    ),
+    exhausted_policy="redistribute",
+    token_estimation=TokenEstimation(),
+)
+```
+
+Near a boundary, the current mixture's mean estimated record cost determines how many
+records each lane should draw. A boundary exactly one round away uses a full chunk.
+If every lane draws its planned number of records, the next round switches
+even when their estimated costs differ from the mean. If redistribution cuts any lane
+short, the next round uses the tokens actually drawn to decide when to switch. Repeated
+breakpoints within a constant normalized mixture keep the usual chunk size.
+
 ## Resuming, repetition, and stopping
 
 - **Resuming.** Checkpoints store the schedule, and for a step plan the
@@ -181,7 +229,10 @@ see [Shuffling and maintaining mixtures](../pipelines/shuffling_and_maintaining_
   or different schedule is rejected, and the error names what differs. `to_dict()` and
   `from_dict()` save and rebuild a schedule.
 - **Repeating datasets.** With `exhausted_policy="repeat"`, each dataset must be large
-  enough for the largest per-chunk share the schedule ever gives it.
+  enough for the largest per-chunk share the schedule ever gives it, including shares it
+  takes over from redistributing datasets that ran dry, and in token mode the share of
+  records its token weight implies. For token-positioned schedules, each repeat dataset must be able to
+  supply the records actually allocated to it in a chunk in one pass.
 - **Stopping.** A dataset at weight 0 never finishes a pass or runs out. Under
   `stop_after_passes` (the default is 1), every dataset must finish, so a dataset may end
   at 0 only once it has completed its passes. With `stop` policies or `max_repeats`, at

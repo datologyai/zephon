@@ -847,9 +847,14 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
     ``ScheduledMixtureWorkSource`` and ``None`` for a
     ``StaticMixtureWorkSource``. Like the other configuration fields it is
     stored verbatim; a restore rejects a work source built differently.
+    ``schedule_state`` is the schedule's progress, for schedules positioned in
+    estimated tokens; the work source validates it.
     """
 
     schedule: dict[str, Any] | None
+    schedule_state: dict[str, Any] | None
+    # v6 preserved survivor balances when the retiring dataset had zero debt.
+    _legacy_retirement_rounding: bool
     version: int = 7
 
 

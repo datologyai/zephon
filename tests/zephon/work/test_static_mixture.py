@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from tests.zephon.work.test_token_estimation import make_inmem_dataset
+from zephon._internal.checkpoint import StaticMixtureStateV6
 from zephon._internal.token_counting import TextTokenCountingSpec
 from zephon.io import Dataset, InMemoryShard
 from zephon.types import SampleId
@@ -5738,27 +5739,76 @@ def test_pre_v6_checkpoint_resumes_onto_its_original_stream(mode: str) -> None:
     assert restored.state_dict()["_legacy_repeat_skip_tail"] is True
 
 
-def test_v6_checkpoint_resumes_onto_its_original_stream() -> None:
-    # Recorded by v6 allocators just after c's only sample: c retires with
-    # fractional debt, which restarts all rounding, so b comes next.
-    golden = json.loads(
-        Path(__file__).with_name("golden_static_mixture_v6.json").read_text()
-    )
-    restored = StaticMixtureWorkSource(
+@pytest.mark.parametrize(
+    ("fixture", "c_size", "weights", "chunk_size"),
+    [
+        pytest.param(
+            "golden_static_mixture_v6.json", 1, (1, 2, 2), 1, id="after-nonzero-debt"
+        ),
+        pytest.param(
+            "golden_static_mixture_v6_before_retirement.json",
+            2,
+            (3, 1, 4),
+            2,
+            id="before-zero-debt",
+        ),
+    ],
+)
+def test_v6_checkpoint_resumes_onto_its_original_stream(
+    fixture: str, c_size: int, weights: tuple[int, int, int], chunk_size: int
+) -> None:
+    # main recorded these on either side of retirement. With zero debt on c,
+    # the surviving components keep their earned fractions across that boundary.
+    golden = json.loads(Path(__file__).with_name(fixture).read_text())
+    state = golden["state"]
+    work = StaticMixtureWorkSource(
         [
             Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
-            for name, size in (("a", 4), ("b", 5), ("c", 1))
+            for name, size in (("a", 4), ("b", 5), ("c", c_size))
         ],
-        {"a": 1.0, "b": 2.0, "c": 2.0},
-        chunk_size=1,
+        dict(zip(("a", "b", "c"), weights)),
+        chunk_size=chunk_size,
         seed=3,
         exhausted_policy="redistribute",
-    ).clone_for_lane(0, 1)
-    restored.load_state_dict(golden["state"])
+    )
+    restored = work.clone_for_lane(0, 1)
+    restored.load_state_dict(state)
+    for cut in range(len(golden["next"]) + 1):
+        saved_again = work.clone_for_lane(0, 1)
+        saved_again.load_state_dict(restored.state_dict())
+        resumed = [
+            {k: [list(s) for s in v] for k, v in sorted(chunk.components.items())}
+            for chunk in iter(saved_again.next_chunk, None)
+        ]
+        assert resumed == golden["next"][cut:]
+        if cut < len(golden["next"]):
+            assert restored.next_chunk() is not None
 
-    resumed = [
-        {k: [list(s) for s in v] for k, v in sorted(chunk.components.items())}
-        for chunk in iter(restored.next_chunk, None)
-    ]
 
-    assert resumed == golden["next"]
+def test_v6_normalizes_three_survivors_with_the_original_sum() -> None:
+    weights = {"a": 1.0, "b": 2.0, "c": 2.0, "d": 6.0}
+    work = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
+            for name, size in (("a", 8), ("b", 8), ("c", 8), ("d", 1))
+        ],
+        weights,
+        chunk_size=2,
+        exhausted_policy="redistribute",
+    )
+    lane = work.clone_for_lane(0, 1)
+    initial = StaticMixtureStateV6.from_dict({**lane.state_dict(), "version": 6})
+    lane.load_state_dict(initial.to_dict())
+    assert lane.next_chunk() is not None  # d retires with nonzero debt.
+    chunk = lane.next_chunk()
+    assert chunk is not None
+
+    # Main used the interpreter's sum. On Python 3.10/3.11 fsum differs by
+    # one ulp here, enough to change the subsequent record sequence.
+    survivors = {n: initial.weights[n] for n in ("a", "b", "c")}
+    total = sum(survivors.values())
+    expected = {
+        n: weight / total * 2 - len(chunk.components.get(n, []))
+        for n, weight in survivors.items()
+    }
+    assert lane.state_dict()["accumulators"] == {**expected, "d": 0.0}
