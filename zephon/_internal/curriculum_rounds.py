@@ -11,7 +11,7 @@ round's actual records (:func:`average_rounds`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -59,6 +59,7 @@ class RoundLayout:
             records.append(anchor)
         self._anchor_records = np.asarray(records, dtype=np.int64)
         self._anchor_rounds = np.asarray(rounds, dtype=np.int64)
+        self._short_sizes = dict(self.short_rounds())
 
     @property
     def has_short_rounds(self) -> bool:
@@ -90,8 +91,7 @@ class RoundLayout:
 
     def chunk_size_at(self, chunk_round: int) -> int:
         """Records each lane's chunk holds in ``chunk_round``."""
-        start, end = self.bounds(np.asarray([chunk_round], dtype=np.int64))
-        return int(end[0] - start[0]) // self.lanes
+        return self._short_sizes.get(chunk_round, self.round_size // self.lanes)
 
     def short_rounds(self) -> list[tuple[int, int]]:
         """``(round, records per lane)`` of every round that ends early."""
@@ -133,6 +133,27 @@ class MixturePerRound:
 
     def max_weight(self, name: str) -> float:
         return float(self._rows[:, self.names.index(name)].max())
+
+    def peak_by_chunk_size(
+        self, name: str, short_sizes: Mapping[int, int]
+    ) -> dict[int | None, float]:
+        """``name``'s largest weight in rounds of each chunk size.
+
+        ``short_sizes`` maps each short round to its chunk size; ``None``
+        stands for the full size. A stored mixture covers a full round unless
+        every round it covers is short.
+        """
+        column = self._rows[:, self.names.index(name)]
+        ends = np.append(self._starts[1:], np.iinfo(np.int64).max)
+        shorts = np.asarray(sorted(short_sizes), dtype=np.int64)
+        covered = np.searchsorted(shorts, ends) - np.searchsorted(shorts, self._starts)
+        peaks: dict[int | None, float] = {
+            None: float(column[ends - self._starts > covered].max())
+        }
+        for chunk_round, size in short_sizes.items():
+            weight = self[chunk_round][name]
+            peaks[size] = max(peaks.get(size, 0.0), weight)
+        return peaks
 
     @property
     def final_round(self) -> int:
@@ -284,3 +305,6 @@ class CompiledStepPlan:
 
     def _chunk_size_at(self, chunk_round: int) -> int:
         return self.layout.chunk_size_at(chunk_round)
+
+    def _peak_by_chunk_size(self, name: str) -> dict[int | None, float]:
+        return self.mixtures.peak_by_chunk_size(name, self.layout._short_sizes)

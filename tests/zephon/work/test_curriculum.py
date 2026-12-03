@@ -6,6 +6,7 @@ import functools
 import math
 import operator
 import random
+import threading
 from collections import Counter
 from typing import Any, cast
 
@@ -518,6 +519,24 @@ def test_a_dataset_dropping_out_does_not_starve_an_unchanged_one() -> None:
         for name, ids in chunk.components.items():
             counts[name] += len(ids)
     assert counts == {"A": 955, "B": 20, "C": 25}
+
+
+def test_handed_on_debt_never_makes_a_chunk_overshoot() -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset(name, 100) for name in "abcd"],
+        MixtureSchedule(dict.fromkeys("abcd", 1.0)),
+        chunk_size=1,
+        exhausted_policy="repeat",
+    )
+    strategy = work._strategy
+    assert isinstance(strategy, static_mixture.AccumulatorStrategy)
+    # c and d were over-served: dropping both hands a debt of -1.2 on, which
+    # leaves a's accumulator below -1 even after its share is added.
+    strategy._accumulators = {"a": -0.95, "b": 2.15, "c": -0.6, "d": -0.6}
+    strategy.set_weights({"a": 0.5, "b": 0.5, "c": 0.0, "d": 0.0})
+    chunk = strategy.produce(work._cursors)
+    assert chunk is not None
+    assert sum(len(ids) for ids in chunk.values()) == 1
 
 
 def test_scheduled_source_has_no_length() -> None:
@@ -1154,12 +1173,78 @@ def test_step_plan_switches_every_lane_at_the_same_step() -> None:
         ]
 
 
+def test_repeat_guard_sizes_a_dataset_by_the_rounds_it_is_active_in() -> None:
+    # a is active only in round 0, which the switch at step 3 cuts to 6
+    # records per lane, so six records are enough.
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("a", 6), _make_dataset("b", 64)],
+        StepMixturePlan(
+            phases=[(0, {"a": 1.0, "b": 0.0}), (3, {"a": 0.0, "b": 1.0})],
+            total_steps=20,
+        ),
+        chunk_size=16,
+        seed=0,
+        exhausted_policy="repeat",
+    )
+    _prepare_like_the_engine(
+        work,
+        canonical_replicas=4,
+        output_batch_size=2,
+        preserves_cursor_order=True,
+        global_batch_size=8,
+    )
+    lane = work.clone_for_lane(0, 4)
+    chunk = lane.next_chunk()
+    assert chunk is not None
+    assert {n: len(ids) for n, ids in chunk.components.items()} == {"a": 6}
+
+
+def test_concurrent_bindings_publish_one_layout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = _plan_work()
+    plan = work._curriculum
+    assert isinstance(plan, StepMixturePlan)
+    both_inside = threading.Barrier(2, timeout=0.5)
+    compile_plan = StepMixturePlan._compile
+
+    def slow_compile(self: StepMixturePlan, **layout: int) -> Any:
+        try:
+            # Unserialized, both bindings get here before either publishes.
+            both_inside.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return compile_plan(self, **layout)
+
+    monkeypatch.setattr(StepMixturePlan, "_compile", slow_compile)
+    outcomes: dict[int, str] = {}
+
+    def bind(global_batch_size: int) -> None:
+        try:
+            work._bind_execution_layout(
+                canonical_replicas=1, global_batch_size=global_batch_size
+            )
+            outcomes[global_batch_size] = "bound"
+        except RuntimeError:
+            outcomes[global_batch_size] = "rejected"
+
+    threads = [threading.Thread(target=bind, args=(size,)) for size in (8, 16)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(outcomes.values()) == ["bound", "rejected"]
+    (bound,) = (size for size, outcome in outcomes.items() if outcome == "bound")
+    assert work._compiled_for is not None
+    assert work._compiled_for["samples_per_step"] == bound
+
+
 def test_split_round_gives_every_lane_a_shorter_chunk() -> None:
-    # 8 steps of 8 records per round; the switch at step 3 ends round 0 after
+    # 8 steps of 8 records per round; the switch at step 11 ends round 1 after
     # 3 steps, 6 records per lane.
     plan = StepMixturePlan(
-        phases=[(0, {"a": 1.0, "b": 0.0}), (3, {"a": 0.0, "b": 1.0})],
-        total_steps=20,
+        phases=[(0, {"a": 1.0, "b": 0.0}), (11, {"a": 0.0, "b": 1.0})],
+        total_steps=24,
     )
     work = ScheduledMixtureWorkSource(
         [_make_dataset("a", 64), _make_dataset("b", 64)],
@@ -1181,15 +1266,15 @@ def test_split_round_gives_every_lane_a_shorter_chunk() -> None:
         assert [
             {name: len(ids) for name, ids in chunk.components.items()}
             for chunk in chunks
-        ] == [{"a": 6}, {"b": 16}, {"b": 16}]
-    # A restored lane resizes the round it resumes in.
+        ] == [{"a": 16}, {"a": 6}, {"b": 16}]
+    # Restored just before the short round, a lane applies its size.
     lane = work.clone_for_lane(1, 4)
     lane.next_chunk()
     restored = work.clone_for_lane(1, 4)
     restored.load_state_dict(lane.state_dict())
-    assert {n: len(ids) for n, ids in restored.next_chunk().components.items()} == {
-        "b": 16
-    }
+    chunk = restored.next_chunk()
+    assert chunk is not None
+    assert {n: len(ids) for n, ids in chunk.components.items()} == {"a": 6}
 
 
 def test_step_plan_zero_weight_dataset_takes_no_records() -> None:
