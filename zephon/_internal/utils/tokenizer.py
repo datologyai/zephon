@@ -332,7 +332,7 @@ def load_hf_tokenizer(
     )
     def _load_with_retry(model_id: str | None, **k: Any) -> Any:
         try:
-            tokenizer = factory(model_id, **k)
+            tokenizer = cast(Any, factory)(model_id, **k)
         except Exception as e:
             print(
                 f"Error while instantiating tokenizer:\n\n{traceback.format_exc()}\n\n Will retry after some wait (unless this is the last iteration).",

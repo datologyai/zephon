@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
 from random import SystemRandom
-from typing import TYPE_CHECKING, Any, Iterator, cast
+from typing import TYPE_CHECKING, Any, Generator, cast
 
 import numpy as np
 
@@ -442,7 +442,7 @@ class LitDataFormat(FormatHandler):
         catalog_set: "CatalogSet | None",
         options: "StoreOptions",
         storage: StorageBackend,
-    ) -> Iterator[ShardOpener]:
+    ) -> Generator[ShardOpener, None, None]:
         """Configure Arrow layouts without importing Arrow for binary chunks."""
         configure_pyarrow(options.arrow)
         yield self

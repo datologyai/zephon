@@ -8,7 +8,7 @@ flushes and log shutdown drains at DEBUG instead.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -16,7 +16,7 @@ _shutdown_flush: ContextVar[bool] = ContextVar("zephon_shutdown_flush", default=
 
 
 @contextmanager
-def shutdown_flush(*, enabled: bool = True) -> Iterator[None]:
+def shutdown_flush(*, enabled: bool = True) -> Generator[None, None, None]:
     """Mark shutdown drains; when disabled, leave the current context unchanged."""
     if not enabled:
         yield

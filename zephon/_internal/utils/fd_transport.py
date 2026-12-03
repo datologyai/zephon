@@ -124,8 +124,8 @@ class _LazyDispatch:
         self.pickler, self.message = pickler, message
 
     def __getitem__(self, cls: type) -> _Reducer:
-        dispatch = ForkingPickler._copyreg_dispatch_table.copy()
-        dispatch.update(ForkingPickler._extra_reducers)
+        dispatch = getattr(ForkingPickler, "_copyreg_dispatch_table").copy()
+        dispatch.update(getattr(ForkingPickler, "_extra_reducers"))
         torch = sys.modules.get("torch")
         reductions = sys.modules.get("torch.multiprocessing.reductions")
         if (
@@ -150,12 +150,12 @@ def _dump(value: object, buffer: io.BytesIO, message: EncodedMessage) -> None:
     pointed at this message's FD table.
     """
     pickler = pickle.Pickler(buffer)
-    pickler.dispatch_table = _LazyDispatch(pickler, message)
+    pickler.dispatch_table = _LazyDispatch(pickler, message)  # ty: ignore[invalid-assignment]
     try:
         pickler.dump(value)
     finally:
-        pickler.dispatch_table = (
-            ForkingPickler._copyreg_dispatch_table
+        pickler.dispatch_table = getattr(
+            ForkingPickler, "_copyreg_dispatch_table"
         )  # Break the owner cycle.
 
 

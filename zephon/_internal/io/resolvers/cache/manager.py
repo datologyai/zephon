@@ -493,6 +493,9 @@ class CacheManager(ShardResolver):
     decide whether existing files are trustworthy.
     """
 
+    _cache_lock: FileLock
+    _close_finalizer: weakref.finalize
+
     def __init__(
         self,
         root: Path,

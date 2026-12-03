@@ -7,7 +7,7 @@ import queue
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Sequence, cast
 
 from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
@@ -24,14 +24,14 @@ from zephon._internal.runners.queue_drain import (
     QueueDrainOperatorState,
     QueueDrainStageRunner,
 )
-from zephon._internal.stream import RunnerStreamIn
+from zephon._internal.stream import Microbatch, RunnerStreamIn
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.ops.base import BaseOp, OpContext, StageInfo
 from zephon.types import StreamItem
 
 
 @dataclass
-class _ThreadOperatorState(QueueDrainOperatorState):
+class _ThreadOperatorState(QueueDrainOperatorState[RunnerResult]):
     _instance_queue: queue.Queue[BaseOp] = field(init=False, repr=False)
     input_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] = field(init=False)
     result_queue: _QueueLike[RunnerResult] = field(init=False)
@@ -135,7 +135,7 @@ class _ThreadOperatorState(QueueDrainOperatorState):
         self.parallelism = desired
 
 
-class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState]):
+class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult]):
     """Execute a stage locally using threads and bounded in-memory queues.
 
     This runner is a concrete :class:`ConcurrentStageRunner` that uses the
@@ -347,7 +347,7 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState]):
             state.next_seq += 1
             result = RunnerResult(
                 seq=seq,
-                payload=batch,
+                payload=cast(Microbatch, batch),
                 wait_ns=0,
                 consumed_elements=0,
                 consumed_bytes=0,

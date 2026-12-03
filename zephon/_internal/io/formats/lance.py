@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Generator, Mapping
 
 import numpy as np
 
@@ -93,7 +93,7 @@ _REWRITE = (
 
 
 @contextmanager
-def _local_io_errors(path: Path) -> Iterator[None]:
+def _local_io_errors(path: Path) -> Generator[None, None, None]:
     """Re-raise a failure to open ``path`` as the path's own ``OSError``.
 
     pylance reports a missing file as ``ValueError`` (older releases: a bare
@@ -458,7 +458,7 @@ class LanceFormat(FormatHandler):
         catalog_set: "CatalogSet | None",
         options: "StoreOptions",
         storage: StorageBackend,
-    ) -> Iterator[ShardOpener]:
+    ) -> Generator[ShardOpener, None, None]:
         """Provide a store-scoped opener and release its readers on exit."""
         opener = LanceShardOpener(options, storage)
         try:

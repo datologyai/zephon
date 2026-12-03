@@ -72,7 +72,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import Any, Iterator
+from typing import Any, Iterator, cast
 
 from zephon._internal.notify import (
     NotifyArgs,
@@ -600,7 +600,7 @@ class MTPPipeline:
 
         pipeline_bytes = cloudpickle.dumps(pipeline)
 
-        self._process = ctx.Process(
+        self._process = cast(Any, ctx).Process(
             target=_mtp_worker,
             args=(
                 pipeline_bytes,

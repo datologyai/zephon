@@ -33,7 +33,6 @@ from zephon._internal.io.formats.lance_support.manifest import (
 )
 from zephon._internal.io.index import find_and_load_index as _find_and_load_index
 from zephon._internal.io.index.index_types import IndexData as _IndexData
-from zephon._internal.io.protocols import RandomAccessShard as _RandomAccessShard
 from zephon._internal.io.storage import (
     RouterStorageBackend as _RouterStorageBackend,
 )
@@ -262,7 +261,7 @@ class Dataset:
 
 
 def _inmem_ids_counts(
-    shards: Mapping[int, _RandomAccessShard],
+    shards: Mapping[int, InMemoryShard],
 ) -> tuple[np.ndarray, np.ndarray]:
     """Derive aligned ``(ids, counts)`` from resident in-memory shards."""
     ids = np.array(sorted(int(k) for k in shards), dtype=np.int64)
