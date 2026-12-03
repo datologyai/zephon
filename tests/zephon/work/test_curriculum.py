@@ -5,6 +5,7 @@ import copy
 import functools
 import math
 import operator
+import random
 from collections import Counter
 from typing import Any, cast
 
@@ -916,3 +917,39 @@ def test_checkpoint_weights_are_the_installed_round() -> None:
         {"alpha": 1.0, "beta": 0.0},
         {"alpha": 0.0, "beta": 1.0},
     ]
+
+
+def test_a_fixed_ratio_ramp_sizes_repeats_like_the_fixed_mixture() -> None:
+    # 5.513999999999999 == 3 * 1.838: a and b stay 1:3 throughout.
+    schedule = MixtureSchedule(
+        {
+            "a": PiecewiseLinearSchedule([(0, 0.2), (4, 1.838)]),
+            "b": PiecewiseLinearSchedule([(0, 0.6), (4, 5.513999999999999)]),
+        }
+    )
+    assert {schedule.weights_at(r)["a"] for r in range(7)} == {schedule.max_weight("a")}
+    datasets = [_make_dataset("a", 4), _make_dataset("b", 100)]
+    StaticMixtureWorkSource(
+        datasets, {"a": 1, "b": 3}, chunk_size=16, exhausted_policy="repeat"
+    )
+    ScheduledMixtureWorkSource(
+        datasets, schedule, chunk_size=16, exhausted_policy="repeat"
+    )
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_max_weight_is_the_largest_weight_reached(seed: int) -> None:
+    rng = random.Random(seed)
+
+    def component() -> PiecewiseConstantSchedule | PiecewiseLinearSchedule:
+        positions = sorted(rng.sample(range(12), rng.randint(1, 4)))
+        values = [rng.choice([0.0, 0.1, 0.2, 1 / 3, 1.0, 3.0]) for _ in positions]
+        kind = rng.choice([PiecewiseConstantSchedule, PiecewiseLinearSchedule])
+        return kind(list(zip(positions, values)))
+
+    for _ in range(500):
+        schedules = {"a": component(), "b": component(), "c": 1.0}
+        schedule = MixtureSchedule(schedules)
+        for name in schedules:
+            reached = max(schedule.weights_at(r)[name] for r in range(14))
+            assert schedule.max_weight(name) == reached

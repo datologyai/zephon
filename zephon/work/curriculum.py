@@ -298,9 +298,9 @@ class MixtureSchedule:
         self._breakpoints = tuple(
             sorted({0}.union(*(_breakpoint_positions(s) for s in parsed.values())))
         )
-        self._held, self._ranges, ends = self._scan_segments()
-        self._peaks = {name: max(column) for name, column in zip(parsed, zip(*ends))}
-        self._varies = any(not _same_mixture(end, ends[0]) for end in ends)
+        self._held, self._ranges, reached = self._scan_segments()
+        self._peaks = {name: max(column) for name, column in zip(parsed, zip(*reached))}
+        self._varies = any(not _same_mixture(m, reached[0]) for m in reached)
 
     @property
     def component_names(self) -> tuple[str, ...]:
@@ -363,10 +363,13 @@ class MixtureSchedule:
         PiecewiseConstantSchedule jump needs the position before it. The total is
         affine on each segment too, so a positive total at every scanned
         position holds at every position. The segment after the last
-        breakpoint never changes.
+        breakpoint never changes. A held segment with the same mixture as the
+        held segment before it reuses that mixture, so rounding cannot make a
+        mixture that holds across a breakpoint look like a change.
 
         Returns the held mixtures and the ranges, both by segment start, and
-        the endpoint mixtures used to compute the peaks.
+        the mixtures :meth:`_mixture_at` returns where any weight peaks: a
+        varying segment's ends and every held mixture.
         """
         starts = self._breakpoints
         jumps = {
@@ -376,26 +379,35 @@ class MixtureSchedule:
             for position in schedule._positions[1:]
         }
         firsts = [self._normalized_at(start) for start in starts]
-        ends = list(firsts)
+        reached: list[_Mixture] = []
         held: dict[int, _Mixture] = {}
         ranges: dict[int, tuple[_Mixture, _Mixture]] = {}
+        previous: _Mixture | None = None
         for index, (start, first) in enumerate(zip(starts, firsts)):
-            if index + 1 == len(starts) or starts[index + 1] - 1 == start:
-                held[start] = first
-                continue
-            end = starts[index + 1]
-            ends_at_jump = end in jumps
-            last = self._normalized_at(end - 1) if ends_at_jump else firsts[index + 1]
-            if _same_mixture(first, last):
-                held[start] = first
-            else:
-                if ends_at_jump:
-                    ends.append(last)
+            last, before_jump = first, None
+            if index + 1 < len(starts) and starts[index + 1] - 1 > start:
+                end = starts[index + 1]
+                if end in jumps:
+                    before_jump = end - 1
+                    last = self._normalized_at(before_jump)
+                else:
+                    last = firsts[index + 1]
+            if not _same_mixture(first, last):
                 ranges[start] = (
                     tuple(map(min, first, last)),
                     tuple(map(max, first, last)),
                 )
-        return held, ranges, ends
+                # A linear end is the next segment's start, reached there.
+                reached.append(first)
+                if before_jump is not None:
+                    reached.append(last)
+                previous = None
+                continue
+            if previous is not None and _same_mixture(previous, first):
+                first = previous
+            held[start] = previous = first
+            reached.append(first)
+        return held, ranges, reached
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
