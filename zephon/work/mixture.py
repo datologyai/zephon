@@ -8,6 +8,7 @@ import numbers
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
+from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
 
@@ -56,12 +57,17 @@ class MixtureSpec:
 
     def __post_init__(self) -> None:
         if isinstance(self.weights, Mapping):
-            # Keep the weights as validated: a later change to the caller's
-            # mapping must not reach a spec that already reported its mixture.
-            object.__setattr__(self, "weights", dict(self.weights))
+            # Keep the weights as validated: no later change, to the caller's
+            # mapping or to this one, may reach a spec that already reported
+            # its mixture.
+            object.__setattr__(self, "weights", MappingProxyType(dict(self.weights)))
         # Eagerly validate so bad specs fail on construction, not on first use.
         # This also populates the cached_property once.
         _ = self.normalized
+
+    def __reduce__(self) -> "tuple[type[MixtureSpec], tuple[dict[str, float]]]":
+        # A mapping proxy does not pickle; rebuild from a plain copy.
+        return (type(self), (dict(self.weights),))
 
     def validate_for(self, components: Iterable[str]) -> None:
         """Ensure this mixture matches the provided component names exactly."""
