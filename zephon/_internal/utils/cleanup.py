@@ -3,7 +3,7 @@
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator
+from typing import Generator
 
 _GRACEFUL_TIMEOUT = 1.0
 _HARD_TIMEOUT = 0.1
@@ -11,7 +11,7 @@ _deadline: ContextVar[float | None] = ContextVar("cleanup_deadline", default=Non
 
 
 @contextmanager
-def cleanup_budget(*, hard: bool = False) -> Iterator[None]:
+def cleanup_budget(*, hard: bool = False) -> Generator[None, None, None]:
     """Share a deadline across nested cleanup calls on the current thread.
 
     Resource implementations consult this budget before waiting. It cannot

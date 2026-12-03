@@ -37,6 +37,34 @@ from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
 
 
+@pytest.mark.parametrize("finalize", [False, True])
+def test_shutdown_aborts_before_joining_prefetch(
+    monkeypatch: pytest.MonkeyPatch, finalize: bool
+) -> None:
+    pipeline = object.__new__(MTPPipeline)
+    pipeline._closed = False
+    pipeline._exhausted = False
+    pipeline._watchdog_stop = threading.Event()
+    pipeline._finalizer = mock.Mock()
+    pipeline._process, pipeline._main_conn = mock.Mock(), mock.Mock()
+    pipeline._data_q = mock.Mock(spec=NamedQueue)
+    pipeline._prefetch = mock.Mock()
+    pipeline._prefetch.stop.side_effect = pipeline._data_q.abort.assert_called_once_with
+    shutdown = mock.Mock()
+    monkeypatch.setattr(mtp, "_shutdown_process", shutdown)
+    if finalize:
+        MTPPipeline._static_close(
+            pipeline._process,
+            pipeline._main_conn,
+            pipeline._data_q,
+            pipeline._prefetch,
+        )
+    else:
+        pipeline.close()
+    pipeline._prefetch.stop.assert_called_once_with()
+    shutdown.assert_called_once()
+
+
 @pytest.mark.parametrize("tag", [_LOCAL_CHECKPOINT, _CHECKPOINT])
 def test_checkpoint_control_aggregates_only_on_explicit_request(tag: int) -> None:
     engine, connection = mock.Mock(), mock.Mock()
@@ -241,6 +269,35 @@ class TestMTPQueueStats:
         assert stats is not None
         assert stats.prefetch_depth == 0
         it.close()
+
+
+@pytest.mark.parametrize("capacity", [0, 1])
+@pytest.mark.parametrize("exitcode", [None, -9])
+def test_transport_error_survives_final_state_capture(
+    capacity: int, exitcode: int | None
+) -> None:
+    failure = mtp.QueueTransportError("partial frame")
+    sp = object.__new__(MTPPipeline)
+    sp._closed = sp._exhausted = False
+    prior_state = sp._last_state = {"prior": True}
+    sp._process = mock.Mock(pid=123, exitcode=exitcode)
+    sp._process.is_alive.return_value = exitcode is None
+    sp._main_conn = mock.Mock(**{"poll.return_value": False})
+    sp._prefetch = _Prefetcher(mock.Mock(**{"get.side_effect": failure}), capacity)
+    try:
+        with pytest.raises(
+            RuntimeError, match="MTP subprocess data transport failed"
+        ) as exc:
+            try:
+                next(iter(sp))
+            finally:
+                sp.capture_final_state(timeout=0.01, local=True)
+        assert exc.value.__cause__ is failure
+        assert f"exit code {exitcode}" in str(exc.value)
+        assert sp._exhausted
+        assert sp._last_state is prior_state
+    finally:
+        sp._prefetch.stop()
 
 
 class TestCaptureFinalStateErrors:

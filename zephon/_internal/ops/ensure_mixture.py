@@ -10,7 +10,7 @@ import warnings
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Sequence, cast
 
 from zephon._internal.flush_context import in_shutdown_flush
 from zephon._internal.utils.length_extraction import extract_length
@@ -59,7 +59,7 @@ class EnsureMixtureConfig:
         Raises ValueError if token field cannot be found/detected.
         """
         if callable(self.weight_by):
-            return float(self.weight_by(record))
+            return float(cast(Any, self.weight_by)(record))
 
         if self.weight_by == "samples":
             return 1.0

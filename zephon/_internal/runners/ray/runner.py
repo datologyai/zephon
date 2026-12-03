@@ -10,7 +10,7 @@ import os
 import queue
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Sequence, cast
 
 import ray
 
@@ -26,7 +26,7 @@ from zephon._internal.runners.concurrent import (
     _QueueLike,
 )
 from zephon._internal.runners.ray.service import _RayActorGroup
-from zephon._internal.stream import RunnerStreamIn
+from zephon._internal.stream import Microbatch, RunnerStreamIn
 from zephon._internal.utils.thread_utils import THREAD_SUPPRESSION_ENV_VARS
 from zephon.observability.config import ExecutionTrackingMode
 
@@ -447,7 +447,7 @@ class RemoteStageRunner(ConcurrentStageRunner["_RayOperatorState"]):
             state.next_seq += 1
             result = RunnerResult(
                 seq=seq,
-                payload=batch,
+                payload=cast(Microbatch, batch),
                 wait_ns=0,
                 consumed_elements=0,
                 consumed_bytes=0,

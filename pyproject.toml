@@ -50,10 +50,14 @@ vortex = [
 ]
 array_record = [
     # Skip platforms without wheels (e.g. Windows) so uv sync --all-extras works.
+    # Keep older releases eligible where they have wheels. The newer floors keep
+    # universal locks from selecting 0.6.x for Python 3.13 or later.
     # Intel macOS needs 0.6.x (Python 3.10-3.12); the cap prevents universal locks
     # from selecting newer ARM-only wheels.
-    # Markers cannot express ABI/libc support (e.g. 3.14t); uv still checks it.
-    "array-record>=0.6.0; sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64')",
+    # Markers cannot express ABI/libc support (e.g. 3.14t).
+    "array-record>=0.6.0; python_version < '3.13' and (sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "array-record>=0.7.2; python_version == '3.13' and (sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "array-record>=0.8.2; python_version >= '3.14' and (sys_platform == 'linux' or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "array-record>=0.6.0,<0.7.0; sys_platform == 'darwin' and platform_machine == 'x86_64' and python_version < '3.13'",
     "cramjam>=2.8.0",  # ArrayRecord footer codecs (Zstd, Brotli, raw Snappy).
 ]
@@ -111,6 +115,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4,<8",
     "ruff>=0.1.0",
+    "ty>=1.0.0",
     "pyright>=1.1.0",
     "pre-commit>=3.0.0",
 ]
@@ -163,6 +168,12 @@ select = [
     "PLE",
     "UP006",
     "F401",
+    "F811",
+    "F822",
+    "F841",
+    "W605",
+    "N804",
+    "N805",
 ]
 extend-safe-fixes = [
     "UP006",
@@ -198,63 +209,74 @@ exclude = [
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D"]
+"tests/*" = ["D", "F811", "F841"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["zephon"]
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 
-[tool.pyright]
-typeCheckingMode = "basic"
-include = ["zephon/**"]
+[tool.ty.src]
+include = ["zephon", "tests/typing"]
 exclude = [
     "build/**",
     "node_modules/**",
     "docs/**",
     "scripts/**",
     "packaging/**",
+    "zephon/_version.py",
 ]
-pythonVersion = "3.12"
 
+[tool.ty.analysis]
+# Optional dependencies and platform/version-conditional modules that may not
+# be installed in every environment; internal `zephon.*` typos stay errors.
+allowed-unresolved-imports = [
+    "_multiprocessing",
+    "_posixshmem",
+    "array_record.**",
+    "attrs.**",
+    "backports.**",
+    "compression.**",
+    "cramjam.**",
+    "datasets.**",
+    "huggingface_hub.**",
+    "jinja2.**",
+    "lance.**",
+    "litdata.**",
+    "lz4.**",
+    "obstore.**",
+    "PIL.**",
+    "psutil.**",
+    "pyarrow.**",
+    "pydantic.**",
+    "ray.**",
+    "requests.**",
+    "streaming.**",
+    "tensorflow.**",
+    "tokenizers.**",
+    "torch.**",
+    "torchdata.**",
+    "transformers.**",
+    "urllib3.**",
+    "vortex.**",
+    "wrapt.importer",
+    "zstd.**",
+]
+
+[tool.ty.rules]
+# Matches prior pyright config (reportIncompatibleMethodOverride = "none").
+incompatible-method-override = "ignore"
+
+# Kept solely for checks not yet in ty 1.0 (overlapping overloads,
+# uninitialized instance variables, wildcard library imports) and
+# tests/packaging/test_verifytypes.py (--verifytypes).
+[tool.pyright]
+typeCheckingMode = "off"
+include = ["zephon/**"]
 reportMissingImports = "none"
 reportMissingModuleSource = "none"
-reportGeneralTypeIssues = "warning"
-reportArgumentType = "warning"
-reportAssignmentType = "warning"
-reportOptionalMemberAccess = "warning"
-reportAttributeAccessIssue = "warning"
-reportIndexIssue = "warning"
-reportCallIssue = "warning"
-reportUnnecessaryIsInstance = "warning"
-reportMissingTypeStubs = "none"
-reportIncompatibleMethodOverride = "none"
-reportIncompatibleVariableOverride = "error"
-reportUnusedImport = "error"
-reportUnusedClass = "warning"
-reportUnusedFunction = "warning"
-reportUnusedVariable = "error"
-reportDuplicateImport = "error"
-reportWildcardImportFromLibrary = "error"
-reportUntypedFunctionDecorator = "warning"
-reportPrivateImportUsage = "warning"
-reportUndefinedVariable = "error"
-strictParameterNoneValue = true
-reportPropertyTypeMismatch = "error"
-reportUntypedNamedTuple = "error"
-reportUnnecessaryCast = "error"
-reportInvalidTypeVarUse = "error"
 reportOverlappingOverload = "error"
 reportUninitializedInstanceVariable = "error"
-reportInvalidStringEscapeSequence = "error"
-reportMissingParameterType = "warning"
-reportCallInDefaultInitializer = "none"
-reportUnnecessaryComparison = "warning"
-reportSelfClsParameterName = "error"
-reportImplicitStringConcatenation = "warning"
-reportInvalidStubStatement = "error"
-reportIncompleteStub = "error"
-reportUnsupportedDunderAll = "error"
-reportUnusedCoroutine = "error"
+reportWildcardImportFromLibrary = "error"
 
 # Pytest
 [tool.pytest.ini_options]

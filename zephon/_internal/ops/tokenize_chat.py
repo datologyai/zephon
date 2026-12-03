@@ -23,6 +23,7 @@ from typing import (
 
 import numpy as np
 
+from zephon._internal.ops.deferred_padding import retag_padding
 from zephon._internal.ops.tokenize_base import _MISSING, TokenizeBase
 from zephon._internal.token_counting import (
     CountPlan,
@@ -587,6 +588,7 @@ class TokenizeChat(TokenizeBase):
                     )
                     if not report.ok:
                         raise ValidationError(report)
+                    assert verifier.setup_result is not None
                     self._template_setup_results[template] = verifier.setup_result
                 finally:
                     if truncation is None:
@@ -690,15 +692,15 @@ class TokenizeChat(TokenizeBase):
         """Encode one full render without requiring assistant-span metadata."""
         tok = cast("PreTrainedTokenizerFast", self.tok)
         text = tok.apply_chat_template(
-            messages,
+            cast(Any, messages),
             tokenize=False,
             add_generation_prompt=False,
             chat_template=template,
             **render_kwargs,
         )
-        ids = encode_rendered_text(tok, text, max_length=self._content_max_length)[
-            "input_ids"
-        ]
+        ids = encode_rendered_text(
+            tok, cast(str, text), max_length=self._content_max_length
+        )["input_ids"]
         return ids
 
     def _via_generation_tags(
@@ -1105,6 +1107,8 @@ class TokenizeChat(TokenizeBase):
         payload["input_ids"] = np.asarray(ids, dtype=np.int64)
         payload[self.mask_field_out] = mask
         record.payload = payload
+        # New input_ids: a padding tag from an earlier tokenize op is stale.
+        retag_padding([record], None)
         return [record]
 
     def process_one(self, elem: SampleRecord) -> list[SampleRecord]:

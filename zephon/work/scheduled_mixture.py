@@ -66,8 +66,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     Datasets, shuffling, exhaustion policies and lane assignment work as in
     :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
     ``exhausted_policy="redistribute"`` and token-denominated mixtures are not
-    supported. ``len()`` and ``total_samples`` are undefined, because the
-    length depends on the schedule.
+    supported. ``len()`` is undefined because the length depends on the
+    schedule. ``total_samples`` is infinity for an unbounded source.
 
     Checkpoints store the schedule's configuration (for a step plan, also the
     layout it was compiled for); restoring one requires a work source built
@@ -161,6 +161,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             # A step plan is checked once the engine compiles it.
             return
 
+        varying = rounds._varies
+
         def required(name: str) -> int:
             # Bound each chunk size by the weight the dataset reaches in rounds
             # of that size: a dataset active only in a short round need not
@@ -170,7 +172,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 _accumulator_quota_bound(
                     weight,
                     cfg.chunk_size if size is None else size,
-                    varying=rounds._varies,
+                    varying=varying,
                 )
                 for size, weight in rounds._peak_by_chunk_size(name).items()
             )
