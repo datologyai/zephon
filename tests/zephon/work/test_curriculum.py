@@ -3,6 +3,7 @@
 
 import copy
 import functools
+import json
 import math
 import operator
 import pickle
@@ -632,7 +633,7 @@ def test_schedule_survives_checkpoint_resume() -> None:
 
     work_load = _two_dataset_work(200, chunk_size=10, schedule=_crossfade(10))
     ws_load = work_load.clone_for_lane(0, canonical_replicas=1)
-    ws_load.load_state_dict(state)
+    ws_load.load_state_dict(json.loads(json.dumps(state)))
 
     for _ in range(3):
         assert ws_load.next_chunk().components == ws_save.next_chunk().components
@@ -864,6 +865,7 @@ def test_schedule_to_dict_round_trip() -> None:
         }
     )
     blob = original.to_dict()
+    assert json.loads(json.dumps(blob)) == blob
     assert {name: s["type"] for name, s in blob["schedules"].items()} == {
         "alpha": "PiecewiseLinearSchedule",
         "beta": "PiecewiseConstantSchedule",
