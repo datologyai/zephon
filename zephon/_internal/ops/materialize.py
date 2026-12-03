@@ -19,7 +19,7 @@ class Materialize(BaseOp):
             calibration_replayable=True,
             indexable=False,
             preserves_cursor_order=True,
-            one_to_one_records=True,
+            preserves_records=True,
         )
 
     def accumulator(

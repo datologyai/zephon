@@ -712,7 +712,7 @@ class StepMixturePlan:
     nearest aligned steps. :meth:`describe` shows where every breakpoint lands.
 
     Every pipeline operator must keep one record per source record
-    (``OpTraits(one_to_one_records=True)``) and preserve cursor order.
+    (``OpTraits(preserves_records=True)``) and preserve cursor order.
     """
 
     def __init__(

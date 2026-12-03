@@ -27,7 +27,7 @@ class AssertLineageOrder(BaseOp):
 
     def traits(self) -> OpTraits:
         return OpTraits(
-            indexable=True, preserves_cursor_order=True, one_to_one_records=True
+            indexable=True, preserves_cursor_order=True, preserves_records=True
         )
 
     def accumulator(

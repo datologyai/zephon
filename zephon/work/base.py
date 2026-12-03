@@ -484,14 +484,15 @@ class WorkSource(ABC):
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
-        record_count_blockers: tuple[str, ...] = (),
+        records_changed_by: tuple[str, ...] = (),
+        records_undeclared_by: tuple[str, ...] = (),
     ) -> None:
         """Reject a pipeline this source cannot run under.
 
         The engine calls this for every pipeline, before binding the layout.
         """
         del output_batch_size, preserves_cursor_order, global_batch_size
-        del record_count_blockers
+        del records_changed_by, records_undeclared_by
 
     def _bind_execution_layout(
         self, *, canonical_replicas: int, global_batch_size: int | None
@@ -501,11 +502,6 @@ class WorkSource(ABC):
         The engine calls this after validation and before it creates lane clones.
         """
         del canonical_replicas, global_batch_size
-
-    @property
-    def _requires_one_to_one_records(self) -> bool:
-        """Whether operators must keep exactly one record per source record."""
-        return False
 
     @property
     def _has_schedule(self) -> bool:

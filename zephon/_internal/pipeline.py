@@ -440,6 +440,7 @@ class Pipeline(_RecordOps):
         transform_fn: Callable[[SampleBatch], SampleBatch | None],
         *,
         drop_none: bool = True,
+        preserves_records: bool | None = None,
         placement: str = "auto",
         parallelism: Optional[int] = None,
     ) -> "Pipeline":
@@ -454,6 +455,11 @@ class Pipeline(_RecordOps):
                 If it returns None and drop_none=True, the batch is filtered out.
                 Supports lambdas, closures, and nested functions.
             drop_none: If True, drop batches where transform_fn returns None.
+            preserves_records: Set True to promise that transform_fn never
+                returns None and returns the same records, by identity and
+                order, as it receives. An optimizer-step curriculum
+                (``StepMixturePlan``) runs only pipelines whose ops all
+                preserve records. Default None (unknown).
             placement: Placement hint for this operator.
             parallelism: Override default parallelism for this operator.
 
@@ -463,7 +469,9 @@ class Pipeline(_RecordOps):
         Example:
             >>> pipeline.batch(32).map_batch(lambda b: process(b))
         """
-        op = MapBatchTransform(transform_fn, drop_none=drop_none)
+        op = MapBatchTransform(
+            transform_fn, drop_none=drop_none, preserves_records=preserves_records
+        )
         self._attach(
             "map_batch",
             op,
