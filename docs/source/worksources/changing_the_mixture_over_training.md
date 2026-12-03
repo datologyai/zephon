@@ -186,12 +186,12 @@ token budget when you select its records; Zephon then reads each record once.
 A dataset that the schedule holds at weight 0 is not read while it is there. If the source
 would end, or the schedule would finish, with such a dataset still holding records, Zephon
 raises instead of skipping them; keep a small positive weight until it runs dry.
-Redistribution needs a chunk-round schedule: a dataset that runs dry ends its chunk early,
-which would move every later optimizer step of a step plan.
+Redistribution works with both chunk-round and token-positioned schedules. A dataset that
+runs dry can end its chunk early, which would move every later optimizer step of a step plan.
 
 ### Phases in tokens
 
-A chunk always holds `chunk_size` records, so a round of long documents carries more tokens
+A full chunk holds `chunk_size` records, so a round of long documents carries more tokens
 than a round of short ones, and phases of equal length in rounds hold unequal token
 volumes. To place phase boundaries in tokens, pass `unit="token"` to the `MixtureSchedule`
 along with `token_estimation`. Positions then count the estimated tokens of every record
@@ -212,11 +212,12 @@ work_source = ScheduledMixtureWorkSource(
 )
 ```
 
-Rounds stay full while the next boundary is more than a round away. The round expected to
-cross it gives every lane a shorter chunk, sized from the current mixture's mean estimated
-record cost, and the next round switches. A switch lands as close to its position as that
-mean predicts the short round's records. The count keeps following the records actually
-drawn, so a miss does not carry into later boundaries.
+Near a boundary, the current mixture's mean estimated record cost determines how many
+records each lane should draw. A boundary exactly one round away uses a full chunk.
+If every lane draws its planned number of records, the next round switches
+even when their estimated costs differ from the mean. If redistribution cuts any lane
+short, the next round uses the tokens actually drawn to decide when to switch. Repeated
+breakpoints within a constant normalized mixture keep the usual chunk size.
 
 ## Resuming, repetition, and stopping
 
@@ -228,7 +229,8 @@ drawn, so a miss does not carry into later boundaries.
 - **Repeating datasets.** With `exhausted_policy="repeat"`, each dataset must be large
   enough for the largest per-chunk share the schedule ever gives it, including shares it
   takes over from redistributing datasets that ran dry, and in token mode the share of
-  records its token weight implies.
+  records its token weight implies. For token-positioned schedules, each repeat dataset must be able to
+  supply the records actually allocated to it in a chunk in one pass.
 - **Stopping.** A dataset at weight 0 never finishes a pass or runs out. Under
   `stop_after_passes` (the default is 1), every dataset must finish, so a dataset may end
   at 0 only once it has completed its passes. With `stop` policies or `max_repeats`, at

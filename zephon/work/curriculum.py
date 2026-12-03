@@ -20,6 +20,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
+from functools import cached_property
+from itertools import pairwise
 from typing import Any, ClassVar, Literal, final
 
 import numpy as np
@@ -372,6 +374,15 @@ class _Curriculum:
         """Every component's breakpoint positions, merged, with 0."""
         return self._breakpoints
 
+    @cached_property
+    def token_boundaries(self) -> tuple[int, ...]:
+        """Skip knots inside a single held mixture; retain ramp and phase boundaries."""
+        return tuple(
+            right
+            for left, right in pairwise(self._breakpoints)
+            if left not in self.held or self.held[left] != self.held.get(right)
+        )
+
     def _jumps(self) -> set[int]:
         """Positions where a PiecewiseConstantSchedule weight can jump."""
         return {
@@ -703,8 +714,7 @@ class MixtureSchedule:
         return {
             "type": "MixtureSchedule",
             "version": 1,
-            # Absent for chunk rounds, so those payloads keep their shape.
-            **({"unit": self._unit} if self._unit != "chunk_round" else {}),
+            "unit": self._unit,
             **self._curriculum.to_payload(),
         }
 
@@ -712,9 +722,9 @@ class MixtureSchedule:
     def from_dict(cls, state: Mapping[str, Any]) -> MixtureSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
         payload = _check_payload_fields(
-            state, "MixtureSchedule", required=(), optional=("unit",)
+            state, "MixtureSchedule", required=("unit",), optional=()
         )
-        unit = payload.get("unit", "chunk_round")
+        unit = payload["unit"]
         if unit not in _UNIT_NAMES:
             raise ValueError(f"unknown MixtureSchedule unit {unit!r}")
         schedule = cls.__new__(cls)

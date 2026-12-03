@@ -10,7 +10,7 @@ import random
 import threading
 from collections import Counter
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -680,6 +680,378 @@ def test_token_schedule_restores_inside_the_split_round(cut: int) -> None:
         assert _drawn(chunks) == references[lane_id]
 
 
+def _unit_cost_source(
+    sizes: dict[str, int], schedule: MixtureSchedule, **kwargs: Any
+) -> ScheduledMixtureWorkSource:
+    datasets = [
+        Dataset.from_dict(n, {0: InMemoryShard([{"text": "x"}] * size)})
+        for n, size in sizes.items()
+    ]
+    return ScheduledMixtureWorkSource(
+        datasets, schedule, lane_assignment="modulo", shuffle_shards=False, **kwargs
+    )
+
+
+@pytest.mark.parametrize("lanes, next_size", [(1, 48), (2, 12)])
+def test_redistribution_replans_an_incomplete_token_split(
+    lanes: int, next_size: int
+) -> None:
+    work = _unit_cost_source(
+        {"a": 1, "b": 200, "c": 200},
+        MixtureSchedule(
+            phases=[(0, {"a": 99, "b": 1, "c": 0}), (50, {"a": 0, "b": 1, "c": 99})],
+            unit="token",
+        ),
+        chunk_size=100,
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, lanes)
+    assert _counts(lane.next_chunk()) == {"a": 1, "b": 1}
+    restored = work.clone_for_lane(0, lanes)
+    restored.load_state_dict(lane.state_dict())
+    for source in (lane, restored):
+        # With two lanes, lane 1 still takes its planned 25 in round 0.
+        # That leaves 23 tokens, or about 12 records per lane in round 1.
+        assert _counts(source.next_chunk()) == {"b": next_size}
+        chunk = source.next_chunk()
+        assert chunk is not None and chunk.target_mixture == {"b": 0.01, "c": 0.99}
+
+
+@pytest.mark.parametrize("boundary, expected_records", [(10, 5), (19, 10), (20, 10)])
+def test_completed_token_split_advances_despite_cost_estimation_error(
+    boundary: int, expected_records: int
+) -> None:
+    datasets = [
+        Dataset.from_dict(
+            "a",
+            {
+                0: InMemoryShard([{"text": "x"}] * 10),
+                1: InMemoryShard([{"text": "xxx"}] * 10),
+            },
+        ),
+        _make_dataset("b", 100),
+    ]
+    work = ScheduledMixtureWorkSource(
+        datasets,
+        MixtureSchedule(
+            phases=[(0, {"a": 1, "b": 0}), (boundary, {"a": 0, "b": 1})], unit="token"
+        ),
+        chunk_size=10,
+        shuffle_shards=False,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    # The mean cost is two. Even when the boundary calls for a full chunk,
+    # delivering all planned records from the cheaper shard completes the round.
+    assert _counts(lane.next_chunk()) == {"a": expected_records}
+    assert lane.state_dict()["schedule_state"]["tokens_drawn"] == expected_records
+    assert _counts(lane.next_chunk()) == {"b": 10}
+
+
+@pytest.mark.parametrize("policy", ["stop", "redistribute", "repeat"])
+def test_scheduled_length_accounts_for_early_exhaustion(policy: str) -> None:
+    work = _unit_cost_source(
+        {"a": 2, "b": 100},
+        MixtureSchedule(phases=[(0, {"a": 1, "b": 0}), (100, {"a": 0, "b": 1})]),
+        chunk_size=2,
+        exhausted_policy={"a": policy, "b": "repeat"},
+        max_repeats={"a": 0, "b": None} if policy == "repeat" else None,
+    )
+    with pytest.raises(RuntimeError, match="depends on the schedule"):
+        _ = work.total_samples
+    lane = work.clone_for_lane(0, 1)
+    assert _counts(lane.next_chunk()) == {"a": 2}
+    assert lane.next_chunk() is None
+
+
+def test_scheduled_length_with_a_repeat_in_every_phase_is_unbounded() -> None:
+    work = _unit_cost_source(
+        {"a": 100, "b": 100, "c": 1},
+        MixtureSchedule(
+            phases=[(0, {"a": 1, "b": 0, "c": 1}), (5, {"a": 0, "b": 1, "c": 1})]
+        ),
+        chunk_size=2,
+        exhausted_policy={"a": "repeat", "b": "repeat", "c": "redistribute"},
+    )
+    assert work.total_samples == math.inf
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_zero_debt_retirement_resets_survivor_rounding(scheduled: bool) -> None:
+    weights = {"a": 1.0, "b": 1.0, "c": 1.0, "d": 6.0}
+    datasets = [_make_dataset(n, 8 if n == "d" else 1) for n in weights]
+    policies = {n: "redistribute" if n == "d" else "repeat" for n in weights}
+    if scheduled:
+        work = ScheduledMixtureWorkSource(
+            datasets, MixtureSchedule(weights), chunk_size=3, exhausted_policy=policies
+        )
+    else:
+        work = StaticMixtureWorkSource(
+            datasets, weights, chunk_size=3, exhausted_policy=policies
+        )
+    lane = work.clone_for_lane(0, 1)
+    for _ in range(4):
+        assert _counts(lane.next_chunk())["d"] == 2
+    restored = work.clone_for_lane(0, 1)
+    restored.load_state_dict(lane.state_dict())
+    for source in (lane, restored):
+        for _ in range(3):
+            assert _counts(source.next_chunk()) == {"a": 1, "b": 1, "c": 1}
+
+
+def test_fractional_costs_are_charged_once_and_round_to_the_same_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    schedule = MixtureSchedule(
+        {
+            "a": PiecewiseLinearSchedule([(0, 1.0), (17, 0.0)]),
+            "b": PiecewiseLinearSchedule([(0, 0.0), (17, 1.0)]),
+        },
+        unit="token",
+    )
+    work = _unit_cost_source(
+        {"a": 100, "b": 100},
+        schedule,
+        chunk_size=10,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.2),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    calls = 0
+    original = static_mixture.PerShardTokenCost.cost
+
+    def counted(self: Any, name: str, sample_id: Any) -> float:
+        nonlocal calls
+        calls += 1
+        return original(self, name, sample_id)
+
+    monkeypatch.setattr(static_mixture.PerShardTokenCost, "cost", counted)
+    assert _counts(lane.next_chunk()) == {"a": 10}
+    assert calls == 10
+    assert lane.state_dict()["schedule_state"]["tokens_drawn"] == 12
+    chunk = lane.next_chunk()
+    assert chunk is not None and chunk.target_mixture == schedule.weights_at(12)
+
+
+def test_terminal_token_attempt_does_not_charge_rolled_back_draws() -> None:
+    work = _unit_cost_source(
+        {"a": 12},
+        MixtureSchedule({"a": 1.0}, unit="token"),
+        chunk_size=10,
+        exhausted_policy="stop",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    assert _counts(lane.next_chunk()) == {"a": 10}
+    assert lane.next_chunk() is None
+    state = lane.state_dict()
+    assert state["schedule_state"]["tokens_drawn"] == 10
+    restored = work.clone_for_lane(0, 1)
+    restored.load_state_dict(state)
+    assert restored.next_chunk() is None
+    assert restored.state_dict() == state
+
+
+@pytest.mark.parametrize("available", [4, 5])
+def test_token_split_validates_actual_repeat_draws(available: int) -> None:
+    work = _unit_cost_source(
+        {"a": available, "b": 100, "c": 100},
+        MixtureSchedule(
+            phases=[(0, {"a": 1, "b": 1, "c": 0}), (10, {"a": 0, "b": 0, "c": 1})],
+            unit="token",
+        ),
+        chunk_size=100,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    if available == 5:
+        assert _counts(lane.next_chunk()) == {"a": 5, "b": 5}
+        assert _counts(lane.next_chunk()) == {"c": 100}
+    else:
+        before = lane.state_dict()
+        for _ in range(2):
+            with pytest.raises(ValueError, match="requires at least 5"):
+                lane.next_chunk()
+            after = lane.state_dict()
+            for key in ("cursor_states", "token_deficits", "global_chunk_index"):
+                assert after[key] == before[key]
+            assert after["schedule_state"]["tokens_drawn"] == 0
+
+
+def test_undersized_token_repeat_fails_before_resetting_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    work = _unit_cost_source(
+        {"a": 1, "b": 20_000},
+        MixtureSchedule({"a": 1, "b": 1}, unit="token"),
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+
+    def unexpected_reset(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("this chunk has already used a whole pass of a")
+
+    monkeypatch.setattr(static_mixture._DatasetCursor, "reset", unexpected_reset)
+    with pytest.raises(ValueError, match="'a' has 1 samples.*at least 2"):
+        lane.next_chunk()
+    assert lane.state_dict()["global_chunk_index"] == 0
+
+
+def test_stop_can_terminate_a_token_chunk_after_a_repeat_overdraw() -> None:
+    work = _unit_cost_source(
+        {"a": 1, "b": 3},
+        MixtureSchedule(
+            phases=[(0, {"a": 0, "b": 1}), (2, {"a": 9, "b": 1})], unit="token"
+        ),
+        chunk_size=100,
+        exhausted_policy={"a": "repeat", "b": "stop"},
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    assert _counts(lane.next_chunk()) == {"b": 2}
+    before = lane.state_dict()
+    assert lane.next_chunk() is None
+    after = lane.state_dict()
+    for key in ("cursor_states", "token_deficits", "global_chunk_index"):
+        assert after[key] == before[key]
+    assert after["schedule_state"]["tokens_drawn"] == 2
+
+
+def test_token_split_ignores_an_unchanged_normalized_mixture() -> None:
+    work = _unit_cost_source(
+        {"a": 200, "b": 200},
+        MixtureSchedule(
+            phases=[
+                (0, {"a": 1, "b": 1}),
+                (2, {"a": 2, "b": 2}),
+                (6, {"a": 0, "b": 1}),
+            ],
+            unit="token",
+        ),
+        chunk_size=10,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 2)
+    assert sum(_counts(lane.next_chunk()).values()) == 3
+    restored = work.clone_for_lane(0, 2)
+    restored.load_state_dict(lane.state_dict())
+    assert _counts(restored.next_chunk()) == _counts(lane.next_chunk()) == {"b": 10}
+
+
+@pytest.mark.parametrize("unit", ["chunk_round", "token"])
+def test_length_after_a_successful_handoff_to_unbounded_repeat(
+    unit: Literal["chunk_round", "token"],
+) -> None:
+    work = _unit_cost_source(
+        {"a": 10, "b": 10},
+        MixtureSchedule(
+            phases=[
+                (0, {"a": 1, "b": 0}),
+                (10 if unit == "token" else 1, {"a": 0, "b": 1}),
+            ],
+            unit=unit,
+        ),
+        chunk_size=10,
+        exhausted_policy={"a": "redistribute", "b": "repeat"},
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    lane = work.clone_for_lane(0, 1)
+    with pytest.raises(RuntimeError, match="depends on the schedule"):
+        _ = lane.total_samples
+    assert _counts(lane.next_chunk()) == {"a": 10}
+    assert _counts(lane.next_chunk()) == {"b": 10}
+    assert lane.total_samples == math.inf
+    restored = work.clone_for_lane(0, 1)
+    restored.load_state_dict(lane.state_dict())
+    assert restored.total_samples == math.inf
+
+
+def test_step_plan_repeat_error_only_suggests_supported_policies() -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("a", 2)],
+        StepMixturePlan(total_steps=8, phases=[(0, {"a": 1})]),
+        chunk_size=4,
+    )
+    with pytest.raises(ValueError, match="Reduce chunk_size") as exc:
+        _prepare_like_the_engine(
+            work,
+            canonical_replicas=1,
+            output_batch_size=4,
+            preserves_cursor_order=True,
+            global_batch_size=4,
+        )
+    assert "redistribute" not in str(exc.value)
+
+
+def test_token_schedule_rejects_a_repeat_too_small_for_its_split() -> None:
+    work = _unit_cost_source(
+        {"a": 9, "b": 500},
+        MixtureSchedule(
+            phases=[(0, {"a": 1, "b": 0}), (10, {"a": 0, "b": 1})], unit="token"
+        ),
+        chunk_size=100,
+        exhausted_policy="repeat",
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    with pytest.raises(ValueError, match="'a' has 9 samples.*at least 10"):
+        work.clone_for_lane(0, 1).next_chunk()
+
+
+def test_token_schedule_rechecks_repeat_size_after_another_lane_retires_a_dataset() -> (
+    None
+):
+    work = _unit_cost_source(
+        {"a": 2, "b": 3},
+        MixtureSchedule({"a": 1, "b": 9}, unit="token"),
+        chunk_size=10,
+        exhausted_policy={"a": "repeat", "b": "redistribute"},
+        token_estimation=TokenEstimation(primer=1.0),
+    )
+    work.prime()
+    assert _counts(work.clone_for_lane(0, 2).next_chunk()) == {"a": 1, "b": 3}
+    # Lane 1 is still in round 0 but now draws its entire chunk from a.
+    with pytest.raises(ValueError, match="'a' has 2 samples.*at least 10"):
+        work.clone_for_lane(1, 2).next_chunk()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("chunk_round", 1),
+        ("chunk_size", 0),
+        ("chunk_size", 17),
+        ("position", -1),
+        ("position", True),
+        ("position", 1_000_000),
+        ("split_boundary", 7),
+        ("split_boundary", True),
+    ],
+)
+def test_restore_rejects_invalid_token_round(field: str, value: Any) -> None:
+    work = _token_work(200, 1_000, chunk_size=16, exhausted_policy="repeat")
+    lane = work.clone_for_lane(0, 2)
+    lane.next_chunk()
+    state = lane.state_dict()
+    state["schedule_state"]["round"][field] = value
+    with pytest.raises(RuntimeError, match="invalid checkpoint token round"):
+        work.clone_for_lane(0, 2).load_state_dict(state)
+
+
 def test_token_schedule_needs_token_estimation_and_a_matching_checkpoint() -> None:
     datasets = [_make_dataset("alpha", 100), _make_dataset("beta", 100)]
     tokens = MixtureSchedule({"alpha": 1.0, "beta": 1.0}, unit="token")
@@ -689,7 +1061,7 @@ def test_token_schedule_needs_token_estimation_and_a_matching_checkpoint() -> No
         MixtureSchedule({"alpha": 1.0}, unit="tokens")  # type: ignore[arg-type]
     assert MixtureSchedule.from_dict(tokens.to_dict()) == tokens
     rounds = MixtureSchedule({"alpha": 1.0, "beta": 1.0})
-    assert "unit" not in rounds.to_dict()
+    assert rounds.to_dict()["unit"] == "chunk_round"
     assert rounds != tokens
 
     def build(schedule: MixtureSchedule) -> WorkSource:
@@ -1486,12 +1858,12 @@ def test_curriculum_from_dict_is_strict(cls: Any) -> None:
         cls.from_dict({**payload, "schedules": {"a": {"type": "ConstantSchedule"}}})
 
 
-def test_mixture_schedule_keeps_its_schedules_payload() -> None:
-    # Checkpoints store this payload: the schedules form must not change.
+def test_mixture_schedule_serializes_its_unit_and_schedules() -> None:
     schedule = MixtureSchedule({"a": PiecewiseConstantSchedule([(0, 1.0)]), "b": 1.0})
     assert schedule.to_dict() == {
         "type": "MixtureSchedule",
         "version": 1,
+        "unit": "chunk_round",
         "schedules": {
             "a": {"type": "PiecewiseConstantSchedule", "breakpoints": [[0, 1.0]]},
             "b": {"type": "ConstantSchedule", "weight": 1.0},
