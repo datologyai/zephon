@@ -888,7 +888,7 @@ class StepMixturePlan:
     def _neighbours(self, step: int) -> tuple[int, int]:
         """Open bounds on moving ``step`` without passing its own components' breakpoints."""
         lower, upper = -1, self._total_steps
-        ends_only_interpolations = True
+        ends_interpolations = True
         for schedule in self._curriculum.schedules:
             positions = _breakpoint_positions(schedule)
             index = bisect_left(positions, step)
@@ -898,10 +898,12 @@ class StepMixturePlan:
                 lower = max(lower, positions[index - 1])
             if index + 1 < len(positions):
                 upper = min(upper, positions[index + 1])
+                ends_interpolations = False
             elif not isinstance(schedule, PiecewiseLinearSchedule):
-                ends_only_interpolations = False
-        if upper == self._total_steps and ends_only_interpolations:
-            # As the constructor allows, an interpolation may end at total_steps.
+                ends_interpolations = False
+        if ends_interpolations:
+            # As the constructor allows, an interpolation's last breakpoint may
+            # sit at total_steps.
             upper += 1
         return lower, upper
 
