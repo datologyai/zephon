@@ -95,8 +95,8 @@ EXPECTED_ALL = {
         "MixtureReadMode",
         "MixtureSchedule",
         "MixtureSpec",
-        "PhaseConstantSchedule",
-        "PhaseLinearSchedule",
+        "PiecewiseConstantSchedule",
+        "PiecewiseLinearSchedule",
         "ScheduledMixtureWorkSource",
         "StaticMixtureWorkSource",
         "StepMixturePlan",
@@ -283,8 +283,8 @@ EXPECTED_ALL = {
     "zephon.work.curriculum": [
         "ConstantSchedule",
         "MixtureSchedule",
-        "PhaseConstantSchedule",
-        "PhaseLinearSchedule",
+        "PiecewiseConstantSchedule",
+        "PiecewiseLinearSchedule",
         "StepMixturePlan",
     ],
     "zephon.work.mixture": [
