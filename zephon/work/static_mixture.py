@@ -1387,7 +1387,10 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
 
         for name in component_order:
             self._accumulators[name] += weights[name] * chunk_size
-            q = int(self._accumulators[name])  # truncation toward zero
+            # Never negative: produce() skips a negative quota, so the chunk
+            # would overshoot its size. An accumulator a weight change left
+            # below -1 repays the debt by drawing nothing until it recovers.
+            q = max(int(self._accumulators[name]), 0)
             self._accumulators[name] -= q
             quotas[name] = q
             total += q

@@ -637,6 +637,10 @@ class MixtureSchedule:
         """Every round uses the work source's ``chunk_size``."""
         del chunk_round
 
+    def _peak_by_chunk_size(self, name: str) -> dict[int | None, float]:
+        """``name``'s peak, in full-size rounds: every round has the same size."""
+        return {None: self.max_weight(name)}
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
