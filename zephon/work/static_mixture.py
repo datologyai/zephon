@@ -8,7 +8,7 @@ import math
 import random
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, ClassVar, Literal
@@ -38,8 +38,6 @@ from zephon.work.token_estimation import (
 )
 
 _GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15  # Used to decorrelate derived seeds.
-# chunk_size when neither chunk_size nor chunk_tokens is given.
-_DEFAULT_CHUNK_SIZE = 16384
 
 #: Multiplier applied to the largest shard when ``shuffle_block_size="auto"``.
 _AUTO_BLOCK_SIZE_FACTOR = 8
@@ -154,7 +152,6 @@ class _AllocationConfig:
     reshuffle_on_repeat: Mapping[str, bool]
     max_repeats: Mapping[str, int | None]
     stop_after_passes: int | None = None
-    chunk_tokens: int | None = None
     _legacy_repeat_skip_tail: bool = field(default=False, kw_only=True)
     redistributing: frozenset[str] = field(init=False)
 
@@ -170,15 +167,17 @@ class _AllocationConfig:
         )
 
 
-def _is_unbounded(cfg: _AllocationConfig) -> bool:
+def _is_unbounded(cfg: _AllocationConfig, drawing: Iterable[str] | None = None) -> bool:
     """True when nothing can ever force termination.
 
     Redistributing datasets eventually leave the mix. Any remaining uncapped
     repeats run forever unless a stop policy, repeat cap, or pass floor ends the run.
+    ``drawing`` limits this to the datasets that still draw (default: all).
     """
     if cfg.stop_after_passes is not None:
         return False
-    survivors = [name for name in cfg.component_order if name not in cfg.redistributing]
+    names = cfg.component_order if drawing is None else drawing
+    survivors = [name for name in names if name not in cfg.redistributing]
     return bool(survivors) and all(
         cfg.exhausted_policy[name] == "repeat" and cfg.max_repeats[name] is None
         for name in survivors
@@ -336,15 +335,10 @@ def _repeat_liveness_error(
         if schedule_peak is None
         else f"schedule peak weight={schedule_peak * 100:.4g}%"
     )
-    size_desc = (
-        f"chunk_tokens={cfg.chunk_tokens}"
-        if cfg.chunk_tokens is not None
-        else f"chunk_size={cfg.chunk_size}"
-    )
     parts = [
         f"Dataset '{name}' has {available} samples but repeat policy requires "
         f"at least {required} for its per-chunk allocation "
-        f"({size_desc}, {weight}).",
+        f"(chunk_size={cfg.chunk_size}, {weight}).",
         "Each allocation must fit within a single dataset pass.",
     ]
     if cfg.stop_after_passes is not None:
@@ -363,9 +357,6 @@ def _repeat_liveness_error(
         if single_dataset
         else "Reduce chunk_size."
     )
-    if schedule_peak is not None:
-        # Schedules reject redistribution.
-        return "\n".join(parts)
     redistribution = (
         "To read each dataset once and allow short chunks, "
         "set exhausted_policy='redistribute'"
@@ -398,16 +389,20 @@ def _accumulator_quota_bound(
     return min(bound, chunk_size)
 
 
+#: Per dataset, chunk size -> the largest share of a chunk's draws it takes.
+_PeakShares = Mapping[str, Mapping[int, float]]
+
+
 def _validate_repeat_liveness(
     cfg: _AllocationConfig,
     cursors: Mapping[str, "_DatasetCursor"],
     min_required: Callable[[str], int],
-    schedule_peak: Callable[[str], float] | None = None,
+    schedule_peaks: _PeakShares | None = None,
 ) -> None:
     """Reject repeat datasets smaller than their per-chunk demand bound.
 
-    ``min_required`` is the mode's bound. ``schedule_peak`` reports a
-    scheduled source's peak weight instead of its current one.
+    ``min_required`` is the mode's bound. ``schedule_peaks`` reports a
+    scheduled source's peak share instead of its current weight.
     """
     for name in cfg.component_order:
         if cfg.exhausted_policy[name] != "repeat":
@@ -415,7 +410,9 @@ def _validate_repeat_liveness(
         required = min_required(name)
         cursor = cursors[name]
         if cursor._total_samples < required:
-            peak = None if schedule_peak is None else schedule_peak(name)
+            peak = (
+                None if schedule_peaks is None else max(schedule_peaks[name].values())
+            )
             raise ValueError(
                 _repeat_liveness_error(cfg, name, cursor._total_samples, required, peak)
             )
@@ -1245,8 +1242,23 @@ class AllocationStrategy(ABC):
         """
         return dict(self._active_weights(cursors)) if self._redistributing else None
 
-    def validate_liveness(self, cursors: dict[str, _DatasetCursor]) -> None:
+    def _fixed_peak_shares(self, shares: Mapping[str, float]) -> _PeakShares:
+        return {
+            name: {self._config.chunk_size: share} for name, share in shares.items()
+        }
+
+    def validate_liveness(
+        self,
+        cursors: dict[str, _DatasetCursor],
+        peak_shares: _PeakShares | None = None,
+        *,
+        varying: bool = False,
+    ) -> None:
         """Reject repeat datasets too small to fill their largest per-chunk quota.
+
+        ``peak_shares`` gives, per dataset and chunk size, the largest share
+        of a chunk's draws the dataset can take; by default the strategy's own
+        fixed weights. ``varying`` says the shares change between chunks.
 
         A no-op by default. Strategies with a closed-form per-chunk demand
         override. Safe to call eagerly: a strategy that cannot check yet (token
@@ -1350,7 +1362,13 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
             else dict.fromkeys(config.component_order, 0.0)
         )
 
-    def validate_liveness(self, cursors: dict[str, _DatasetCursor]) -> None:
+    def validate_liveness(
+        self,
+        cursors: dict[str, _DatasetCursor],
+        peak_shares: _PeakShares | None = None,
+        *,
+        varying: bool = False,
+    ) -> None:
         """Reject a repeat dataset smaller than its worst-case chunk quota.
 
         See :func:`_accumulator_quota_bound`; the runtime check in
@@ -1358,12 +1376,19 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         repeat component's largest survivor share.
         """
         cfg = self._config
-        shares = self._max_repeat_shares(cfg.weights)
+        peaks = (
+            self._fixed_peak_shares(self._max_repeat_shares(cfg.weights))
+            if peak_shares is None
+            else peak_shares
+        )
 
         def required(n: str) -> int:
-            return _accumulator_quota_bound(shares[n], cfg.chunk_size)
+            return max(
+                _accumulator_quota_bound(share, size, varying=varying)
+                for size, share in peaks[n].items()
+            )
 
-        _validate_repeat_liveness(cfg, cursors, required)
+        _validate_repeat_liveness(cfg, cursors, required, peak_shares)
 
     def set_chunk_size(self, chunk_size: int) -> None:
         self._chunk_size = chunk_size
@@ -1871,7 +1896,6 @@ class TokenAwareStrategy(_ReweightableStrategy):
         estimation: TokenEstimation,
         deficits: dict[str, float] | None = None,
         ratios: dict[str, TokenRatio] | None = None,
-        token_carry: float = 0.0,
     ) -> None:
         super().__init__(config)
         self._datasets_by_name = dict(datasets_by_name)
@@ -1885,10 +1909,10 @@ class TokenAwareStrategy(_ReweightableStrategy):
         self._ratios: dict[str, TokenRatio] | None = (
             dict(ratios) if ratios is not None else None
         )
-        self._token_carry: float = float(token_carry)
         # O(shards) lookup table; rebuilt per process from the local catalog
         # rather than pickled (see __getstate__) or cloned.
         self._cost_table: PerShardTokenCost | None = None
+        self._chunk_size = config.chunk_size
 
     # -- priming ------------------------------------------------------------
 
@@ -1950,23 +1974,21 @@ class TokenAwareStrategy(_ReweightableStrategy):
 
     def _snapshot(
         self, cursors: dict[str, _DatasetCursor]
-    ) -> tuple[dict[str, float], dict[str, _CursorSnapshot], float]:
-        """Copy retry-start state (deficits + cursor positions + token carry) for rollback."""
+    ) -> tuple[dict[str, float], dict[str, _CursorSnapshot]]:
+        """Copy retry-start state (deficits + cursor positions) for rollback."""
         return (
             dict(self._deficits),
             {name: cur._snapshot_state() for name, cur in cursors.items()},
-            self._token_carry,
         )
 
     def _restore(
         self,
         cursors: dict[str, _DatasetCursor],
-        snapshot: tuple[dict[str, float], dict[str, _CursorSnapshot], float],
+        snapshot: tuple[dict[str, float], dict[str, _CursorSnapshot]],
     ) -> None:
         """Wind deficits and every cursor back to a retry-start snapshot."""
-        deficits, cursor_states, token_carry = snapshot
+        deficits, cursor_states = snapshot
         self._deficits = dict(deficits)
-        self._token_carry = token_carry
         for name, state in cursor_states.items():
             cursors[name]._restore_snapshot_state(
                 state, reshuffle=self._config.reshuffle_on_repeat[name]
@@ -2005,17 +2027,9 @@ class TokenAwareStrategy(_ReweightableStrategy):
         drawn: list[list[SampleId]] = [[] for _ in order]
 
         # Every draw consumes a record, so wrapping as often as the carried
-        # deficit demands still terminates within the chunk budget.
+        # deficit demands still ends within the chunk's draws.
         best = rr.select()
-        chunk_tokens = cfg.chunk_tokens
-        budget = (
-            float(cfg.chunk_size)
-            if chunk_tokens is None
-            else chunk_tokens - self._token_carry
-        )
-        drawn_budget = 0.0
-        early_stop = False
-        while drawn_budget < budget:
+        for _ in range(self._chunk_size):
             sample_id = cursor_list[best].next_one()
             if sample_id is None:
                 name = order[best]
@@ -2023,7 +2037,6 @@ class TokenAwareStrategy(_ReweightableStrategy):
                 if cfg.exhausted_policy[name] == "redistribute":
                     # Commit this tail; the next chunk's target drops the
                     # component.
-                    early_stop = True
                     break
                 ds_max = cfg.max_repeats[name]
                 if (
@@ -2043,15 +2056,7 @@ class TokenAwareStrategy(_ReweightableStrategy):
                 assert sample_id is not None
 
             drawn[best].append(sample_id)
-            sample_cost = cost(order[best], sample_id)
-            drawn_budget += 1.0 if chunk_tokens is None else sample_cost
-            best = rr.charge_and_select(best, sample_cost)
-
-        if chunk_tokens is not None:
-            self._token_carry = 0.0 if early_stop else drawn_budget - budget
-            # The loop stops on the draw that crosses the budget, and
-            # validate_chunk_tokens() keeps every draw within chunk_tokens.
-            assert 0.0 <= self._token_carry < chunk_tokens
+            best = rr.charge_and_select(best, cost(order[best], sample_id))
 
         # Checkpoint validation requires deficit keys for retired components too.
         self._deficits.update(zip(order, rr.deficits))
@@ -2084,7 +2089,7 @@ class TokenAwareStrategy(_ReweightableStrategy):
             retry = False
 
             best = rr.select()
-            for _ in range(cfg.chunk_size):
+            for _ in range(self._chunk_size):
                 sample_id = cursor_list[best].next_one()
                 if sample_id is None:
                     name = order[best]
@@ -2159,72 +2164,50 @@ class TokenAwareStrategy(_ReweightableStrategy):
         total = sum(raw.values())
         return {name: value / total for name, value in raw.items()}
 
-    def validate_chunk_tokens(self) -> None:
-        """Reject a ``chunk_tokens`` budget that one record could overshoot by itself."""
-        chunk_tokens = self._config.chunk_tokens
-        if chunk_tokens is None or not self.is_primed:
-            return
-        costs = self._ensure_cost_table()
-        for name in self._config.component_order:
-            largest = costs.max_cost(name)
-            if largest > chunk_tokens:
-                raise ValueError(
-                    f"chunk_tokens={chunk_tokens} is smaller than the largest "
-                    f"estimated record cost of dataset {name!r} "
-                    f"({largest:.1f} tokens); the overshoot could not be carried "
-                    f"into the next chunk. Use a chunk_tokens of at least "
-                    f"{math.ceil(largest)}."
-                )
+    def validate_liveness(
+        self,
+        cursors: dict[str, _DatasetCursor],
+        peak_shares: _PeakShares | None = None,
+        *,
+        varying: bool = False,
+    ) -> None:
+        """Reject repeat datasets that are clearly too small for token draws.
 
-    def validate_liveness(self, cursors: dict[str, _DatasetCursor]) -> None:
-        """Reject repeat datasets that are clearly too small for token draws."""
+        ``peak_shares`` are shares of a chunk's records, not of its tokens.
+        """
+        del varying  # the safety factor already covers carried deficits
         if not self.is_primed:
             return
         cfg = self._config
         if not any(policy == "repeat" for policy in cfg.exhausted_policy.values()):
             return
-        if cfg.chunk_tokens is not None:
-            costs = self._ensure_cost_table()
-            shares = self._max_repeat_shares(cfg.weights)
-            chunk_tokens = cfg.chunk_tokens
+        peaks = (
+            self._fixed_peak_shares(self._max_repeat_shares(self.effective_shares()))
+            if peak_shares is None
+            else peak_shares
+        )
 
-            def required(name: str) -> int:
-                return math.ceil(
-                    (shares[name] * chunk_tokens / costs.mean_cost(name))
-                    * self._TOKEN_LIVENESS_SAFETY
-                )
-        else:
-            shares = self._max_repeat_shares(self.effective_shares())
+        def required(name: str) -> int:
+            # No component can supply more than the entire chunk.
+            return max(
+                min(size, math.ceil(share * size * self._TOKEN_LIVENESS_SAFETY))
+                for size, share in peaks[name].items()
+            )
 
-            def required(name: str) -> int:
-                bound = math.ceil(
-                    shares[name] * cfg.chunk_size * self._TOKEN_LIVENESS_SAFETY
-                )
-                # No component can supply more than the entire chunk.
-                return min(cfg.chunk_size, bound)
-
-        _validate_repeat_liveness(cfg, cursors, required)
+        _validate_repeat_liveness(cfg, cursors, required, peak_shares)
 
     def estimate_remaining_samples(self, cursors: dict[str, _DatasetCursor]) -> int:
         """Estimate remaining samples from token-mode effective draw shares."""
         cfg = self._config
-        if cfg.chunk_tokens is not None:
-            costs = self._ensure_cost_table()
-            chunk_tokens = cfg.chunk_tokens
-            return _average_quota_remaining_samples(
-                cfg,
-                cursors,
-                {
-                    name: cfg.weights[name] * chunk_tokens / costs.mean_cost(name)
-                    for name in cfg.component_order
-                },
-            )
         shares = self.effective_shares()
         return _average_quota_remaining_samples(
             cfg,
             cursors,
             {name: shares[name] * cfg.chunk_size for name in cfg.component_order},
         )
+
+    def set_chunk_size(self, chunk_size: int) -> None:
+        self._chunk_size = chunk_size
 
     # -- clone / checkpoint -------------------------------------------------
 
@@ -2236,7 +2219,6 @@ class TokenAwareStrategy(_ReweightableStrategy):
             estimation=self._estimation,
             deficits=self._deficits,
             ratios=self._ratios,
-            token_carry=self._token_carry,
         )
         clone._with_weights_of(self)
         return clone
@@ -2250,9 +2232,6 @@ class TokenAwareStrategy(_ReweightableStrategy):
                 None
                 if self._ratios is None
                 else {name: ratio.to_state() for name, ratio in self._ratios.items()}
-            ),
-            "token_carry": (
-                None if self._config.chunk_tokens is None else self._token_carry
             ),
         }
 
@@ -2298,7 +2277,6 @@ class TokenAwareStrategy(_ReweightableStrategy):
             estimation=estimation,
             deficits=ckpt.token_deficits,
             ratios=ratios,
-            token_carry=0.0 if ckpt.token_carry is None else float(ckpt.token_carry),
         )
 
 
@@ -2379,7 +2357,7 @@ class _MixtureWorkSource(WorkSource):
         self,
         datasets: list[Dataset],
         weights: Mapping[str, float],
-        chunk_size: int | None = None,
+        chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,
@@ -2390,24 +2368,9 @@ class _MixtureWorkSource(WorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
-        chunk_tokens: int | None = None,
     ) -> None:
-        if chunk_size is not None and chunk_tokens is not None:
-            raise ValueError(
-                "Pass chunk_size or chunk_tokens, not both: with chunk_tokens a "
-                "chunk holds as many records as its token budget needs."
-            )
-        if chunk_size is None:
-            chunk_size = _DEFAULT_CHUNK_SIZE
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
-        if chunk_tokens is not None:
-            if type(chunk_tokens) is not int or chunk_tokens <= 0:
-                raise ValueError(
-                    f"chunk_tokens must be a positive int, got {chunk_tokens!r}"
-                )
-            if token_estimation is None:
-                raise ValueError("chunk_tokens requires token_estimation")
         if not datasets:
             raise ValueError("At least one dataset must be provided")
         if lane_assignment not in ("modulo", "permute"):
@@ -2610,7 +2573,6 @@ class _MixtureWorkSource(WorkSource):
             reshuffle_on_repeat=reshuffle_on_repeat_map,
             max_repeats=max_repeats_map,
             stop_after_passes=stop_after_passes,
-            chunk_tokens=chunk_tokens,
         )
 
         self._strategy: AllocationStrategy = self._build_fresh_strategy()
@@ -2683,6 +2645,19 @@ class _MixtureWorkSource(WorkSource):
     def _schedule_config(self) -> dict[str, Any] | None:
         """Schedule configuration a checkpoint must match, if any."""
         return None
+
+    @property
+    def _schedule_state(self) -> dict[str, Any] | None:
+        """Schedule progress a checkpoint must carry, if any."""
+        return None
+
+    def _load_schedule_state(self, state: dict[str, Any] | None) -> None:
+        """Restore what :attr:`_schedule_state` wrote."""
+        del state
+
+    def _record_chunk(self, components: Mapping[str, list[SampleId]]) -> None:
+        """Observe every global chunk the allocator commits, owned or not."""
+        del components
 
     def clone_for_lane(self, lane_id: int, canonical_replicas: int) -> WorkSource:
         """Lightweight clone that avoids deepcopying large cursor buffers.
@@ -2792,8 +2767,6 @@ class _MixtureWorkSource(WorkSource):
             pre_tokenize_replay=pre_tokenize_replay,
             mp_context=mp_context,
         )
-        if isinstance(self._strategy, TokenAwareStrategy):
-            self._strategy.validate_chunk_tokens()
         self._validate_mixture()
         self._recompute_total_samples()
 
@@ -2839,6 +2812,7 @@ class _MixtureWorkSource(WorkSource):
                         "Reduce chunk_size or adjust the mixture or exhaustion policies."
                     )
                 return None
+            self._record_chunk(components)
             self._recompute_total_samples()
             self._global_chunk_index += 1
             if not owned:
@@ -2989,8 +2963,7 @@ class _MixtureWorkSource(WorkSource):
             token_ratios=strategy_state.get("token_ratios"),
             _legacy_repeat_skip_tail=cfg._legacy_repeat_skip_tail,
             schedule=self._schedule_config,
-            chunk_tokens=cfg.chunk_tokens,
-            token_carry=strategy_state.get("token_carry"),
+            schedule_state=self._schedule_state,
         )
         return state.to_dict()
 
@@ -3051,11 +3024,6 @@ class _MixtureWorkSource(WorkSource):
                 f"was constructed for "
                 f"mixture_unit={self._strategy.mixture_unit!r}. "
                 f"These must match for deterministic continuation."
-            )
-        if self._alloc_config.chunk_tokens != ckpt.chunk_tokens:
-            raise RuntimeError(
-                f"Checkpoint chunk_tokens={ckpt.chunk_tokens!r} does not match "
-                f"constructor chunk_tokens={self._alloc_config.chunk_tokens!r}."
             )
 
         self._seed = ckpt.seed
@@ -3147,7 +3115,6 @@ class _MixtureWorkSource(WorkSource):
             reshuffle_on_repeat=ckpt.reshuffle_on_repeat,
             max_repeats=ckpt.max_repeats,
             stop_after_passes=ckpt.stop_after_passes,
-            chunk_tokens=ckpt.chunk_tokens,
             _legacy_repeat_skip_tail=ckpt._legacy_repeat_skip_tail,
         )
         self._weights = dict(ckpt.weights)
@@ -3162,6 +3129,7 @@ class _MixtureWorkSource(WorkSource):
             dataset_ids=dict(self._dataset_ids),
             estimation=self._token_estimation,
         )
+        self._load_schedule_state(ckpt.schedule_state)
         # Re-run the liveness guard now the strategy is rebuilt.
         self._validate_mixture()
 
@@ -3234,21 +3202,13 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
     uses a seeded per-block permutation that breaks cadence-sharding resonance
     (see :meth:`_lane_for_chunk`); ``"modulo"`` is plain
     ``g % canonical_replicas`` and reproduces pre-fix routing.
-
-    ``chunk_tokens`` (requires ``token_estimation``) replaces ``chunk_size``:
-    each chunk is an estimated token budget instead of a record count. A
-    chunk draws until it reaches the budget, and the overshoot is subtracted
-    from the next chunk's budget, so chunks average ``chunk_tokens`` tokens.
-    It must be at least the largest estimated cost of a single record. A
-    chunk cut short by a redistributing dataset running dry carries no
-    overshoot forward.
     """
 
     def __init__(
         self,
         datasets: list[Dataset],
         mixture: MixtureSpec | Mapping[str, float],
-        chunk_size: int | None = None,
+        chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,
@@ -3259,7 +3219,6 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
-        chunk_tokens: int | None = None,
     ) -> None:
         if isinstance(mixture, (MixtureSchedule, StepMixturePlan)):
             raise TypeError(
@@ -3282,7 +3241,6 @@ class StaticMixtureWorkSource(_MixtureWorkSource):
             stop_after_passes=stop_after_passes,
             lane_assignment=lane_assignment,
             token_estimation=token_estimation,
-            chunk_tokens=chunk_tokens,
         )
 
 

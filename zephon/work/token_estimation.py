@@ -293,10 +293,6 @@ class PerShardTokenCost:
         """Mean estimated tokens/sample for the dataset (>= 1)."""
         return self._mean_cost[name]
 
-    def max_cost(self, name: str) -> float:
-        """Largest estimated tokens/sample :meth:`cost` returns for the dataset."""
-        return max(self._mean_cost[name], *self._cost_by_shard[name].values())
-
 
 # ---------------------------------------------------------------------------
 # Pre-tokenize replay for calibration

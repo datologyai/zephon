@@ -50,7 +50,7 @@ NAMES = ("alpha", "beta", "gamma")
 ROUNDS_TO_CONSUME = 13
 RECORDS_TO_CONSUME = ROUNDS_TO_CONSUME * ROUND_SIZE
 
-SINGLE_PASS_APIS = ("single_pass", "single_pass_tokens")
+SINGLE_PASS_APIS = ("single_pass", "single_pass_tokens", "token_positions")
 APIS = ["chunk_rounds", "step_phases", "step_ramps", *SINGLE_PASS_APIS]
 CHUNK_ROUND_APIS = ("chunk_rounds", *SINGLE_PASS_APIS)
 
@@ -122,8 +122,8 @@ def _chunk_round_schedule() -> MixtureSchedule:
 # each dataset runs dry mid-run and redistribution hands its share on.
 SINGLE_PASS_LENGTHS = {"alpha": 8, "beta": 24, "gamma": 64}
 SINGLE_PASS_RECORDS = 128
-# single_pass_tokens: chunks of about 150 estimated tokens hold 1 to 9 records.
-SINGLE_PASS_CHUNK_TOKENS = 150
+# token_positions: phase starts in estimated tokens, near rounds 4 and 8.
+TOKEN_PHASE_STARTS = (1_000, 3_000)
 
 
 def _single_pass_datasets() -> list[Dataset]:
@@ -151,10 +151,16 @@ def _single_pass_datasets() -> list[Dataset]:
     ]
 
 
-def _single_pass_schedule() -> MixtureSchedule:
+def _single_pass_schedule(api: str) -> MixtureSchedule:
     def lead(name: str) -> dict[str, float]:
         return {other: 90.0 if other == name else 5.0 for other in NAMES}
 
+    if api == "token_positions":
+        beta, gamma = TOKEN_PHASE_STARTS
+        return MixtureSchedule(
+            phases=[(0, lead("alpha")), (beta, lead("beta")), (gamma, lead("gamma"))],
+            unit="token",
+        )
     return MixtureSchedule(
         phases=[(0, lead("alpha")), (4, lead("beta")), (8, lead("gamma"))]
     )
@@ -164,7 +170,7 @@ def _schedule(api: str) -> MixtureSchedule | StepMixturePlan:
     if api == "chunk_rounds":
         return _chunk_round_schedule()
     if api in SINGLE_PASS_APIS:
-        return _single_pass_schedule()
+        return _single_pass_schedule(api)
     return _step_plan(api)
 
 
@@ -220,14 +226,14 @@ def _build(
     datasets: Callable[[], list[Dataset]] = _default_datasets,
     work_kwargs: dict[str, Any] | None = None,
 ) -> Pipeline:
+    # single_pass redistributes by record; the others add token estimation.
     single_pass: dict[str, Any] = (
         {
             "exhausted_policy": "redistribute",
-            "token_estimation": TokenEstimation(primer=1.0),
             **(
-                {"chunk_tokens": SINGLE_PASS_CHUNK_TOKENS}
-                if api == "single_pass_tokens"
-                else {}
+                {}
+                if api == "single_pass"
+                else {"token_estimation": TokenEstimation(primer=1.0)}
             ),
         }
         if api in SINGLE_PASS_APIS
@@ -242,8 +248,7 @@ def _build(
     }
     if api in SINGLE_PASS_APIS and datasets is _default_datasets:
         datasets = _single_pass_datasets
-    if "chunk_tokens" not in work_kwargs:
-        work_kwargs["chunk_size"] = CHUNK_SIZE
+    work_kwargs.setdefault("chunk_size", CHUNK_SIZE)
     work_source = ScheduledMixtureWorkSource(datasets(), _schedule(api), **work_kwargs)
     pipe = ops(Pipeline(work_source))
     if batch is not None:

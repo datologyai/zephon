@@ -432,6 +432,52 @@ def test_scheduled_redistribution_sizes_repeat_datasets_by_survivor_share() -> N
     )
 
 
+def _hand_over(policy: str, **kwargs: Any) -> WorkSource:
+    # alpha's two records fill round 0; beta's four take over from round 1.
+    return ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 2), _make_dataset("beta", 4)],
+        MixtureSchedule(
+            phases=[(0, {"alpha": 1, "beta": 0}), (1, {"alpha": 0, "beta": 1})]
+        ),
+        chunk_size=2,
+        exhausted_policy={"alpha": policy, "beta": "redistribute"},
+        **kwargs,
+    )
+
+
+def test_redistributing_dataset_drains_after_the_stopping_one_retires() -> None:
+    work = _hand_over("stop", stop_after_passes=None)
+    assert len(_drawn(_drain(work.clone_for_lane(0, 1)))) == 6
+
+
+def test_repeat_dataset_idle_at_the_end_does_not_make_the_source_endless() -> None:
+    work = _hand_over("repeat", stop_after_passes=None)
+    with pytest.raises(RuntimeError, match="depends on the schedule"):
+        work.total_samples
+    assert len(_drawn(_drain(work.clone_for_lane(0, 1)))) == 6
+
+
+def test_constant_schedule_sizes_redistribution_survivors_like_a_static_mixture() -> (
+    None
+):
+    # alpha and beta draw 2 records per chunk until gamma runs dry, then 4.
+    datasets = [
+        _make_dataset("alpha", 4),
+        _make_dataset("beta", 4),
+        _make_dataset("gamma", 16),
+    ]
+    policy = {"alpha": "repeat", "beta": "repeat", "gamma": "redistribute"}
+    weights = {"alpha": 1.0, "beta": 1.0, "gamma": 2.0}
+    StaticMixtureWorkSource(datasets, weights, chunk_size=8, exhausted_policy=policy)
+    work = ScheduledMixtureWorkSource(
+        datasets, MixtureSchedule(weights), chunk_size=8, exhausted_policy=policy
+    ).clone_for_lane(0, 1)
+    assert [_counts(work.next_chunk()) for _ in range(4)] == (
+        [{"alpha": 2, "beta": 2, "gamma": 4}] * 4
+    )
+    assert _counts(work.next_chunk()) == {"alpha": 4, "beta": 4}
+
+
 def test_redistributing_dataset_held_at_zero_with_records_left_raises() -> None:
     work = ScheduledMixtureWorkSource(
         [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
@@ -500,137 +546,115 @@ def test_token_schedule_mixes_tokens_not_records() -> None:
     assert long_share(rounds[10:]) == pytest.approx(0.9, abs=0.02)
 
 
-def test_chunk_tokens_keeps_phase_token_budgets_equal_across_doc_lengths() -> None:
-    lengths = {"short": 20, "long": 100}
+_LENGTHS = {"short": 20, "long": 100}
+
+
+def _token_work(
+    records: int, boundary: int, chunk_size: int = 40, **kwargs: Any
+) -> ScheduledMixtureWorkSource:
     datasets = [
         Dataset.from_dict(
             name,
             {
                 0: InMemoryShard(
-                    [{"text": f"{i:06d}".ljust(n, "x")} for i in range(2000)]
+                    [{"text": f"{i:06d}".ljust(n, "x")} for i in range(records)]
                 )
             },
         )
-        for name, n in lengths.items()
+        for name, n in _LENGTHS.items()
     ]
     work = ScheduledMixtureWorkSource(
         datasets,
         MixtureSchedule(
-            phases=[(0, {"short": 9, "long": 1}), (10, {"short": 1, "long": 9})]
+            phases=[(0, {"short": 9, "long": 1}), (boundary, {"short": 1, "long": 9})],
+            unit="token",
         ),
-        chunk_tokens=1000,
+        chunk_size=chunk_size,
         seed=0,
-        exhausted_policy="repeat",
         token_estimation=TokenEstimation(primer=1.0),
+        **kwargs,
     )
     work.prime()
-    lane = work.clone_for_lane(0, 1)
-    rounds = [_counts(lane.next_chunk()) for _ in range(20)]
-
-    def phase_tokens(chunks: list[dict[str, int]]) -> dict[str, int]:
-        return {
-            name: sum(counts.get(name, 0) * length for counts in chunks)
-            for name, length in lengths.items()
-        }
-
-    first = phase_tokens(rounds[:10])
-    second = phase_tokens(rounds[10:])
-    assert sum(first.values()) == pytest.approx(10_000, rel=0.02)
-    assert sum(second.values()) == pytest.approx(10_000, rel=0.02)
-    assert first["long"] / sum(first.values()) == pytest.approx(0.1, abs=0.02)
-    assert second["long"] / sum(second.values()) == pytest.approx(0.9, abs=0.02)
+    return work
 
 
-@pytest.mark.parametrize("cut", [1, 4, 9])
-def test_chunk_tokens_redistribution_reads_once_and_restores(cut: int) -> None:
-    lengths = {"short": 20, "long": 100}
+def _tokens(counts: dict[str, int]) -> int:
+    return sum(counts.get(name, 0) * length for name, length in _LENGTHS.items())
 
+
+def test_token_schedule_switches_at_its_token_position() -> None:
+    lane = _token_work(2000, 10_000, exhausted_policy="repeat").clone_for_lane(0, 1)
+    rounds = [_counts(lane.next_chunk()) for _ in range(30)]
+    switch = next(
+        i
+        for i, counts in enumerate(rounds)
+        if counts.get("long", 0) > counts.get("short", 0)
+    )
+    before = rounds[:switch]
+    # Full rounds until the boundary is near, then one shorter round to reach it.
+    assert [sum(c.values()) for c in before[:-1]] == [40] * (switch - 1)
+    assert 0 < sum(before[-1].values()) < 40
+    assert sum(map(_tokens, before)) == pytest.approx(10_000, rel=0.02)
+    assert sum(rounds[switch].values()) == 40
+
+
+def test_token_schedule_keeps_token_shares() -> None:
+    lane = _token_work(2000, 10_000, exhausted_policy="repeat").clone_for_lane(0, 1)
+    rounds = [_counts(lane.next_chunk()) for _ in range(30)]
+
+    def long_share(chunks: list[dict[str, int]]) -> float:
+        return sum(c.get("long", 0) * 100 for c in chunks) / sum(map(_tokens, chunks))
+
+    assert long_share(rounds[:10]) == pytest.approx(0.1, abs=0.02)
+    assert long_share(rounds[-10:]) == pytest.approx(0.9, abs=0.02)
+
+
+@pytest.mark.parametrize("cut", [1, 2, 4])
+def test_token_schedule_restores_inside_the_split_round(cut: int) -> None:
     def build() -> ScheduledMixtureWorkSource:
-        datasets = [
-            Dataset.from_dict(
-                name,
-                {
-                    0: InMemoryShard(
-                        [{"text": f"{i:04d}".ljust(n, "x")} for i in range(4000 // n)]
-                    )
-                },
-            )
-            for name, n in lengths.items()
-        ]
+        return _token_work(200, 5_000, exhausted_policy="redistribute")
+
+    lanes = 4
+    references = [
+        _drawn(_drain(build().clone_for_lane(lane, lanes))) for lane in range(lanes)
+    ]
+    drawn = [key for reference in references for key in reference]
+    assert len(drawn) == len(set(drawn)) == 400
+    for lane_id in range(lanes):
+        first = build().clone_for_lane(lane_id, lanes)
+        head = [first.next_chunk() for _ in range(cut)]
+        restored = build().clone_for_lane(lane_id, lanes)
+        restored.load_state_dict(first.state_dict())
+        chunks = [chunk for chunk in head if chunk is not None] + _drain(restored)
+        assert _drawn(chunks) == references[lane_id]
+
+
+def test_token_schedule_needs_token_estimation_and_a_matching_checkpoint() -> None:
+    datasets = [_make_dataset("alpha", 100), _make_dataset("beta", 100)]
+    tokens = MixtureSchedule({"alpha": 1.0, "beta": 1.0}, unit="token")
+    with pytest.raises(ValueError, match="needs token_estimation"):
+        ScheduledMixtureWorkSource(datasets, tokens)
+    with pytest.raises(ValueError, match="unit must be"):
+        MixtureSchedule({"alpha": 1.0}, unit="tokens")  # type: ignore[arg-type]
+    assert MixtureSchedule.from_dict(tokens.to_dict()) == tokens
+    rounds = MixtureSchedule({"alpha": 1.0, "beta": 1.0})
+    assert "unit" not in rounds.to_dict()
+    assert rounds != tokens
+
+    def build(schedule: MixtureSchedule) -> WorkSource:
         work = ScheduledMixtureWorkSource(
             datasets,
-            MixtureSchedule(
-                phases=[(0, {"short": 9, "long": 1}), (4, {"short": 1, "long": 9})]
-            ),
-            chunk_tokens=1000,
-            seed=0,
-            exhausted_policy="redistribute",
+            schedule,
+            chunk_size=10,
             token_estimation=TokenEstimation(primer=1.0),
         )
         work.prime()
-        return work
+        return work.clone_for_lane(0, 1)
 
-    reference = _drawn(_drain(build().clone_for_lane(0, 1)))
-    expected_total = sum(4000 // n for n in lengths.values())
-    assert len(reference) == len(set(reference)) == expected_total
-
-    first = build().clone_for_lane(0, 1)
-    head = [first.next_chunk() for _ in range(cut)]
-    restored = build().clone_for_lane(0, 1)
-    restored.load_state_dict(first.state_dict())
-    chunks = [chunk for chunk in head if chunk is not None] + _drain(restored)
-    assert _drawn(chunks) == reference
-
-    mismatched = ScheduledMixtureWorkSource(
-        [_make_dataset("short", 200), _make_dataset("long", 40)],
-        MixtureSchedule(
-            phases=[(0, {"short": 9, "long": 1}), (4, {"short": 1, "long": 9})]
-        ),
-        chunk_tokens=500,
-        seed=0,
-        exhausted_policy="redistribute",
-        token_estimation=TokenEstimation(primer=1.0),
-    ).clone_for_lane(0, 1)
-    with pytest.raises(RuntimeError, match="chunk_tokens"):
-        mismatched.load_state_dict(first.state_dict())
-
-
-def test_chunk_tokens_validation() -> None:
-    datasets = [_make_dataset("alpha", 100), _make_dataset("beta", 100)]
-    schedule = MixtureSchedule({"alpha": 1.0, "beta": 1.0})
-    with pytest.raises(ValueError, match="token_estimation"):
-        ScheduledMixtureWorkSource(datasets, schedule, chunk_tokens=1000)
-    with pytest.raises(ValueError, match="positive int"):
-        ScheduledMixtureWorkSource(
-            datasets,
-            schedule,
-            chunk_tokens=0,
-            token_estimation=TokenEstimation(primer=1.0),
-        )
-    with pytest.raises(ValueError, match="positive int"):
-        ScheduledMixtureWorkSource(
-            datasets,
-            schedule,
-            chunk_tokens=True,
-            token_estimation=TokenEstimation(primer=1.0),
-        )
-    with pytest.raises(ValueError, match="chunk_size or chunk_tokens, not both"):
-        ScheduledMixtureWorkSource(
-            datasets,
-            schedule,
-            chunk_size=32,
-            chunk_tokens=1000,
-            token_estimation=TokenEstimation(primer=1.0),
-        )
-    # Each record costs several tokens, so one draw alone overshoots a budget of 2.
-    work = ScheduledMixtureWorkSource(
-        datasets,
-        schedule,
-        chunk_tokens=2,
-        token_estimation=TokenEstimation(primer=1.0),
-    )
-    with pytest.raises(ValueError, match="largest estimated record cost"):
-        work.prime()
+    lane = build(tokens)
+    lane.next_chunk()
+    with pytest.raises(RuntimeError, match="unit"):
+        build(rounds).load_state_dict(lane.state_dict())
 
 
 def test_peak_shares_checks_position_before_step_jump() -> None:
@@ -664,10 +688,6 @@ def test_peak_shares_checks_position_before_step_jump() -> None:
     [
         ({"exhausted_policy": "redistribute"}, "redistribute"),
         ({"token_estimation": TokenEstimation(primer=1.0)}, "token_estimation"),
-        (
-            {"token_estimation": TokenEstimation(primer=1.0), "chunk_tokens": 1000},
-            "token_estimation",
-        ),
     ],
 )
 def test_step_plan_rejects_redistribution_and_token_mixtures(
@@ -935,8 +955,7 @@ def test_repeat_guard_uses_schedule_peak_weight() -> None:
             shuffle_shards=False,
             exhausted_policy="repeat",
         )
-    # Schedules reject redistribution, so the error must not suggest it.
-    assert "redistribute" not in str(excinfo.value)
+    assert "exhausted_policy='redistribute'" in str(excinfo.value)
 
 
 def _jump_to_half(chunk_size: int, c_samples: int) -> ScheduledMixtureWorkSource:

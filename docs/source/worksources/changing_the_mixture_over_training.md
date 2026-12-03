@@ -184,13 +184,19 @@ With `token_estimation`, the scheduled weights are token shares: a dataset of do
 five times longer gets a fifth as many records for the same weight. Fix each dataset's
 token budget when you select its records; Zephon then reads each record once.
 
-A chunk still holds `chunk_size` records, so a round of long documents carries more tokens
+A dataset that the schedule holds at weight 0 is not read while it is there. If the source
+would end, or the schedule would finish, with such a dataset still holding records, Zephon
+raises instead of skipping them; keep a small positive weight until it runs dry.
+Redistribution needs a chunk-round schedule: a dataset that runs dry ends its chunk early,
+which would move every later optimizer step of a step plan.
+
+### Phases in tokens
+
+A chunk always holds `chunk_size` records, so a round of long documents carries more tokens
 than a round of short ones, and phases of equal length in rounds hold unequal token
-volumes. Set `chunk_tokens` to make every chunk an estimated token budget instead: a chunk
-draws records until it reaches the budget, and its overshoot comes off the next chunk.
-Rounds then carry about the same number of estimated tokens, so a phase boundary at round
-`r` falls at about the same fraction of the run's tokens whichever dataset leads. `chunk_tokens` replaces
-`chunk_size`, and must be at least the estimated token count of the longest record.
+volumes. To place phase boundaries in tokens, pass `unit="token"` to the `MixtureSchedule`
+along with `token_estimation`. Positions then count the estimated tokens of every record
+drawn so far, across all lanes:
 
 ```python
 def lead(name):
@@ -198,21 +204,20 @@ def lead(name):
 
 work_source = ScheduledMixtureWorkSource(
     datasets,  # one Dataset per difficulty bucket, names in `names`
-    MixtureSchedule(phases=[(0, lead("easy")), (40, lead("medium")), (80, lead("hard"))]),
+    MixtureSchedule(
+        phases=[(0, lead("easy")), (100_000_000, lead("medium")), (200_000_000, lead("hard"))],
+        unit="token",
+    ),
     exhausted_policy="redistribute",
     token_estimation=TokenEstimation(),
-    chunk_tokens=1_000_000,
 )
 ```
 
-A chunk that ends because a dataset ran dry is shorter than its budget and still counts as
-a round, so the token clock slips by less than one round each time a dataset runs out.
-
-A dataset that the schedule holds at weight 0 is not read while it is there. If the source
-would end, or the schedule would finish, with such a dataset still holding records, Zephon
-raises instead of skipping them; keep a small positive weight until it runs dry.
-Redistribution needs a chunk-round schedule: a dataset that runs dry ends its chunk early,
-which would move every later optimizer step of a step plan.
+Rounds stay full while the next boundary is more than a round away. The round expected to
+cross it gives every lane a shorter chunk, sized from the current mixture's mean estimated
+record cost, and the next round switches. A switch lands as close to its position as that
+mean predicts the short round's records. The count keeps following the records actually
+drawn, so a miss does not carry into later boundaries.
 
 ## Resuming, repetition, and stopping
 

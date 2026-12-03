@@ -6,22 +6,23 @@
 import logging
 import math
 import threading
+from bisect import bisect_right
 from collections.abc import Mapping
 from typing import Any, Literal, Protocol
 
 from zephon.io.dataset import Dataset
+from zephon.types import SampleId
 from zephon.work.base import WorkChunk, WorkSource
 from zephon.work.curriculum import MixtureSchedule, StepMixturePlan, _list_blended
 from zephon.work.static_mixture import (
     _STOP_AFTER_PASSES_UNSET,
     ShuffleBlockSpec,
     TokenAwareStrategy,
-    _accumulator_quota_bound,
     _is_unbounded,
     _MixtureWorkSource,
+    _PeakShares,
     _ReweightableStrategy,
     _Sentinel,
-    _validate_repeat_liveness,
 )
 from zephon.work.token_estimation import TokenEstimation
 
@@ -68,12 +69,15 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     Datasets, shuffling, exhaustion policies, token-denominated mixtures
     (``token_estimation``) and lane assignment work as in
-    :class:`~zephon.work.StaticMixtureWorkSource`. With ``chunk_tokens``,
-    chunk rounds carry about the same estimated token count, so a
-    chunk-round schedule's positions measure tokens. A step plan supports
-    none of ``token_estimation``, ``chunk_tokens`` or
-    ``exhausted_policy="redistribute"``: each changes how many records a
-    chunk holds, which would move later optimizer steps.
+    :class:`~zephon.work.StaticMixtureWorkSource`. A full chunk always holds
+    ``chunk_size`` records; with ``token_estimation`` the weights are token
+    shares. A ``MixtureSchedule(unit="token")`` places its breakpoints in
+    estimated source tokens: every lane tracks the estimated tokens of all
+    records drawn so far, each round takes the mixture at that count, and the
+    round expected to cross the next breakpoint gives every lane a shorter
+    chunk, sized from the current mixture's mean record cost. A step plan
+    supports neither ``token_estimation`` nor
+    ``exhausted_policy="redistribute"``.
 
     With ``"redistribute"``, a dataset that runs dry leaves the mix and its
     scheduled share goes to the datasets that still have records, so every
@@ -91,7 +95,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         self,
         datasets: list[Dataset],
         schedule: MixtureSchedule | StepMixturePlan,
-        chunk_size: int | None = None,
+        chunk_size: int = 16384,
         seed: int = 0,
         shuffle_shards: bool = True,
         shuffle_within_shard: bool = False,
@@ -102,17 +106,15 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
-        chunk_tokens: int | None = None,
     ) -> None:
         names = tuple(ds.name for ds in datasets)
         # Exact types: a subclass could train on weights other than the ones the
         # repeat guard checked and the checkpoint stored.
         if type(schedule) is StepMixturePlan:
-            if token_estimation is not None or chunk_tokens is not None:
+            if token_estimation is not None:
                 raise ValueError(
-                    "A StepMixturePlan does not support token_estimation or chunk_tokens: "
-                    "token allocation changes how many records a step holds. Use a "
-                    "chunk-round MixtureSchedule."
+                    "Token-aware allocation (token_estimation) is currently "
+                    "unsupported for a StepMixturePlan. Use a MixtureSchedule."
                 )
             schedule.validate_for(names)
             peaks = schedule.peak_proportions
@@ -128,6 +130,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     f"names. work_source={names}, "
                     f"schedule={schedule.component_names}"
                 )
+            if schedule.unit == "token" and token_estimation is None:
+                raise ValueError(
+                    'MixtureSchedule(unit="token") needs token_estimation to '
+                    "estimate the tokens it is positioned in"
+                )
             peaks = {name: schedule.max_weight(name) for name in names}
             initial = schedule.weights_at(0)
         else:
@@ -141,6 +148,22 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                 f"{type(schedule).__name__} components {never_active} are never active"
             )
         self._curriculum = schedule
+        final = schedule._curriculum
+        self._drawing_at_end = tuple(
+            name
+            for name, weight in zip(
+                final.names, final.mixture_at(final.breakpoints()[-1])
+            )
+            if weight > 0.0
+        )
+        self._token_positions = (
+            isinstance(schedule, MixtureSchedule) and schedule.unit == "token"
+        )
+        # Estimated tokens of every record drawn, over all lanes.
+        self._tokens_drawn = 0.0
+        # (round, position, chunk_size, reaches) of the latest token round;
+        # ``reaches`` is the breakpoint a split round ends at, else position.
+        self._token_round: tuple[int, int, int, int] | None = None
         # Set before the base constructor, which validates through the hooks.
         # A step plan has no rounds until the engine compiles it.
         self._rounds: _Rounds | None = (
@@ -163,7 +186,6 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             stop_after_passes=stop_after_passes,
             lane_assignment=lane_assignment,
             token_estimation=token_estimation,
-            chunk_tokens=chunk_tokens,
         )
 
     @property
@@ -173,8 +195,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _validate_mixture(self) -> None:
         cfg = self._alloc_config
         rounds = self._rounds
-        curriculum = self._curriculum
-        if cfg.redistributing and isinstance(curriculum, StepMixturePlan):
+        if cfg.redistributing and isinstance(self._curriculum, StepMixturePlan):
             raise ValueError(
                 "A StepMixturePlan does not support exhausted_policy='redistribute': "
                 "a dataset that runs dry ends its chunk early, which would move "
@@ -183,53 +204,37 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         if rounds is None:
             # A step plan is checked once the engine compiles it.
             return
+        if "repeat" not in cfg.exhausted_policy.values():
+            return
         strategy = self._strategy
-        tokens = isinstance(strategy, TokenAwareStrategy)
-        if tokens:
+        peaks: _PeakShares
+        if isinstance(strategy, TokenAwareStrategy):
             if not strategy.is_primed:
                 # prime() validates again once the token costs are known.
                 return
             costs = strategy._ensure_cost_table()
-            if cfg.chunk_tokens is not None:
-                peak = self._peak_shares(None)
-            else:
-                peak = self._peak_shares(
-                    {name: 1.0 / costs.mean_cost(name) for name in cfg.component_order}
-                )
+            # A token share draws records in proportion to share / cost.
+            peaks = self._full_chunk_peaks(
+                {name: 1.0 / costs.mean_cost(name) for name in cfg.component_order}
+            )
         elif cfg.redistributing:
             # A repeat dataset also takes the share of datasets that ran dry.
-            peak = self._peak_shares(None)
+            peaks = self._full_chunk_peaks(None)
         else:
-            peak = {name: rounds.max_weight(name) for name in cfg.component_order}
+            # A dataset active only in a short round need not fill a full chunk.
+            peaks = {
+                name: {
+                    cfg.chunk_size if size is None else size: weight
+                    for size, weight in rounds._peak_by_chunk_size(name).items()
+                }
+                for name in cfg.component_order
+            }
         # Rounds that never change allocate like fixed weights.
-        varying = rounds._varies or bool(cfg.redistributing)
+        strategy.validate_liveness(self._cursors, peaks, varying=rounds._varies)
 
-        def required(name: str) -> int:
-            if tokens:
-                safety = TokenAwareStrategy._TOKEN_LIVENESS_SAFETY
-                if cfg.chunk_tokens is not None:
-                    return math.ceil(
-                        (peak[name] * cfg.chunk_tokens / costs.mean_cost(name)) * safety
-                    )
-                bound = peak[name] * cfg.chunk_size
-                return min(cfg.chunk_size, math.ceil(bound * safety))
-            if cfg.redistributing:
-                return _accumulator_quota_bound(
-                    peak[name], cfg.chunk_size, varying=varying
-                )
-            # Bound each chunk size by the weight the dataset reaches in rounds
-            # of that size: a dataset active only in a short round need not
-            # fill a full chunk.
-            return max(
-                _accumulator_quota_bound(
-                    weight, cfg.chunk_size if size is None else size, varying=varying
-                )
-                for size, weight in rounds._peak_by_chunk_size(name).items()
-            )
-
-        _validate_repeat_liveness(
-            cfg, self._cursors, required, schedule_peak=peak.__getitem__
-        )
+    def _full_chunk_peaks(self, scale: Mapping[str, float] | None) -> _PeakShares:
+        size = self._alloc_config.chunk_size
+        return {name: {size: share} for name, share in self._peak_shares(scale).items()}
 
     def _peak_shares(self, scale: Mapping[str, float] | None) -> dict[str, float]:
         """Each dataset's largest share once redistributing datasets ran dry.
@@ -255,6 +260,76 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             for name, rate in rates.items():
                 peak[name] = max(peak[name], rate / total)
         return peak
+
+    def _record_chunk(self, components: Mapping[str, list[SampleId]]) -> None:
+        if not self._token_positions:
+            return
+        strategy = self._strategy
+        assert isinstance(strategy, TokenAwareStrategy)
+        cost = strategy._ensure_cost_table().cost
+        self._tokens_drawn += sum(
+            cost(name, sample_id)
+            for name, sample_ids in components.items()
+            for sample_id in sample_ids
+        )
+
+    def _token_round_at(self, chunk_round: int) -> tuple[int, int]:
+        """Schedule position and per-lane chunk size of a token-positioned round.
+
+        Decided once, from the tokens drawn before the round, and checkpointed:
+        a restore inside the round must not redo it from later cursors. A
+        split round ends at its breakpoint even if its records cost more or
+        less than estimated, so no second short round chases the estimate.
+        """
+        decided = self._token_round
+        if decided is not None and decided[0] == chunk_round:
+            return decided[1], decided[2]
+        schedule = self._curriculum
+        assert isinstance(schedule, MixtureSchedule)
+        assert self._canon is not None
+        clock = self._tokens_drawn
+        position = max(math.floor(clock), 0 if decided is None else decided[3])
+        chunk_size = self._alloc_config.chunk_size
+        reaches = position
+        breakpoints = schedule._curriculum.breakpoints()
+        for boundary in breakpoints[bisect_right(breakpoints, position) :]:
+            per_record = self._tokens_per_record(schedule.weights_at(position))
+            if per_record is None:
+                break
+            # Records each lane would draw before the boundary. The clock keeps
+            # counting what was actually drawn, so an estimate that misses
+            # does not carry into later boundaries.
+            records = (boundary - clock) / (self._canon * per_record)
+            if records >= chunk_size:
+                break
+            if records >= 0.5:
+                chunk_size = math.floor(records + 0.5)
+                reaches = boundary
+                break
+            # Less than half a record per lane away: the boundary has arrived.
+            position = reaches = boundary
+        self._token_round = (chunk_round, position, chunk_size, reaches)
+        return position, chunk_size
+
+    def _tokens_per_record(self, weights: Mapping[str, float]) -> float | None:
+        """Mean estimated record cost under ``weights``, over datasets that draw."""
+        strategy = self._strategy
+        assert isinstance(strategy, TokenAwareStrategy)
+        costs = strategy._ensure_cost_table()
+        redistributing = self._alloc_config.redistributing
+        drawing = {
+            name: weight
+            for name, weight in weights.items()
+            if weight > 0.0
+            and (name not in redistributing or self._cursors[name].remaining > 0)
+        }
+        if not drawing:
+            return None
+        # Token shares draw records in proportion to share / cost.
+        records = sum(
+            weight / costs.mean_cost(name) for name, weight in drawing.items()
+        )
+        return sum(drawing.values()) / records
 
     def next_chunk(self) -> WorkChunk | None:
         chunk = super().next_chunk()
@@ -377,12 +452,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         strategy = self._strategy
         # A fresh or restored scheduled source never uses the legacy allocator.
         assert isinstance(strategy, _ReweightableStrategy)
-        strategy.set_weights(rounds.weights_at(chunk_round))
-        chunk_size = rounds._chunk_size_at(chunk_round)
+        chunk_size: int | None
+        if self._token_positions:
+            position, chunk_size = self._token_round_at(chunk_round)
+        else:
+            position, chunk_size = chunk_round, rounds._chunk_size_at(chunk_round)
+        strategy.set_weights(rounds.weights_at(position))
         strategy.set_chunk_size(
             self._alloc_config.chunk_size if chunk_size is None else chunk_size
         )
-        if not self._final_mixture_checked and chunk_round >= rounds._final_round():
+        if not self._final_mixture_checked and position >= rounds._final_round():
             # Datasets at weight 0 never draw again, so one passing check holds
             # for the rest of the run; a failing one repeats on every retry.
             self._check_final_mixture_can_stop(chunk_round)
@@ -430,12 +509,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     "or use exhausted_policy='repeat' and end training by step count."
                 )
             return
-        stops_on = [
-            name
-            for name in cfg.component_order
-            if cfg.exhausted_policy[name] == "stop" or cfg.max_repeats[name] is not None
-        ]
-        if stops_on and idle.issuperset(stops_on):
+        drawing = [name for name in cfg.component_order if name not in idle]
+        # Redistributing datasets run dry and leave, so only a stop policy or
+        # repeat cap among the datasets still drawing can end the source.
+        if _is_unbounded(cfg, drawing) and not _is_unbounded(cfg):
+            stops_on = [
+                name
+                for name in cfg.component_order
+                if cfg.exhausted_policy[name] == "stop"
+                or cfg.max_repeats[name] is not None
+            ]
             raise ValueError(
                 f"From chunk round {chunk_round} on, the schedule holds every "
                 f"dataset that can stop this work source ({stops_on}) at weight 0, "
@@ -458,9 +541,48 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         return curriculum._checkpoint_config(**self._compiled_for)
 
     def _recompute_total_samples(self) -> None:
+        # A dataset at weight 0 in the final mixture cannot keep the source going.
         self._total_samples = (
-            float("inf") if _is_unbounded(self._alloc_config) else None
+            float("inf")
+            if _is_unbounded(self._alloc_config, self._drawing_at_end)
+            else None
         )
+
+    @property
+    def _schedule_state(self) -> dict[str, Any] | None:
+        if not self._token_positions:
+            return None
+        return {
+            "tokens_drawn": self._tokens_drawn,
+            "round": None if self._token_round is None else list(self._token_round),
+        }
+
+    def _load_schedule_state(self, state: dict[str, Any] | None) -> None:
+        if not self._token_positions:
+            if state is not None:
+                raise RuntimeError(
+                    "checkpoint has token-schedule state, but no token schedule"
+                )
+            return
+        if state is None:
+            raise RuntimeError(
+                "checkpoint of a token-positioned schedule has no token count"
+            )
+        tokens = state["tokens_drawn"]
+        decided = state["round"]
+        if (
+            isinstance(tokens, bool)
+            or not isinstance(tokens, (int, float))
+            or not math.isfinite(tokens)
+            or tokens < 0
+        ):
+            raise RuntimeError(f"invalid checkpoint tokens_drawn {tokens!r}")
+        if decided is not None and (
+            len(decided) != 4 or any(type(value) is not int for value in decided)
+        ):
+            raise RuntimeError(f"invalid checkpoint token round {decided!r}")
+        self._tokens_drawn = float(tokens)
+        self._token_round = None if decided is None else tuple(decided)
 
     @property
     def total_samples(self) -> int | float:
@@ -489,6 +611,10 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         clone._curriculum = self._curriculum
         clone._rounds = self._rounds
         clone._compiled_for = self._compiled_for
+        clone._drawing_at_end = self._drawing_at_end
+        clone._token_positions = self._token_positions
+        clone._tokens_drawn = self._tokens_drawn
+        clone._token_round = self._token_round
         # The clone's strategy starts at the full chunk size.
         clone._last_scheduled_round = -1
         clone._final_mixture_checked = self._final_mixture_checked
