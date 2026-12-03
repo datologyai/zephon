@@ -862,6 +862,43 @@ class _FixedAccOp(BaseOp):
         return elems
 
 
+@pytest.mark.parametrize("retains_inputs", [False, True])
+def test_enqueue_owns_opted_in_inputs_on_both_sides_of_flush(
+    retains_inputs: bool,
+) -> None:
+    torch = pytest.importorskip("torch")
+    seen: list[tuple[int, bool]] = []
+
+    class ReadingAccumulator(CountingAccumulator[SampleRecord]):
+        @property
+        def reads_payload(self) -> bool:
+            return True
+
+        def push_many(
+            self, elems: Sequence[SampleRecord]
+        ) -> list[ReadyBatch[SampleRecord]]:
+            seen.extend((e.payload.item(), e.payload.is_shared()) for e in elems)
+            return super().push_many(elems)
+
+    class TestOp(_FixedAccOp):
+        def traits(self) -> OpTraits:
+            return OpTraits(preserves_cursor_order=True, retains_inputs=retains_inputs)
+
+    state = BaseOperatorState(
+        node=Node(name="retainer", op=TestOp(ReadingAccumulator(max_batch=1))),
+        deterministic=True,
+        ctx_proto={},
+    )
+    before = SampleRecord(_rec(1).meta, torch.tensor(1).share_memory_())
+    after = SampleRecord(_rec(2).meta, torch.tensor(2).share_memory_())
+    sentinel = _flush_sentinel()
+
+    ready = state.enqueue([before, sentinel, after])
+
+    assert [batch[0] for batch, _ in ready] == [before, sentinel, after]
+    assert seen == [(1, not retains_inputs), (2, not retains_inputs)]
+
+
 @pytest.mark.parametrize(("deterministic", "expected"), [(True, None), (False, 5)])
 def test_build_accumulator_drops_counting_latency_only_when_deterministic(
     deterministic: bool, expected: int | None

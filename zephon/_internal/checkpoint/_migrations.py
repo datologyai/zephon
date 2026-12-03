@@ -97,6 +97,7 @@ that subtree first, or assemble the v_{N+1} dict from fresh values.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Callable
 
 from zephon._internal.checkpoint._schemas import (
@@ -323,7 +324,7 @@ def register_migration(
     _MIGRATIONS[component][from_version] = fn
 
 
-def migrate(component: str, state: dict[str, Any]) -> dict[str, Any]:
+def migrate(component: str, state: Mapping[str, Any]) -> dict[str, Any]:
     """Apply the full migration chain for *component*, returning the upgraded dict.
 
     If the dict has no ``version`` field it is treated as version 1.
@@ -336,7 +337,7 @@ def migrate(component: str, state: dict[str, Any]) -> dict[str, Any]:
     """
     if component not in _MIGRATIONS:
         raise ValueError(f"Unknown checkpoint component: {component!r}")
-    if not isinstance(state, dict):
+    if not isinstance(state, Mapping):
         raise TypeError(
             f"Expected dict checkpoint for {component!r}, got {type(state).__name__}"
         )
