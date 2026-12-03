@@ -21,7 +21,7 @@ jobs:
   linting:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Single Python version for linting - no need for matrix
+    # Single Python version for ruff and pyright overload-overlap check
     env:
       PYTHON_VERSION: "3.12"
     steps:
@@ -46,9 +46,35 @@ jobs:
     - name: Run ruff lint
       run: |
         uv run ruff check . --exclude zephon/_version.py --exclude docs/
-    - name: Run pyright type check
+    - name: Run ty type check (dev-only)
+      run: |
+        uv run ty check
+    - name: Check overlapping overloads (pyright)
       run: |
         uv run pyright
-    - name: Type-check the public-API consumer fixture
+
+  typecheck:
+    name: Typecheck (${{ matrix.python_version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python_version }}
+    - name: Expose runner image for cache keys
+      run: echo "IMAGE_OS=${ImageOS:?}" >> "$GITHUB_ENV"
+    - uses: astral-sh/setup-uv@v6
+      with:
+        version: "0.11.15"
+        cache-suffix: ${{ env.IMAGE_OS }}
+    - name: Install dependencies
       run: |
-        uv run pyright tests/typing
+        uv sync --python ${{ matrix.python_version }} --group dev --group test --all-extras
+    - name: Run ty type check
+      run: |
+        uv run ty check --python-version ${{ matrix.python_version }}

@@ -36,7 +36,7 @@ def _open_shared_memory(
         )
     shm = shared_memory.SharedMemory(name=name, create=create, size=size)
     if os.name == "posix":
-        resource_tracker.unregister(shm._name, "shared_memory")  # type: ignore[attr-defined]
+        resource_tracker.unregister(getattr(shm, "_name"), "shared_memory")
     return shm
 
 
@@ -46,7 +46,7 @@ def _unlink_shared_memory(shm: shared_memory.SharedMemory) -> None:
         from _posixshmem import shm_unlink
 
         # Older SharedMemory.unlink() unconditionally unregisters the name.
-        shm_unlink(shm._name)  # type: ignore[attr-defined]
+        shm_unlink(getattr(shm, "_name"))
     else:
         shm.unlink()
 

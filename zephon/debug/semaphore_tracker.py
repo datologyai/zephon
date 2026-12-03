@@ -276,8 +276,8 @@ def install_debug_hooks() -> None:
         _original_unregister = _resource_tracker.unregister
 
         # Patch instance methods
-        _resource_tracker.register = _patched_register  # type: ignore[method-assign]
-        _resource_tracker.unregister = _patched_unregister  # type: ignore[method-assign]
+        _resource_tracker.register = _patched_register  # ty: ignore[invalid-assignment]
+        _resource_tracker.unregister = _patched_unregister  # ty: ignore[invalid-assignment]
 
         # Also patch module-level functions (in case code imports them directly)
         _original_module_register = rt_module.register
@@ -291,8 +291,8 @@ def install_debug_hooks() -> None:
             _capture_unregistration(name, rtype)
             return _original_module_unregister(name, rtype)
 
-        rt_module.register = _patched_module_register  # type: ignore[assignment]
-        rt_module.unregister = _patched_module_unregister  # type: ignore[assignment]
+        rt_module.register = _patched_module_register  # ty: ignore[invalid-assignment]
+        rt_module.unregister = _patched_module_unregister  # ty: ignore[invalid-assignment]
 
         _patched = True
 

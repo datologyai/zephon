@@ -42,7 +42,10 @@ import warnings
 import weakref
 from collections import defaultdict, deque
 from multiprocessing.context import BaseContext
-from typing import Any, Iterable, Iterator, cast
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, cast
+
+if TYPE_CHECKING:
+    from zephon._internal.runners.ray import RemoteStageRunner
 
 from zephon._internal.branching import require_runner_support
 from zephon._internal.checkpoint import (
@@ -72,6 +75,8 @@ from zephon._internal.notify import (
 )
 from zephon._internal.observability.collector import CollectorConfig, PipelineCollector
 from zephon._internal.observability.emitter import MetricsReporter
+from zephon._internal.ops.deferred_padding import PAD_AT_BATCH_SERVICE
+from zephon._internal.ops.tokenize_text import TokenizeText
 from zephon._internal.replay import ReplayConfigService
 from zephon._internal.runners.inline import InlineStageRunner
 from zephon._internal.runners.process import ProcessStageRunner
@@ -287,6 +292,14 @@ class Engine:
         base_ctx: dict[str, Any] = {
             "datasets_by_id": work.datasets_by_id,
             "io_options": opts.io_options,
+            # A Batch pads tokenize(padding=True) rows per batch; when no
+            # tokenizer pads that way, Batch skips looking for its tags.
+            PAD_AT_BATCH_SERVICE: plan.batch_size_hint is not None
+            and any(
+                isinstance(nd.op, TokenizeText) and nd.op.pads_to_longest()
+                for stage in plan.stages
+                for nd in stage.nodes
+            ),
         }
         if has_cacheable_dataset(work.datasets_by_id):
             validate_store_cache_disk_space(work.datasets_by_id, opts.io_options)
@@ -455,7 +468,10 @@ class Engine:
 
         # Stage runners are stored heterogeneously.
         self._runners: list[
-            ThreadStageRunner | InlineStageRunner | ProcessStageRunner
+            ThreadStageRunner
+            | InlineStageRunner
+            | ProcessStageRunner
+            | "RemoteStageRunner"
         ] = []
         self._closed = False
         try:
@@ -687,7 +703,7 @@ class Engine:
         # Augment process-runner stage headers with IPC details
         process_annotations: dict[int, str] = {}
         for idx, runner in enumerate(self._runners):
-            if isinstance(runner, ProcessStageRunner):  # pyright: ignore[reportUnnecessaryIsInstance]
+            if isinstance(runner, ProcessStageRunner):
                 ipc = getattr(runner, "_ipc_batch_size", None)
                 direct = getattr(runner, "_single_op_direct_ipc", False)
                 process_annotations[idx] = (

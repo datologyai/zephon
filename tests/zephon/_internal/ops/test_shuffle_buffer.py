@@ -46,6 +46,13 @@ def _drain_accumulator(
     return out
 
 
+def test_shuffle_ownership_is_limited_to_streaming_retention() -> None:
+    assert ShuffleBuffer(8, algorithm="streaming").traits().retains_inputs
+    assert not ShuffleBuffer(1, algorithm="streaming").traits().retains_inputs
+    assert not ShuffleBuffer(8, algorithm="block").traits().retains_inputs
+    assert not ShuffleBuffer(8, algorithm="block_warmup").traits().retains_inputs
+
+
 def test_shuffle_buffer_is_deterministic() -> None:
     recs1 = _records(10)
     recs2 = _records(10)

@@ -1,7 +1,7 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Router, split and merge checks, stateless rule and runner check for branches."""
+"""Router, stateless rule and runner check for branches."""
 
 from __future__ import annotations
 
@@ -9,18 +9,23 @@ from typing import Any, Callable
 
 import pytest
 
-from zephon._internal import branching
+from tests.helpers.branching import branch_point
 from zephon._internal.branching import (
     Router,
     require_runner_support,
     stateless_violation,
 )
-from zephon._internal.graph import Graph, Merge, Node, Plan, Split, Stage
+from zephon._internal.graph import Graph, Stage
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
-from zephon._internal.ops.tokenize_text import TokenizeText
-from zephon._internal.planner import Planner
+from zephon.ops.accumulators import (
+    Accumulator,
+    CountingAccumulator,
+    PassthroughAccumulator,
+)
+from zephon.ops.base import BaseOp
+from zephon.ops.traits import OpTraits
 
 
 def _by_field(payload: Any) -> str:
@@ -33,6 +38,13 @@ def test_router_routes_by_payload_and_falls_back_to_default() -> None:
     assert router.route({"kind": "chat"}) == "chat"
     assert router.route({"kind": "text"}) == "text"
     assert router.route({"kind": "image"}) == "text"
+
+
+def test_router_index_points_into_its_branches() -> None:
+    router = Router(by=_by_field, branches=("text", "chat"), default="text")
+
+    assert router.index({"kind": "chat"}) == 1
+    assert router.index({"kind": "image"}) == 0
 
 
 def test_router_without_default_rejects_unknown_keys() -> None:
@@ -75,38 +87,88 @@ def test_stateless_rule_accepts_record_local_ops_and_rejects_stateful_ones() -> 
     assert stateless_violation(shuffled) is not None
 
 
+class _HoldingAccumulator(CountingAccumulator[Any]):
+    """A subclass may hold records across batches, so branches reject it."""
+
+
+def _broken_accumulator() -> Accumulator[Any]:
+    raise RuntimeError("needs a runtime service")
+
+
+class _Op(BaseOp):
+    """An identity op with the given traits and accumulator."""
+
+    def __init__(
+        self,
+        accumulator: Callable[[], Accumulator[Any]] = PassthroughAccumulator,
+        **traits: Any,
+    ) -> None:
+        super().__init__()
+        self._make_accumulator = accumulator
+        self._traits = OpTraits(**{"preserves_cursor_order": True, **traits})
+
+    def traits(self) -> OpTraits:
+        return self._traits
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[Any]:
+        return self._make_accumulator()
+
+    def process_many(self, elems: list[Any]) -> list[Any]:
+        return elems
+
+
 @pytest.mark.parametrize(
-    ("kwargs", "sensitive"),
+    ("op", "reason"),
     [
-        ({}, False),
-        ({"padding": True}, True),
-        ({"padding": "longest"}, True),
-        ({"padding": "max_length", "max_length": 8}, False),
-        ({"padding": True, "split_long_samples": True, "max_length": 8}, False),
+        (_Op(), None),
+        (_Op(accumulator=lambda: CountingAccumulator(max_batch=4)), None),
+        (
+            _Op(preserves_cursor_order=False),
+            "it does not preserve cursor order (preserves_cursor_order=False)",
+        ),
+        (
+            _Op(batch_shape_sensitive=True),
+            "its output depends on batch shape (batch_shape_sensitive=True)",
+        ),
+        (
+            _Op(requires_serial_state=True),
+            "it keeps serial state across calls (requires_serial_state=True)",
+        ),
+        (
+            _Op(accumulator=lambda: _HoldingAccumulator(max_batch=4)),
+            "its accumulator _HoldingAccumulator may hold records across batches; "
+            "branch ops need a CountingAccumulator or PassthroughAccumulator",
+        ),
+        (
+            _Op(accumulator=_broken_accumulator),
+            "its accumulator could not be built at plan time "
+            "(RuntimeError('needs a runtime service'))",
+        ),
+    ],
+    ids=[
+        "passthrough-accumulator",
+        "counting-accumulator",
+        "reorders",
+        "batch-shape",
+        "serial-state",
+        "holding-accumulator",
+        "accumulator-fails",
     ],
 )
-def test_tokenize_reports_batch_padding_as_batch_shape_sensitive(
-    kwargs: dict[str, Any], sensitive: bool
+def test_stateless_rule_names_why_an_op_cannot_run_in_a_branch(
+    op: BaseOp, reason: str | None
 ) -> None:
-    op = TokenizeText(tokenizer_id="__fallback__", field="text", **kwargs)
+    node = Graph().add("op", op)
 
-    traits = op.traits()
-    assert traits.batch_shape_sensitive is sensitive
-    assert traits.calibration_replayable is not sensitive
-    node = Graph().add("tokenize", op)
-    assert (stateless_violation(node) is not None) is sensitive
-
-
-def _branched(graph: Graph) -> tuple[Node[Any], Split, Node[Any], Merge]:
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split("u_split", upstream, Router(by=_by_field, branches=("a",)))
-    op = graph.add("a", DelayById(), split)
-    merge = graph.add_merge("u_merge", split, {"a": op})
-    return upstream, split, op, merge
+    assert stateless_violation(node) == reason
 
 
 def _branched_stages() -> tuple[Stage, Stage]:
-    upstream, split, op, merge = _branched(Graph())
+    graph = Graph()
+    upstream = graph.add("u", DelayById())
+    split, merge = branch_point(graph, upstream, {"a": DelayById()})
     upstream_only = Stage(
         name="u",
         nodes=[upstream],
@@ -116,7 +178,7 @@ def _branched_stages() -> tuple[Stage, Stage]:
     )
     with_branch = Stage(
         name="a",
-        nodes=[op],
+        nodes=graph.nodes[1:],
         placement="auto",
         break_reason="end",
         splits=[split],
@@ -139,186 +201,10 @@ def test_runner_check_rejects_stages_that_route_or_hold_a_split() -> None:
         require_runner_support(with_branch, "threads")
 
 
-def test_runner_check_passes_supported_runners(monkeypatch: pytest.MonkeyPatch) -> None:
-    _, with_branch = _branched_stages()
-    monkeypatch.setattr(branching, "SUPPORTED_RUNNERS", frozenset({"inline"}))
+def test_runner_check_passes_the_inline_runner() -> None:
+    upstream_only, with_branch = _branched_stages()
 
+    require_runner_support(upstream_only, "inline")
     require_runner_support(with_branch, "inline")
-    with pytest.raises(NotImplementedError, match="supported runners: inline"):
+    with pytest.raises(NotImplementedError, match=r"supported runners: inline\)"):
         require_runner_support(with_branch, "threads")
-
-
-def _split_without_merge(graph: Graph) -> None:
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split("u_split", upstream, Router(by=_by_field, branches=("a",)))
-    graph.add("a", DelayById(), split)
-
-
-def _merge_with_other_branches(graph: Graph) -> None:
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split(
-        "u_split", upstream, Router(by=_by_field, branches=("a", "b"))
-    )
-    graph.add_merge("u_merge", split, {"a": graph.add("a", DelayById(), split)})
-
-
-def _stray_split_reader(graph: Graph) -> None:
-    _, split, _, _ = _branched(graph)
-    graph.add("stray", DelayById(), split)
-
-
-def _branch_op_read_past_the_merge(graph: Graph) -> None:
-    _, _, op, merge = _branched(graph)
-    graph.add("j", DelayById(), merge)
-    graph.add("stray", DelayById(), op)
-
-
-def _op_reading_merge_and_more(graph: Graph) -> None:
-    upstream, _, _, merge = _branched(graph)
-    graph.add("j", DelayById(), merge, upstream)
-
-
-def _branch_not_from_its_split(graph: Graph) -> None:
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split("u_split", upstream, Router(by=_by_field, branches=("a",)))
-    graph.add("a", DelayById(), split)
-    graph.add_merge("u_merge", split, {"a": upstream})
-
-
-def _passthrough_from_another_split(graph: Graph) -> None:
-    _, split, _, merge = _branched(graph)
-    joined = graph.add("j", DelayById(), merge)
-    other = graph.add_split("j_split", joined, Router(by=_by_field, branches=("b",)))
-    graph.add_merge("j_merge", other, {"b": split})
-
-
-@pytest.mark.parametrize(
-    ("build", "match"),
-    [
-        (_split_without_merge, "has 0 merges"),
-        (_merge_with_other_branches, r"rejoins branches \['a'\]"),
-        (_stray_split_reader, "must feed the first op of each of its branches"),
-        (_branch_op_read_past_the_merge, "reads branch op 'a' directly"),
-        (_op_reading_merge_and_more, "reads 'u_merge' and other inputs"),
-        (_branch_not_from_its_split, "does not lead back to split 'u_split'"),
-        (
-            _passthrough_from_another_split,
-            "reads split 'u_split', not its own split 'j_split'",
-        ),
-    ],
-)
-def test_planner_checks_split_and_merge_pairing(
-    build: Callable[[Graph], None], match: str
-) -> None:
-    graph = Graph()
-    build(graph)
-
-    with pytest.raises(ValueError, match=match):
-        Planner().make_plan(graph)
-
-
-def test_planner_rejects_branch_ops_that_land_in_different_stages() -> None:
-    # Pipeline.branch() adds a split's branch ops next to each other; a graph
-    # that puts a remote op between them breaks the stage there.
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split(
-        "u_split", upstream, Router(by=_by_field, branches=("a", "b"))
-    )
-    first = graph.add("a", DelayById(), split)
-    graph.add("x", DelayById(), upstream, placement="remote")
-    second = graph.add("b", DelayById(), split)
-    graph.add(
-        "j", DelayById(), graph.add_merge("u_merge", split, {"a": first, "b": second})
-    )
-
-    with pytest.raises(
-        ValueError,
-        match=r"branch ops of u_split landed in different stages "
-        r"\(\[u_split.a\] a in 'u\+', \[u_split.b\] b in 'x\+'\)",
-    ):
-        Planner().make_plan(graph)
-
-
-def _plan(branched: bool) -> Plan:
-    graph = Graph()
-    if branched:
-        _, _, _, merge = _branched(graph)
-        graph.add("j", DelayById(), merge)
-    else:
-        upstream = graph.add("u", DelayById())
-        graph.add("j", DelayById(), graph.add("a", DelayById(), upstream))
-    return Planner().make_plan(graph)
-
-
-def test_chain_signature_keeps_its_shape() -> None:
-    stages = _plan(branched=False)._signature()[0]
-
-    # (name, placement, break reason, runner hint, nodes) per stage and
-    # (name, placement, parallelism, op identity) per node, as before branches.
-    assert {len(stage) for stage in stages} == {5}
-    assert {len(node) for stage in stages for node in stage[4]} == {4}
-
-
-def test_branched_signature_adds_edges_splits_and_merges() -> None:
-    plan = _plan(branched=True)
-    (stage,) = plan._signature()[0]
-
-    nodes = {node[0]: node for node in stage[4]}
-    names = [node[0] for node in stage[4]]
-    assert nodes["u"][4] == ()
-    assert nodes["a"][4] == (("split", 0),)
-    assert nodes["j"][4] == (("merge", 0),)
-    router = Router(by=_by_field, branches=("a",))
-    assert stage[5] == (("u_split", ("node", names.index("u")), router.identity()),)
-    assert stage[6] == (
-        ("u_merge", ("split", 0), (("a", ("node", names.index("a"))),)),
-    )
-    assert plan.plan_id != _plan(branched=False).plan_id
-
-
-def test_branched_signature_records_a_passthrough_as_the_split() -> None:
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    split = graph.add_split(
-        "u_split", upstream, Router(by=_by_field, branches=("a", "b"))
-    )
-    op = graph.add("a", DelayById(), split)
-    graph.add(
-        "j", DelayById(), graph.add_merge("u_merge", split, {"a": op, "b": split})
-    )
-
-    (stage,) = Planner().make_plan(graph)._signature()[0]
-
-    names = [node[0] for node in stage[4]]
-    assert stage[6] == (
-        (
-            "u_merge",
-            ("split", 0),
-            (("a", ("node", names.index("a"))), ("b", ("split", 0))),
-        ),
-    )
-
-
-def test_branched_signature_rejects_edges_that_leave_the_plan() -> None:
-    upstream, split, op, merge = _branched(Graph())
-    outside = Node(name="outside", op=DelayById())
-    op.inputs = [outside]
-    plan = Plan(
-        stages=[
-            Stage(
-                name="s",
-                nodes=[upstream, op],
-                placement="auto",
-                break_reason="start",
-                splits=[split],
-                merges=[merge],
-            )
-        ],
-        explain="",
-        indexable=True,
-        preserves_cursor_order=True,
-    )
-
-    with pytest.raises(RuntimeError, match="'outside' is read by the plan"):
-        plan.plan_id

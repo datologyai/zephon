@@ -174,7 +174,11 @@ class Pieces:
 
 
 def average_rounds(
-    names: tuple[str, ...], layout: RoundLayout, blocks: Iterator[Pieces]
+    names: tuple[str, ...],
+    layout: RoundLayout,
+    blocks: Iterator[Pieces],
+    *,
+    samples_per_step: int,
 ) -> MixturePerRound:
     """Average the requested mixture over every round's records.
 
@@ -186,33 +190,40 @@ def average_rounds(
     keeps that weight exactly. Memory stays proportional to one block: rounds
     that lie inside one piece are never enumerated.
     """
-    width = len(names)
+    if samples_per_step % layout.round_size == 0:
+        # All step boundaries (including split anchors) are on the round grid.
+        # A piece can supply any number of rounds with the same row.
+        round_blocks = ((p.starts // layout.round_size, p.rows) for p in blocks)
+    else:
+        round_blocks = _average_overlaps(layout, blocks, len(names))
+
     out_rounds: list[np.ndarray] = []
     out_rows: list[np.ndarray] = []
     last_row: np.ndarray | None = None
-    # The round that ended past the previous block: its sum so far, its first
-    # piece's row, and which components kept that row's weight.
+    for rounds, rows in round_blocks:
+        changed = np.ones(len(rounds), dtype=bool)
+        changed[1:] = np.any(rows[1:] != rows[:-1], axis=1)
+        if last_row is not None:
+            changed[0] = np.any(rows[0] != last_row)
+        last_row = rows[-1].copy()
+        out_rounds.append(rounds[changed])
+        out_rows.append(rows[changed])
+    return MixturePerRound(names, np.concatenate(out_rounds), np.vstack(out_rows))
+
+
+def _average_overlaps(
+    layout: RoundLayout, blocks: Iterator[Pieces], width: int
+) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+    """Yield completed rounds, carrying a partial round across block boundaries."""
+    # Weighted sum and component bounds for a round spanning blocks.
     pending_round = -1
     pending_sum = np.zeros(width)
-    pending_row = np.zeros(width)
-    pending_same = np.ones(width, dtype=bool)
+    pending_low = np.zeros(width)
+    pending_high = np.zeros(width)
     for block in blocks:
         starts, lengths, rows = block.starts, block.lengths, block.rows
         x0 = int(starts[0])
         x1 = int(starts[-1] + lengths[-1])
-        cumulative = np.vstack(
-            [np.zeros(width), np.cumsum(lengths[:, None] * rows, axis=0)]
-        )
-        # Per component, how often its weight has changed by each piece.
-        changes = np.zeros(rows.shape, dtype=np.int64)
-        changes[1:] = rows[1:] != rows[:-1]
-        changes = np.cumsum(changes, axis=0)
-
-        def filled(x: np.ndarray) -> np.ndarray:
-            # Weighted records from x0 to each x in [x0, x1].
-            index = np.clip(np.searchsorted(starts, x, side="right") - 1, 0, None)
-            return cumulative[index] + (x - starts[index])[:, None] * rows[index]
-
         # The only rounds that can differ from the round before them: rounds
         # containing a piece start, the round after each, and the round that
         # continues into the next block. Every other round lies inside one
@@ -236,46 +247,46 @@ def average_rounds(
         )
         lo = np.maximum(round_starts, x0)
         hi = np.minimum(round_ends, x1)
-        sums = filled(hi) - filled(lo)
-        first_piece = np.clip(
-            np.searchsorted(starts, round_starts, side="right") - 1, 0, None
-        )
-        last_piece = (
-            np.searchsorted(starts, np.minimum(round_ends, x1) - 1, side="right") - 1
-        )
-        first_rows = rows[first_piece]
-        same = changes[last_piece] == changes[first_piece]
+        # Partition at both piece and round boundaries. Each interval then
+        # has a single weight. Sum within each round directly: subtracting two
+        # stream prefixes can erase a small positive weight after a large one.
+        if np.array_equal(lo[1:], hi[:-1]):
+            edges = np.append(lo, hi[-1])
+            selected = slice(None)
+        else:
+            # Gaps between candidate rounds hold a repeated mixture. Skip them.
+            edges = np.union1d(lo, hi)
+            selected = np.searchsorted(edges, lo)
+        cuts = np.union1d(edges, starts)
+        values = rows[np.searchsorted(starts, cuts[:-1], side="right") - 1]
+        groups = np.searchsorted(cuts, edges[:-1])
+        weighted = np.diff(cuts)[:, None] * values
+        sums = np.add.reduceat(weighted, groups, axis=0)[selected]
+        low = np.minimum.reduceat(values, groups, axis=0)[selected]
+        high = np.maximum.reduceat(values, groups, axis=0)[selected]
         if round_starts[0] < x0:
             if rounds[0] != pending_round:
                 raise AssertionError("round layout skipped a pending round")
             sums[0] += pending_sum
-            same[0] &= pending_same & (rows[0] == pending_row)
-            first_rows[0] = pending_row
-        averaged = sums / (round_ends - round_starts)[:, None]
-        # Averaging a weight that never changes can still move it by an ulp,
-        # which would look like a new peak or a new mixture.
-        mixtures = np.where(same, first_rows, averaged)
-        done = round_ends <= x1
-        if not done[-1]:
+            low[0] = np.minimum(low[0], pending_low)
+            high[0] = np.maximum(high[0], pending_high)
+        finished = len(rounds)
+        if round_ends[-1] > x1:
+            finished -= 1
             pending_round = int(rounds[-1])
-            pending_sum = sums[-1]
-            pending_row = first_rows[-1]
-            pending_same = same[-1]
+            pending_sum = sums[-1].copy()
+            pending_low = low[-1].copy()
+            pending_high = high[-1].copy()
         else:
             pending_round = -1
-            pending_sum = np.zeros(width)
-        kept_rounds, kept_rows = rounds[done], mixtures[done]
-        if len(kept_rounds):
-            changed = np.ones(len(kept_rounds), dtype=bool)
-            changed[1:] = np.any(kept_rows[1:] != kept_rows[:-1], axis=1)
-            if last_row is not None:
-                changed[0] = bool(np.any(kept_rows[0] != last_row))
-            last_row = kept_rows[-1]
-            out_rounds.append(kept_rounds[changed])
-            out_rows.append(kept_rows[changed])
+        if finished:
+            # A mean lies between its inputs. In particular, equal weights
+            # stay exact even if the multiply and divide round differently.
+            sums /= (round_ends - round_starts)[:, None]
+            np.clip(sums, low, high, out=sums)
+            yield rounds[:finished], sums[:finished]
     if pending_round >= 0:
         raise AssertionError("the last piece must close every round it touches")
-    return MixturePerRound(names, np.concatenate(out_rounds), np.vstack(out_rows))
 
 
 @dataclass(frozen=True)

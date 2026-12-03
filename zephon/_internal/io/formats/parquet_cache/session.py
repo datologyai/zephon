@@ -115,6 +115,7 @@ class ParquetRGSession:
         self._lock_file: OFDLockFile | None = None
         self._lifetime_lease: OFDLease | None = None
         self._closed = False
+        self._close_finalizer: weakref.finalize
 
         try:
             with self._reset_lock:
