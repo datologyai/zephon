@@ -4,7 +4,7 @@
 """Base interfaces and registry for shard formats."""
 
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator, Mapping, Protocol
+from typing import TYPE_CHECKING, Generator, Mapping, Protocol
 
 import numpy as np
 
@@ -50,7 +50,7 @@ class FormatHandler(ShardOpener, Protocol):
         catalog_set: "CatalogSet | None",
         options: "StoreOptions",
         storage: StorageBackend,
-    ) -> Iterator[ShardOpener]:
+    ) -> Generator[ShardOpener, None, None]:
         """Provide one opener shared by this format's datasets in a store.
 
         Stateful formats override this hook to create and clean up resources

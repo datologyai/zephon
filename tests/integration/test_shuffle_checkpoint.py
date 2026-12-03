@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from collections import defaultdict
-from typing import Literal
+from typing import Any, Literal
 
+import numpy as np
 import pytest
 
 from tests.integration.test_elastic_continuation import (
@@ -11,7 +12,7 @@ from tests.integration.test_elastic_continuation import (
     make_dataset,
 )
 from zephon import Pipeline as PublicPipeline
-from zephon.types import SampleRecord
+from zephon.types import SampleBatch, SampleRecord
 from zephon.work.static_mixture import StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
@@ -68,6 +69,61 @@ def test_shuffle_checkpoint_resume_matches_baseline(
     p2.restore(ckpt)
     suffix, _ = consume_until(p2)
 
+    assert prefix + suffix == baseline
+
+
+def _token_bytes(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"tokens": np.frombuffer(payload["text"].encode(), dtype=np.uint8).copy()}
+
+
+@pytest.mark.parametrize("mtp_mode", [False, True], ids=["local", "mtp"])
+def test_shuffle_checkpoint_resume_with_shared_payloads(mtp_mode: bool) -> None:
+    pytest.importorskip("torch")
+    ds = make_dataset("alpha", 48)
+
+    def make_pipe(*, process: bool) -> PublicPipeline:
+        work = StaticMixtureWorkSource(
+            [ds], {ds.name: 1.0}, chunk_size=4, seed=7, shuffle_shards=False
+        )
+        return (
+            PublicPipeline(work)
+            .decode_text()
+            .map_transform(_token_bytes)
+            .shuffle(buffer_size=8, seed=9176)
+            .batch(4, drop_last=False)
+            .options(
+                runner="process" if process else "inline",
+                mtp_mode=process and mtp_mode,
+                max_workers=1,
+                default_stage_prefetch=0,
+                prefetch_batches=0,
+                shm_min_item_bytes=0,
+                shm_min_new_allocation_bytes=0,
+                shm_min_forward_bytes=0,
+            )
+        )
+
+    def signature(batch: SampleBatch) -> list[tuple[tuple[int, ...], bytes]]:
+        return [
+            (record.meta.sample_id, bytes(record.payload["tokens"]))
+            for record in batch.records
+        ]
+
+    baseline = [
+        value for batch in make_pipe(process=False) for value in signature(batch)
+    ]
+    assert len(baseline) == 48
+    pipeline = make_pipe(process=True)
+    iterator = iter(pipeline)
+    try:
+        prefix = [value for _ in range(3) for value in signature(next(iterator))]
+        checkpoint = pipeline.checkpoint()
+    finally:
+        iterator.close()
+
+    resumed = make_pipe(process=True)
+    resumed.restore(checkpoint)
+    suffix = [value for batch in resumed for value in signature(batch)]
     assert prefix + suffix == baseline
 
 

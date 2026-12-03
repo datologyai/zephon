@@ -4,6 +4,7 @@ from typing import Any
 
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
 from zephon import Pipeline as PublicPipeline
+from zephon.ops import CountingAccumulator
 from zephon.types import SampleRecord
 from zephon.work import WorkSource
 
@@ -67,6 +68,75 @@ def test_pipeline_checkpoint_restore_resumes_from_saved_position() -> None:
     restored = _collect_texts(pipe2)
     assert restored == remainder
     assert len(seen) == 3 and len(restored) + len(seen) == len(rows)
+
+
+def _parity(payload: dict[str, Any]) -> str:
+    return "even" if int(payload["text"].rsplit("-", 1)[1]) % 2 == 0 else "odd"
+
+
+def _shout(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "text": payload["text"].upper()}
+
+
+def _note_batch_size(elems: list[SampleRecord]) -> list[SampleRecord]:
+    """Add to each text how many records the batch it came in held."""
+    for elem in elems:
+        payload = _payload_dict(elem)
+        elem.payload = {**payload, "text": f"{payload['text']}/{len(elems)}"}
+    return elems
+
+
+def _branched_pipeline(rows: list[dict[str, Any]]) -> PublicPipeline:
+    ws = FakeIndexableWorkSource(make_inmem_dataset("tiny", rows), chunk_size=3)
+    return (
+        PublicPipeline(ws)
+        .decode_text()
+        .branch(
+            _parity, {"even": lambda b: b.map_transform(_shout), "odd": lambda b: b}
+        )
+        # Holds records until a flush sentinel reaches it, so its batches end
+        # where the chunks do. It does not preserve cursor order, so the engine
+        # keeps flush_every_k_chunks=1 instead of turning flushes off.
+        .add_op(
+            "note_batch_size",
+            process_many=_note_batch_size,
+            accumulator=lambda: CountingAccumulator(max_batch=64),
+            preserves_cursor_order=False,
+        )
+        .options(
+            deterministic=True,
+            runner="inline",
+            default_stage_prefetch=0,
+            # A flush sentinel after every chunk goes through the branch ops.
+            flush_every_k_chunks=1,
+        )
+    )
+
+
+def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position() -> None:
+    rows = [{"text": f"sample-{i}"} for i in range(8)]
+    pipe1 = _branched_pipeline(rows)
+
+    it = iter(pipe1)
+    seen: list[str] = []
+    try:
+        for _ in range(4):
+            rec = next(it)
+            assert isinstance(rec, SampleRecord)
+            seen.append(_payload_dict(rec)["text"])
+        ckpt = pipe1.checkpoint()
+        remainder = [_payload_dict(rec)["text"] for rec in it]
+    finally:
+        it.close()
+
+    pipe2 = _branched_pipeline(rows)
+    pipe2.restore(ckpt)
+
+    # Batches of three, then the last two: every chunk's flush sentinel went
+    # through the branches. Without them the op would hold all eight records.
+    assert seen == ["SAMPLE-0/3", "sample-1/3", "SAMPLE-2/3", "sample-3/3"]
+    assert _collect_texts(pipe2) == remainder
+    assert remainder == ["SAMPLE-4/3", "sample-5/3", "SAMPLE-6/2", "sample-7/2"]
 
 
 def test_is_indexable_reflects_work_source() -> None:

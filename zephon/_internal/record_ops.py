@@ -12,7 +12,7 @@ import functools
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, TypeVar, Union, overload
+from typing import Any, Callable, Optional, TypeVar, Union, cast, overload
 
 from zephon._internal.functional_op import _FunctionalOp
 from zephon._internal.ops.decode_text import DecodeText
@@ -53,8 +53,8 @@ def _mutates_graph(method: _PipelineMethod) -> _PipelineMethod:
         self._invalidate_plan()
         return method(self, *args, **kwargs)
 
-    wrapper._mutates_graph = True  # type: ignore[attr-defined]
-    return wrapper  # type: ignore[return-value]
+    setattr(wrapper, "_mutates_graph", True)
+    return cast(_PipelineMethod, wrapper)
 
 
 class _RecordOps:

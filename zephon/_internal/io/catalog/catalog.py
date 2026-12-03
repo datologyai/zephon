@@ -14,15 +14,13 @@ from __future__ import annotations
 import bisect
 import collections.abc
 import hashlib
-from typing import Iterator, Mapping
+from typing import Any, Iterator, Mapping
 
 import numpy as np
 
 from zephon._internal.io.catalog.extra_codec import get_extra_codec, unpackb
 from zephon._internal.io.catalog.io import LoadedCatalog
 from zephon._internal.io.types import ShardFile, ShardLocator
-
-_UNSET = object()
 
 
 class _LazyExtra(collections.abc.Mapping):
@@ -36,13 +34,13 @@ class _LazyExtra(collections.abc.Mapping):
 
     def __init__(self, decode) -> None:
         self._decode = decode
-        self._cached = _UNSET
+        self._cached: dict[Any, Any] | None = None
 
-    def _materialize(self) -> Mapping:
-        if self._cached is _UNSET:
+    def _materialize(self) -> dict[Any, Any]:
+        if self._cached is None:
             decoded = self._decode()
             self._cached = dict(decoded) if decoded else {}
-        return self._cached  # type: ignore[return-value]
+        return self._cached
 
     def __getitem__(self, key):
         return self._materialize()[key]

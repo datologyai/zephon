@@ -136,6 +136,31 @@ def test_to_indexable_torch_dataset_with_indexable_pipeline(
     assert isinstance(_payload_dict(item0).get("input_ids"), list)
 
 
+def test_to_indexable_torch_dataset_takes_each_records_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_torch_stubs(monkeypatch)
+    rows = [{"text": "a"}, {"messages": ["hi"]}]
+    ws = FakeIndexableWorkSource(make_inmem_dataset("tiny", rows), chunk_size=2)
+    pipe = PublicPipeline(ws).branch(
+        lambda p: "chat" if "messages" in p else "text",
+        {
+            "text": lambda b: b.map_transform(
+                lambda p: {**p, "text": p["text"].upper()}
+            ),
+            "chat": lambda b: b,
+        },
+    )
+    pipe = pipe.options(deterministic=True, runner="inline", default_stage_prefetch=0)
+
+    assert pipe.is_indexable
+    torch_ds = pipe.to_indexable_torch_dataset()
+    assert [_payload_dict(torch_ds[i]) for i in range(2)] == [
+        {"text": "A"},
+        {"messages": ["hi"]},
+    ]
+
+
 def test_to_indexable_raises_when_not_indexable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

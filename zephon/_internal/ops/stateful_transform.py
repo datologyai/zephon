@@ -61,16 +61,16 @@ class StatefulTransformAccumulator(Accumulator[SampleRecord], Generic[S]):
     # reads_payload=True at construction time or resolve manually.
 
     def push_many(
-        self, items: Sequence[SampleRecord]
+        self, elems: Sequence[SampleRecord]
     ) -> list[ReadyBatch[SampleRecord]]:
         result: list[ReadyBatch[SampleRecord]] = []
-        if not items:
+        if not elems:
             return result
 
         # Fold each lane's records into that lane's own state, so push_fn never
         # mixes lanes and a later per-lane flush can reset one lane in isolation.
         by_lane: dict[int, list[SampleRecord]] = {}
-        for item in items:
+        for item in elems:
             by_lane.setdefault(item.meta.lane_id, []).append(item)
 
         for lane_id, lane_items in by_lane.items():

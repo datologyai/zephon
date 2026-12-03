@@ -6,8 +6,9 @@
 from collections.abc import Iterable
 from typing import Any
 
+from zephon._internal.ops.deferred_padding import PAD_AT_BATCH_SERVICE, pad_deferred
 from zephon.ops.accumulators import Accumulator, CountingAccumulator
-from zephon.ops.base import BaseOp
+from zephon.ops.base import BaseOp, OpContext
 from zephon.ops.traits import OpTraits
 from zephon.types import SampleBatch, SampleRecord
 
@@ -56,6 +57,9 @@ class Batch(BaseOp):
 
     Since batch formation happens in the accumulator (on the serial pump thread),
     the process_many method is stateless and can safely run with multiple workers.
+
+    Records that ``tokenize(padding=True)`` left unpadded carry a deferred-padding
+    tag; process_many pads them to the longest row of the batch before wrapping.
     """
 
     def __init__(
@@ -72,6 +76,12 @@ class Batch(BaseOp):
         self.microbatch_size = int(microbatch_size)
         self.drop_last = drop_last
         self._parallelism = parallelism
+        # Set in setup(): True when a tokenize op leaves padding to this Batch.
+        self._pads_deferred = False
+
+    def setup(self, ctx: OpContext) -> None:
+        super().setup(ctx)
+        self._pads_deferred = bool(ctx.get(PAD_AT_BATCH_SERVICE, False))
 
     def traits(self) -> OpTraits:
         return OpTraits(
@@ -94,7 +104,8 @@ class Batch(BaseOp):
     ) -> list[SampleBatch | SampleRecord]:
         """Wrap lane-pure batch into SampleBatch.
 
-        The accumulator provides lane-pure batches of regular records.
+        The accumulator provides lane-pure batches of regular records. Records
+        with deferred padding are padded to the batch's longest row first.
         """
         if not elems:
             return []
@@ -104,5 +115,7 @@ class Batch(BaseOp):
             lane_ids = {r.meta.lane_id for r in elems}
             assert len(lane_ids) == 1, f"mixed lanes in batch: {lane_ids}"
 
+        if self._pads_deferred:
+            pad_deferred(elems)
         batch = SampleBatch(records=tuple(elems))
         return [batch]

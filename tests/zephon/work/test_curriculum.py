@@ -238,6 +238,41 @@ def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
     assert schedule.max_weight("a") == 0.25
 
 
+@pytest.mark.parametrize("divisor", [1, 10, 13])
+def test_rescaling_a_ramp_preserves_its_integral_chunk_share(divisor: int) -> None:
+    schedules = {
+        name: PiecewiseLinearSchedule([(0, first / divisor), (20, last / divisor)])
+        for name, first, last in zip("abc", (1, 1, 8), (4, 33, 3))
+    }
+    schedule = MixtureSchedule(schedules)
+    assert schedule.max_weight("a") == 0.1
+    assert {schedule.weights_at(i)["a"] for i in range(21)} == {0.1}
+
+
+def test_exactly_proportional_weights_have_identical_peaks() -> None:
+    # Doubling a float is exact. Both triples have identical relative weights.
+    for unit in (1.0, 0.7):
+        schedule = MixtureSchedule({"a": unit, "b": 2 * unit, "c": 4 * unit})
+        assert schedule.max_weight("a") == 1 / 7
+        assert schedule.weights_at(0)["a"] == 1 / 7
+
+
+def test_round_queries_reuse_exact_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    schedules = {
+        name: PiecewiseLinearSchedule([(0, first / 13), (20, last / 13)])
+        for name, first, last in zip("abc", (1, 1, 8), (4, 33, 3))
+    }
+    schedule = MixtureSchedule(schedules)
+
+    def unexpected_normalization(*args: Any) -> None:
+        pytest.fail("exact normalization repeated after construction")
+
+    monkeypatch.setattr(
+        "zephon.work.curriculum._normalized_shares", unexpected_normalization
+    )
+    assert {schedule.weights_at(i)["a"] for i in range(22)} == {0.1}
+
+
 def test_a_tiny_positive_share_stays_positive() -> None:
     schedule = MixtureSchedule(
         {"a": PiecewiseLinearSchedule([(0, 0.0), (10, 1e-15)]), "b": 1.0}

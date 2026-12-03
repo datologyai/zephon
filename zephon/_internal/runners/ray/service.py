@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import cloudpickle
 import ray
@@ -216,15 +216,19 @@ class _RayActorGroup:
                     node_id=preferred_node_ids[idx],
                     soft=not hard_node_affinity,
                 )
-            actor = RaySingleOpActor.options(**actor_options).remote(
-                op_bytes,
-                self.ctx_services,
-                self.stage_index,
-                self.stage_name,
-                self.op_index,
-                self.node.name,
-                self.collect_stats,
-                self.measure_bytes,
+            actor = (
+                cast(Any, RaySingleOpActor)
+                .options(**actor_options)
+                .remote(
+                    op_bytes,
+                    self.ctx_services,
+                    self.stage_index,
+                    self.stage_name,
+                    self.op_index,
+                    self.node.name,
+                    self.collect_stats,
+                    self.measure_bytes,
+                )
             )
             self.actors.append(actor)
 
@@ -248,7 +252,7 @@ class _RayActorGroup:
         Half-spawned actors are shut down before raising so the group
         doesn't leak handles.
         """
-        refs = [actor.get_node_id.remote() for actor in self.actors]
+        refs: list[Any] = [actor.get_node_id.remote() for actor in self.actors]
         _, pending = ray.wait(
             refs, num_returns=len(refs), timeout=self._PLACEMENT_TIMEOUT_S
         )
