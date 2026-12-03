@@ -1094,6 +1094,7 @@ def test_curricula_round_trip_both_forms_at_version_1(build: Any, form: str) -> 
             schedules={"a": PiecewiseLinearSchedule([(0, 0.2), (40, 0.6)]), "b": 0.5}
         )
     payload = curriculum.to_dict()
+    assert json.loads(json.dumps(payload)) == payload
     assert payload["version"] == 1
     assert form in payload
     assert type(curriculum).from_dict(payload) == curriculum
@@ -1114,8 +1115,7 @@ def test_curriculum_from_dict_is_strict(cls: Any) -> None:
         cls.from_dict({**payload, "schedules": {"a": {"type": "ConstantSchedule"}}})
 
 
-def test_mixture_schedule_keeps_its_schedules_payload() -> None:
-    # Checkpoints store this payload: the schedules form must not change.
+def test_mixture_schedule_serializes_its_schedules() -> None:
     schedule = MixtureSchedule({"a": PiecewiseConstantSchedule([(0, 1.0)]), "b": 1.0})
     assert schedule.to_dict() == {
         "type": "MixtureSchedule",
