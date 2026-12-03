@@ -16,6 +16,7 @@ Zephon is a modular, multimodal-first data loader for ML with deterministic para
 - Integration tests: `make integration`
 - Single test file: `pytest tests/zephon/_internal/test_engine.py`
 - Named test: `pytest -k "test_name"`
+- Unit tests mirror the source tree: `zephon/<path>/x.py` gets `tests/zephon/<path>/test_x.py`, holding isolated tests for that module. When several test modules need the same records, ops or stages, put them in a `_*helpers.py` module beside those tests, not in a test file that covers several source modules.
 
 ## Python development standards
 

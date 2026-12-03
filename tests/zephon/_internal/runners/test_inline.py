@@ -1,9 +1,22 @@
 import threading
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import pytest
 
+from tests.zephon._internal.runners._branch_helpers import (
+    _VIA,
+    _branch_rec,
+    _branch_recs,
+    _branched_stage,
+    _failing_stage,
+    _mark,
+    _paths,
+    _records,
+    _shape,
+    _split_stages,
+    _Twice,
+)
 from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
     _BlockingOp,
@@ -15,9 +28,11 @@ from tests.zephon._internal.runners._helpers import (
     _resource_stage,
     _ResourceOp,
 )
+from zephon._internal.engine import Engine
 from zephon._internal.graph import Node, Stage
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.delay import DelayById
+from zephon._internal.runners.branching import BRANCH_TAG
 from zephon._internal.runners.inline import InlineStageRunner
 from zephon._internal.utils import cleanup
 from zephon.observability.config import ExecutionTrackingMode
@@ -284,3 +299,159 @@ def test_graceful_close_defers_after_execution_wait_budget(
     assert not consumer.is_alive() and not closer.is_alive()
     assert closed.wait(5)
     assert not errors
+
+
+# -- branch points ---------------------------------------------------------
+
+
+def _inline(stage: Stage, **kwargs: Any) -> InlineStageRunner:
+    kwargs.setdefault("stage_output_mode", "stream_items")
+    return InlineStageRunner(
+        stage, _ctx_services(), max_workers=1, deterministic=True, **kwargs
+    )
+
+
+def test_inline_runs_each_record_through_only_its_branch_in_input_order() -> None:
+    # U cuts three records per batch, so the last two leave only at the end.
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": _mark("chat", max_batch=1), "image": None},
+        u=_mark("u", max_batch=3),
+        j=_mark("j", max_batch=1),
+    )
+    kinds = ["text", "chat", "image", "text", "chat", "text", "image", "chat"]
+
+    out = list(_inline(stage).run(iter(_branch_recs(kinds))))
+
+    assert _paths(out) == [(i, _VIA[kind]) for i, kind in enumerate(kinds)]
+    assert all(BRANCH_TAG not in record.meta.tags for record in out)
+
+
+def test_inline_keeps_drops_and_children_of_a_branch_in_input_order() -> None:
+    stage = _branched_stage({"text": _mark("text", drop=2), "chat": _Twice()})
+
+    out = list(_inline(stage).run(iter(_branch_recs(["text", "chat"] * 2))))
+
+    assert _shape(out) == [
+        (0, ()),
+        (1, (0,)),
+        (1, (1,)),
+        ("tombstone", 2),
+        (3, (0,)),
+        (3, (1,)),
+    ]
+
+
+def test_inline_sends_each_sentinel_once_after_every_branch_op_saw_it() -> None:
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": _mark("chat"), "image": None},
+        u=_mark("u", max_batch=1),
+    )
+    runner = _inline(stage)
+    dropped = SampleRecord(
+        meta=_branch_rec(2, "text").meta.with_tombstone(), payload={}
+    )
+    inputs = [
+        _branch_rec(0, "text"),
+        Engine._make_flush_sentinel(0, boundary_cid=1),
+        _branch_rec(1, "chat"),
+        dropped,
+        Engine._make_source_exhausted_sentinel(0, 0),
+        _branch_rec(3, "image"),
+    ]
+
+    out = list(runner.run(iter(inputs)))
+
+    assert _shape(out) == [
+        (0, ()),
+        ("flush",),
+        (1, ()),
+        ("tombstone", 2),
+        ("eod",),
+        (3, ()),
+    ]
+    _, text, chat = runner.ops
+    assert text._get_source_exhaustion(0).exhausted == {0}
+    assert chat._get_source_exhaustion(0).exhausted == {0}
+
+
+def test_inline_routes_records_that_u_tagged_in_an_earlier_stage() -> None:
+    first, second = _split_stages()
+
+    tagged = list(
+        _inline(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text", "text"]))
+        )
+    )
+    tags = [record.meta.tags[BRANCH_TAG] for record in _records(tagged)]
+    assert tags == [1, 0, 0]
+
+    out = list(_inline(second).run(iter(tagged)))
+
+    assert _paths(out) == [
+        (0, ("u", "j")),
+        (1, ("u", "text", "j")),
+        (2, ("u", "text", "j")),
+    ]
+
+
+def test_inline_keeps_the_microbatches_of_records_tagged_in_an_earlier_stage() -> None:
+    # The second stage ends at the merge; each microbatch from U's stage is
+    # one group, so it comes out whole.
+    first, second = _split_stages(j=False)
+    tagged = list(
+        _inline(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text", "text", "chat", "text"]))
+        )
+    )
+
+    out = list(_inline(second, stage_output_mode="microbatches").run(iter(tagged)))
+
+    assert [len(batch) for batch in tagged] == [2, 2, 1]
+    assert [[r.meta.chunk_offset for r in batch] for batch in out] == [
+        [0, 1],
+        [2, 3],
+        [4],
+    ]
+
+
+def test_inline_closes_a_group_whose_branch_op_already_heard_a_notice() -> None:
+    # U ran in an earlier stage and passes on the same notice twice. The
+    # branch op skips the second, which gives no batch, and the group still
+    # completes.
+    _, second = _split_stages()
+    notice = Engine._make_source_exhausted_sentinel(0, 0)
+    tagged = [
+        _branch_rec(0, "text"),
+        notice,
+        _branch_rec(1, "chat"),
+        notice,
+        _branch_rec(2, "text"),
+    ]
+    tagged[0].meta.tags[BRANCH_TAG] = 0
+    tagged[2].meta.tags[BRANCH_TAG] = 1
+    tagged[4].meta.tags[BRANCH_TAG] = 0
+
+    out = list(_inline(second).run(iter([[record] for record in tagged])))
+
+    # J has heard the notice too, so it passes on only the first.
+    assert _shape(out) == [(0, ()), ("eod",), (1, ()), (2, ())]
+
+
+def test_inline_runs_a_branch_point_whose_branches_are_all_passthrough() -> None:
+    stage = _branched_stage({"text": None, "chat": None}, j=_mark("j", max_batch=1))
+
+    out = list(_inline(stage).run(iter(_branch_recs(["chat", "text"]))))
+
+    assert _paths(out) == [(0, ("u", "j")), (1, ("u", "j"))]
+
+
+def test_inline_drops_a_failed_group_and_runs_the_next_run_afresh() -> None:
+    runner = _inline(_failing_stage())
+    with pytest.raises(ValueError, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text"]))))
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+    out = list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    assert _paths(out) == [(0, ("u", "text")), (1, ("u",))]
