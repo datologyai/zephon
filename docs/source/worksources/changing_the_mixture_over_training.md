@@ -13,7 +13,7 @@ A `StepMixturePlan` describes the mixture at every optimizer step, in one of two
 - **`phases`: hard switches.** A list of `(step, mixture)` pairs. Each mixture holds from
   its step until the next phase, then the mixture changes all at once.
 - **`schedules`: interpolation.** One schedule per dataset, giving its weight at chosen
-  breakpoints. A `PhaseLinearSchedule` interpolates linearly between them, so the mixture
+  breakpoints. A `PiecewiseLinearSchedule` interpolates linearly between them, so the mixture
   changes gradually.
 
 The two forms request different mixtures between breakpoints. With 80/20 at step 0 and
@@ -39,8 +39,8 @@ longer, and the last mixture keeps holding.
 
 ## Interpolation with schedules
 
-Pass `schedules`, one per dataset, to change the mixture gradually. `PhaseLinearSchedule`
-interpolates between `(step, weight)` breakpoints; `PhaseConstantSchedule` holds each
+Pass `schedules`, one per dataset, to change the mixture gradually. `PiecewiseLinearSchedule`
+interpolates between `(step, weight)` breakpoints; `PiecewiseConstantSchedule` holds each
 weight until the next breakpoint; a `ConstantSchedule` or a plain number keeps one weight.
 Weights are relative and normalized at every step. Datasets can mix schedule types. Before
 its first breakpoint a schedule holds its first weight, and after its last breakpoint its
