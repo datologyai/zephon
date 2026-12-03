@@ -60,8 +60,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     ``canonical_replicas`` is resolved, using
     ``Pipeline.options(global_batch_size=...)`` as records per step. A round
     that the plan splits at a breakpoint gives every lane a shorter chunk.
-    Every pipeline using the source must keep records in order, end in
-    ``batch()`` and set ``global_batch_size``.
+    Every pipeline using a step plan must keep ``deterministic=True``, preserve
+    record order, end in ``batch()`` and set ``global_batch_size``.
 
     Datasets, shuffling, exhaustion policies and lane assignment work as in
     :class:`~zephon.work.StaticMixtureWorkSource`, with two exceptions:
@@ -184,12 +184,18 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     def _validate_execution(
         self,
         *,
+        deterministic: bool,
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
     ) -> None:
         if not isinstance(self._curriculum, StepMixturePlan):
             return
+        if not deterministic:
+            raise ValueError(
+                "StepMixturePlan requires deterministic=True so later phases "
+                "cannot overtake earlier ones during parallel execution."
+            )
         if global_batch_size is None:
             raise ValueError(
                 "A StepMixturePlan needs the trainer's global batch size: set "

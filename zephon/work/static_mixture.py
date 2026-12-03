@@ -3,7 +3,6 @@
 
 """Mixture-aware work source with shard-respecting traversal."""
 
-import json
 import math
 import random
 import warnings
@@ -2294,11 +2293,6 @@ def _schedule_mismatch(
     expected: dict[str, Any] | None, found: dict[str, Any] | None
 ) -> str | None:
     """Explain why a checkpoint's schedule differs from the work source's."""
-    # A JSON round trip makes tuples and lists compare equal.
-    if expected is not None:
-        expected = json.loads(json.dumps(expected))
-    if found is not None:
-        found = json.loads(json.dumps(found))
     if expected == found:
         return None
     if found is None:
