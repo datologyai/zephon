@@ -366,7 +366,7 @@ class MixtureSchedule:
         breakpoint never changes.
 
         Returns the held mixtures and the ranges, both by segment start, and
-        the mixture at every scanned position.
+        the endpoint mixtures used to compute the peaks.
         """
         starts = self._breakpoints
         jumps = {
@@ -384,14 +384,13 @@ class MixtureSchedule:
                 held[start] = first
                 continue
             end = starts[index + 1]
-            if end in jumps:
-                last = self._normalized_at(end - 1)
-                ends.append(last)
-            else:
-                last = firsts[index + 1]
+            ends_at_jump = end in jumps
+            last = self._normalized_at(end - 1) if ends_at_jump else firsts[index + 1]
             if _same_mixture(first, last):
                 held[start] = first
             else:
+                if ends_at_jump:
+                    ends.append(last)
                 ranges[start] = (
                     tuple(map(min, first, last)),
                     tuple(map(max, first, last)),
