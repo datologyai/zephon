@@ -485,8 +485,8 @@ class WorkSource(ABC):
         output_batch_size: int | None,
         preserves_cursor_order: bool,
         global_batch_size: int | None,
-        records_changed_by: tuple[str, ...] = (),
-        records_undeclared_by: tuple[str, ...] = (),
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
     ) -> None:
         """Reject a pipeline this source cannot run under.
 
