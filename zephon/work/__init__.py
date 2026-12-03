@@ -15,6 +15,7 @@ from zephon.work.curriculum import (
     MixtureSchedule,
     PiecewiseConstantSchedule,
     PiecewiseLinearSchedule,
+    StepMixturePlan,
 )
 from zephon.work.mixture import MixtureSpec
 from zephon.work.scheduled_mixture import ScheduledMixtureWorkSource
@@ -32,6 +33,7 @@ __all__ = [
     "PiecewiseLinearSchedule",
     "ScheduledMixtureWorkSource",
     "StaticMixtureWorkSource",
+    "StepMixturePlan",
     "TokenEstimation",
     "WorkChunk",
     "WorkSource",

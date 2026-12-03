@@ -99,6 +99,7 @@ EXPECTED_ALL = {
         "PiecewiseLinearSchedule",
         "ScheduledMixtureWorkSource",
         "StaticMixtureWorkSource",
+        "StepMixturePlan",
         "TokenEstimation",
         "WorkChunk",
         "WorkSource",
@@ -284,6 +285,7 @@ EXPECTED_ALL = {
         "MixtureSchedule",
         "PiecewiseConstantSchedule",
         "PiecewiseLinearSchedule",
+        "StepMixturePlan",
     ],
     "zephon.work.mixture": [
         "MixtureSpec",
