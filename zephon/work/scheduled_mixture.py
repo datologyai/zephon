@@ -5,6 +5,7 @@
 
 import logging
 import math
+import threading
 from collections.abc import Mapping
 from typing import Any, Literal, Protocol
 
@@ -26,6 +27,9 @@ from zephon.work.token_estimation import TokenEstimation
 
 _logger = logging.getLogger(__name__)
 
+# Module-level, so sources stay picklable: binding is rare and cheap to serialize.
+_BIND_LOCK = threading.Lock()
+
 
 class _Rounds(Protocol):
     """Per-round mixture and chunk size: a schedule, or a compiled step plan."""
@@ -40,6 +44,8 @@ class _Rounds(Protocol):
     def _final_round(self) -> int: ...
 
     def _chunk_size_at(self, chunk_round: int, /) -> int | None: ...
+
+    def _peak_by_chunk_size(self, name: str, /) -> dict[int | None, float]: ...
 
 
 class ScheduledMixtureWorkSource(_MixtureWorkSource):
@@ -199,8 +205,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             peak = self._peak_shares(None)
         else:
             peak = {name: rounds.max_weight(name) for name in cfg.component_order}
-        # Rounds that never change allocate like fixed weights; a shorter split
-        # chunk needs no more than a full one.
+        # Rounds that never change allocate like fixed weights.
         varying = rounds._varies or bool(cfg.redistributing)
 
         def required(name: str) -> int:
@@ -212,7 +217,19 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     )
                 bound = peak[name] * cfg.chunk_size
                 return min(cfg.chunk_size, math.ceil(bound * safety))
-            return _accumulator_quota_bound(peak[name], cfg.chunk_size, varying=varying)
+            if cfg.redistributing:
+                return _accumulator_quota_bound(
+                    peak[name], cfg.chunk_size, varying=varying
+                )
+            # Bound each chunk size by the weight the dataset reaches in rounds
+            # of that size: a dataset active only in a short round need not
+            # fill a full chunk.
+            return max(
+                _accumulator_quota_bound(
+                    weight, cfg.chunk_size if size is None else size, varying=varying
+                )
+                for size, weight in rounds._peak_by_chunk_size(name).items()
+            )
 
         _validate_repeat_liveness(
             cfg, self._cursors, required, schedule_peak=peak.__getitem__
@@ -314,16 +331,27 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             "chunk_size": self._alloc_config.chunk_size,
             "canonical_replicas": canonical_replicas,
         }
-        if self._compiled_for is not None:
-            if self._compiled_for != layout:
-                raise RuntimeError(
-                    f"StepMixturePlan was already compiled for {self._compiled_for}; "
-                    f"cannot reuse this work source with {layout}"
-                )
-            return
-
-        self._rounds = plan._compile(**layout)
-        self._validate_mixture()
+        # Engines may bind one source concurrently: the first binding compiles,
+        # validates and then publishes rounds and layout together; any other
+        # layout is rejected.
+        with _BIND_LOCK:
+            if self._compiled_for is not None:
+                if self._compiled_for != layout:
+                    raise RuntimeError(
+                        "StepMixturePlan was already compiled for "
+                        f"{self._compiled_for}; cannot reuse this work source "
+                        f"with {layout}"
+                    )
+                return
+            self._rounds = plan._compile(**layout)
+            try:
+                self._validate_mixture()
+            except BaseException:
+                self._rounds = None
+                raise
+            self._last_scheduled_round = -1
+            self._final_mixture_checked = False
+            self._compiled_for = layout
         if plan.on_misaligned_breakpoint == "warn":
             blended = plan._blended_boundaries(**layout)
             if blended:
@@ -333,9 +361,6 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
                     "breakpoint):%s",
                     _list_blended(blended, rejected=False),
                 )
-        self._last_scheduled_round = -1
-        self._final_mixture_checked = False
-        self._compiled_for = layout
 
     def _apply_round_weights(self, chunk_round: int) -> None:
         if chunk_round == self._last_scheduled_round:
