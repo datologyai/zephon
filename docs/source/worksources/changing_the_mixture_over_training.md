@@ -73,20 +73,25 @@ records_per_round = chunk_size × canonical_replicas
 steps_per_round   = records_per_round / global_batch_size
 ```
 
-Each round trains on the average of the mixtures its steps request. A breakpoint is
+Each round trains on the average of the mixtures its steps request, each step weighted by
+the records it contributes to the round. With six records per round and four per step,
+round 0 takes four records from step 0 and two from step 1, so their weights are ⅔ and ⅓.
+A breakpoint is
 aligned when it starts a round, that is, when `step × global_batch_size` is a multiple of
 `records_per_round`. For any other breakpoint, `on_misaligned_breakpoint` decides:
 
 - `"split"` (the default) ends the round in progress at the breakpoint. Every lane gets a
   shorter chunk that stops exactly at that step, and full rounds start again from there.
-  Each breakpoint therefore takes effect at its exact step. Because rounds restart at a
-  cut, a later breakpoint that would have been aligned may be cut as well.
+  Because rounds restart at a cut, a later breakpoint that would have been aligned may be
+  cut as well.
 - `"warn"` keeps every chunk full. The round containing the breakpoint trains on a blend
   of both mixtures, weighted by how many of its steps fall on each side, and Zephon logs a
   warning.
 - `"error"` refuses to start, and the error names the nearest aligned steps.
 
-A switch from 100% `a` to 100% `b` at step 1000 lands like this:
+A switch from 100% `a` to 100% `b` at step 1000 lands like this, assuming
+`exhausted_policy="repeat"` and a trainer that stops by step count (with the default,
+Zephon raises if `a` still has unread records when its weight drops to 0):
 
 | Global batch (micro × DP × GA) | chunk_size | canonical_replicas | Steps per round | `"split"` | `"warn"` |
 |---|---|---|---|---|---|
@@ -95,11 +100,13 @@ A switch from 100% `a` to 100% `b` at step 1000 lands like this:
 | 512 (8 × 8 × 8) | 1024 | 8 | 16 | round 62 ends after step 999, with 512 records per lane | steps 992–1007: 50% / 50% |
 | 256 (8 × 8 × 4) | 16384 | 8 | 512 | round 1 ends after step 999, with 15616 records per lane | steps 512–1023: 95% a / 5% b |
 
-Splitting puts breakpoints where you wrote them; round size still decides how closely the
-mixture follows a linear interpolation between them. Every round trains on the average of
-its steps, so an interpolation becomes a staircase `steps_per_round` steps wide, even when
-all its breakpoints are aligned. Changing `chunk_size` changes the record order, and under `"warn"`
-also where blends fall.
+Splitting makes a round start at every breakpoint, but each round still trains on the
+average of its steps. Say `code` interpolates from 0% at step 0 to 100% at step 4 and back
+to 0% at step 8, with `web` taking the rest and four steps per round. A round starts
+exactly at step 4, where the plan asks for 100% code, but its four steps request 100%,
+75%, 50% and 25%, so the round trains on 62.5% code. An interpolation becomes a staircase
+`steps_per_round` steps wide, even when all its breakpoints are aligned. Changing
+`chunk_size` changes the record order, and under `"warn"` also where blends fall.
 
 `describe()` shows where every breakpoint lands, so you can check a plan before launching:
 
@@ -112,9 +119,10 @@ print(plan.describe(global_batch_size=512, chunk_size=16384, canonical_replicas=
 - `"split"` handles a breakpoint at any step. If every chunk must be full size, use
   `"warn"` or `"error"` and put breakpoints on aligned steps (with 256 steps per round,
   768 or 1024 rather than 1000).
-- To follow interpolation more closely, lower `chunk_size` or `canonical_replicas`. Lowering
-  `canonical_replicas` caps how far you can scale out on resume; see
-  [Distributed training](../pipelines/distributed_training.md).
+- To follow interpolation more closely, lower `chunk_size` or `canonical_replicas`.
+  Lowering `chunk_size` is usually fine; scheduling overhead mainly matters when chunks get
+  extremely small. Lowering `canonical_replicas` caps how far you can scale out on resume;
+  see [Distributed training](../pipelines/distributed_training.md).
 - Set `canonical_replicas` explicitly. If unset, it equals the first run's `dp_degree`, so
   the curriculum's resolution would depend on cluster size.
 
@@ -145,9 +153,12 @@ dataset, or use a chunk-round `MixtureSchedule`.
 
 To work in Zephon's own units, pass a `MixtureSchedule` as the `schedule`. Breakpoints are
 then chunk rounds, and nothing is averaged. It takes the same `schedules` or `phases` as a
-step plan, with positions in rounds.
-Filtering and packing work here. A round's size depends on `chunk_size` and
-`canonical_replicas`, so prefer `StepMixturePlan` unless you control both.
+step plan, with positions in rounds. Filtering and packing work here. A round's size
+depends on `chunk_size` and `canonical_replicas`, so prefer `StepMixturePlan` unless you
+control both.
+
+This is the step example above in rounds. With `chunk_size=128` and eight lanes, a round
+is 1,024 records, or 32 steps of 32, so the switch at step 8,192 is round 256:
 
 ```{literalinclude} ../../../examples/guide/worksources/chunk_round_schedule.py
 :language: python
@@ -177,4 +188,5 @@ round's records under that round's mixture before moving on to the next. Passing
   least one dataset that can stop the source must keep a positive final weight. The source
   checks this when it reaches its final mixture and raises if it would never stop. To end
   at weight 0 regardless, use `exhausted_policy="repeat"` and stop training by step count.
-  `len()` and `total_samples` are undefined for a scheduled source.
+  `len()` is undefined for a scheduled source. For an uncapped repeat source, use the
+  trainer's step count to decide when to stop.
