@@ -355,8 +355,10 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
                     != state.requested_target
                 ):
                     # Finish the earlier chunks under their own target before
-                    # adopting a new one, as a flush would: leftovers would
-                    # otherwise queue ahead of the next phase's records.
+                    # adopting a new one: emit what that target still accepts,
+                    # then flush the leftovers, which would otherwise queue
+                    # ahead of the next phase's records.
+                    ready.extend(self._emit_ready(lane_id, state))
                     ready.extend(self.flush(lane_id=lane_id))
                 self._update_lane_swrr(lane_id, chunk_id, state)
                 state.target_chunk_id = chunk_id
