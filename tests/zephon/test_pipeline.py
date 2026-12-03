@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import pickle
+import re
 import warnings
 from pathlib import Path
 from typing import Any
@@ -850,6 +851,23 @@ def test_branched_pipeline_runs_on_the_inline_runner_like_an_if_else_chain() -> 
         {"text": "B"},
         {"messages": ["bye"], "turns": 1},
     ]
+
+
+def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> None:
+    pipe = _mixed_pipeline().branch(
+        _route_by_shape,
+        {"text": lambda b: b, "chat": lambda b: b.map_transform(_count_turns)},
+    )
+
+    runtime = pipe.explain().split("Execution Graph:\n", 1)[1]
+
+    assert re.search(
+        r"\n  fetch@p\d+ -> split0\(text, chat\)\n"
+        r"    \[split0\.text\] passthrough\n"
+        r"    \[split0\.chat\] -> map_transform@p\d+\n"
+        r"  merge0 -> ",
+        runtime,
+    )
 
 
 def test_branched_pipeline_batches_the_merged_records() -> None:
