@@ -239,6 +239,19 @@ def _breakpoint_positions(schedule: _Schedule) -> tuple[int, ...]:
     return schedule._positions
 
 
+def _normalized_shares(raw: Sequence[float], total: float) -> tuple[float, ...]:
+    """Round each share once, even when the total itself rounded."""
+    if math.fsum((*raw, -total)) == 0.0:
+        return tuple(weight / total for weight in raw)
+    # Binary floats have power-of-two denominators. Express all weights in
+    # the same units so integer division rounds the final proportion directly.
+    ratios = [weight.as_integer_ratio() for weight in raw]
+    bits = max(den.bit_length() for _, den in ratios)
+    units = [num << (bits - den.bit_length()) for num, den in ratios]
+    total_units = sum(units)
+    return tuple(weight / total_units for weight in units)
+
+
 _Mixture = tuple[float, ...]
 
 # Relative tolerance for treating a segment's mixture as constant. Proportional
@@ -294,6 +307,7 @@ class MixtureSchedule:
                     "ConstantSchedule, PiecewiseConstantSchedule or PiecewiseLinearSchedule, "
                     f"got {type(raw).__name__}"
                 )
+        self._endpoints: dict[int, _Mixture] = {}
         self._schedules = parsed
         self._breakpoints = tuple(
             sorted({0}.union(*(_breakpoint_positions(s) for s in parsed.values())))
@@ -315,17 +329,20 @@ class MixtureSchedule:
         held = self._held.get(segment)
         if held is not None:
             return held
+        endpoint = self._endpoints.get(position)
+        if endpoint is not None:
+            return endpoint
         # Each normalized weight is monotone across its segment, so it lies
         # between its values at the segment's ends. Clamping keeps rounding
         # from lifting a weight above max_weight() or moving one that is the
         # same at both ends.
         low, high = self._ranges[segment]
+        weights = self._normalized_at(position, endpoint=False)
         return tuple(
-            min(max(weight, lo), hi)
-            for weight, lo, hi in zip(self._normalized_at(position), low, high)
+            min(max(weight, lo), hi) for weight, lo, hi in zip(weights, low, high)
         )
 
-    def _normalized_at(self, position: int) -> tuple[float, ...]:
+    def _normalized_at(self, position: int, *, endpoint: bool = True) -> _Mixture:
         raw = tuple(schedule.value(position) for schedule in self._schedules.values())
         try:
             # fsum: plain float sum() rounds differently from Python 3.12 on.
@@ -337,6 +354,12 @@ class MixtureSchedule:
                 f"MixtureSchedule weights at position {position} must have a "
                 f"positive finite total, got {total}"
             )
+        if endpoint:
+            # Construction visits each endpoint once. Reuse its exact share
+            # for both peak bounds and later lookups at this position.
+            weights = _normalized_shares(raw, total)
+            self._endpoints[position] = weights
+            return weights
         return tuple(weight / total for weight in raw)
 
     def max_weight(self, name: str) -> float:
