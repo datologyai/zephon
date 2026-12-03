@@ -1421,6 +1421,40 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
 
         return quotas
 
+    def _settle_dropped_debt(self, weights: Mapping[str, float]) -> None:
+        """Settle the fractional debt of components missing from ``weights``."""
+        dropped = [
+            name
+            for name in self._config.component_order
+            if name not in weights and self._accumulators[name] != 0.0
+        ]
+        if any(self._weights[name] > 0.0 for name in dropped):
+            # A positive weight left the mix because its redistributing dataset
+            # ran dry. Retiring nonzero fractional debt unbalances the
+            # survivors' rounding ledger, so restart all rounding. Zeroed
+            # retired entries prevent another reset on checkpoint restore.
+            self._accumulators = dict.fromkeys(self._config.component_order, 0.0)
+        elif dropped:
+            self._hand_debt_to_survivors(dropped, weights)
+
+    def _hand_debt_to_survivors(
+        self, dropped: Sequence[str], weights: Mapping[str, float]
+    ) -> None:
+        """Move the debt of components a schedule holds at weight 0 to the others.
+
+        Split by weight, the accumulators keep their zero-sum balance and each
+        survivor keeps the fraction it has earned toward its next sample. A
+        component that becomes active again rejoins with no debt.
+        """
+        accumulators = dict(self._accumulators)
+        debt = 0.0
+        for name in dropped:
+            debt += accumulators[name]
+            accumulators[name] = 0.0
+        for name, weight in weights.items():
+            accumulators[name] += debt * weight
+        self._accumulators = accumulators
+
     def compute_quotas(
         self, cursors: dict[str, _DatasetCursor]
     ) -> dict[str, int] | None:
@@ -1441,25 +1475,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         # Every terminal None rolls back the accumulator advance, so a checkpoint
         # taken after a prefetched None never stores unfulfilled debits.
         saved = dict(self._accumulators)
-        dropped = [
-            name
-            for name in cfg.component_order
-            if name not in weights and self._accumulators[name] != 0.0
-        ]
-        if dropped:
-            # Hand a dropped component's fractional debt to the survivors by
-            # weight: the accumulators keep their zero-sum balance, and each
-            # survivor keeps the fraction it has earned toward its next sample.
-            # The zeroed entry is not handed on again after a checkpoint restore,
-            # and a component that becomes active again rejoins with no debt.
-            accumulators = dict(self._accumulators)
-            debt = 0.0
-            for name in dropped:
-                debt += accumulators[name]
-                accumulators[name] = 0.0
-            for name, weight in weights.items():
-                accumulators[name] += debt * weight
-            self._accumulators = accumulators
+        self._settle_dropped_debt(weights)
         quotas = self._advance_accumulators(weights)
         wrapping: list[str] = []
         for name in cfg.component_order:
@@ -1510,7 +1526,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
             return None
         reset_carry = any(
             name not in weights and self._accumulators[name] != 0.0
-            for name in cfg.component_order
+            for name in self._redistributing
         )
 
         # Compute quotas, then verify cursors can fulfill them.
@@ -1519,7 +1535,7 @@ class AccumulatorStrategy(QuotaAllocationStrategy, _ReweightableStrategy):
         while True:
             saved = dict(self._accumulators)
             if reset_carry:
-                # Dropping nonzero fractional debt unbalances the survivors'
+                # Retiring nonzero fractional debt unbalances the survivors'
                 # rounding ledger. Restart all rounding, survivors included.
                 # Zero retired entries prevent another reset on checkpoint restore.
                 # Each retry saves before clearing so terminal attempts roll back
