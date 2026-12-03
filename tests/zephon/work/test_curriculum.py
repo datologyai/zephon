@@ -16,15 +16,15 @@ from zephon.work import (
     ConstantSchedule,
     MixtureSchedule,
     MixtureSpec,
-    PhaseConstantSchedule,
-    PhaseLinearSchedule,
+    PiecewiseConstantSchedule,
+    PiecewiseLinearSchedule,
     ScheduledMixtureWorkSource,
     StaticMixtureWorkSource,
     StepMixturePlan,
     WorkChunk,
     static_mixture,
 )
-from zephon.work.curriculum import CompiledStepPlan
+from zephon.work.curriculum import CompiledStepPlan, _Curriculum
 
 
 def _make_dataset(name: str, n: int) -> Dataset:
@@ -57,8 +57,8 @@ def _two_dataset_work(
 def _crossfade(total_rounds: int) -> MixtureSchedule:
     return MixtureSchedule(
         {
-            "alpha": PhaseLinearSchedule([(0, 1.0), (total_rounds, 0.0)]),
-            "beta": PhaseLinearSchedule([(0, 0.0), (total_rounds, 1.0)]),
+            "alpha": PiecewiseLinearSchedule([(0, 1.0), (total_rounds, 0.0)]),
+            "beta": PiecewiseLinearSchedule([(0, 0.0), (total_rounds, 1.0)]),
         }
     )
 
@@ -68,8 +68,8 @@ def _make_curriculum_work() -> StaticMixtureWorkSource | ScheduledMixtureWorkSou
     return _two_dataset_work(4000, chunk_size=10, schedule=_crossfade(20))
 
 
-def test_phase_linear_schedule_interpolates_and_holds() -> None:
-    schedule = PhaseLinearSchedule([(10, 1.0), (110, 0.0)])
+def test_piecewise_linear_schedule_interpolates_and_holds() -> None:
+    schedule = PiecewiseLinearSchedule([(10, 1.0), (110, 0.0)])
     assert schedule.value(0) == 1.0
     assert math.isclose(schedule.value(60), 0.5)
     assert schedule.value(110) == 0.0
@@ -77,7 +77,7 @@ def test_phase_linear_schedule_interpolates_and_holds() -> None:
     assert schedule.max_weight() == 1.0
 
 
-@pytest.mark.parametrize("cls", [PhaseConstantSchedule, PhaseLinearSchedule])
+@pytest.mark.parametrize("cls", [PiecewiseConstantSchedule, PiecewiseLinearSchedule])
 def test_breakpoint_schedule_round_trip(cls: type) -> None:
     schedule = cls([(0, 0.8), (250, 0.2)])
     payload = schedule.to_dict()
@@ -95,16 +95,16 @@ def test_mixture_schedule_normalizes() -> None:
         ({"a": 0.0, "b": 0.0}, 0),
         (
             {
-                "a": PhaseConstantSchedule([(0, 1.0), (10, 0.0)]),
-                "b": PhaseLinearSchedule([(0, 1.0), (10, 0.0)]),
+                "a": PiecewiseConstantSchedule([(0, 1.0), (10, 0.0)]),
+                "b": PiecewiseLinearSchedule([(0, 1.0), (10, 0.0)]),
             },
             10,
         ),
         # The ramps cross zero together between breakpoints at round 4.
         (
             {
-                "a": PhaseLinearSchedule([(0, 1.0), (4, 0.0), (8, 1.0)]),
-                "b": PhaseConstantSchedule([(0, 1.0), (4, 0.0), (5, 1.0)]),
+                "a": PiecewiseLinearSchedule([(0, 1.0), (4, 0.0), (8, 1.0)]),
+                "b": PiecewiseConstantSchedule([(0, 1.0), (4, 0.0), (5, 1.0)]),
             },
             4,
         ),
@@ -124,7 +124,7 @@ class _ValueOnly:
 
 
 # Peak scans, to_dict and step plans would treat this as a straight ramp.
-class _Eased(PhaseLinearSchedule):  # pyright: ignore[reportGeneralTypeIssues]
+class _Eased(PiecewiseLinearSchedule):  # pyright: ignore[reportGeneralTypeIssues]
     def value(self, position: int, /) -> float:
         return super().value(position) ** 2
 
@@ -152,8 +152,8 @@ def test_mixture_schedule_rejects_invalid_components(
 def test_mixture_schedule_max_weight_is_normalized_peak() -> None:
     schedule = MixtureSchedule(
         {
-            "alpha": PhaseConstantSchedule([(0, 1.0), (5, 3.0)]),
-            "beta": PhaseLinearSchedule([(0, 1.0), (5, 3.0)]),
+            "alpha": PiecewiseConstantSchedule([(0, 1.0), (5, 3.0)]),
+            "beta": PiecewiseLinearSchedule([(0, 1.0), (5, 3.0)]),
             "gamma": 0.0,
         }
     )
@@ -163,19 +163,19 @@ def test_mixture_schedule_max_weight_is_normalized_peak() -> None:
     assert schedule.max_weight("beta") == pytest.approx(2.6 / 3.6)
     assert schedule.max_weight("gamma") == 0.0
     late = MixtureSchedule(
-        {"alpha": PhaseConstantSchedule([(0, 0.0), (5, 3.0)]), "beta": 1.0}
+        {"alpha": PiecewiseConstantSchedule([(0, 0.0), (5, 3.0)]), "beta": 1.0}
     )
     assert late.max_weight("alpha") == pytest.approx(0.75)
     assert late.max_weight("beta") == 1.0
     ramp = MixtureSchedule(
-        {"alpha": PhaseLinearSchedule([(0, 0.0), (10, 1.0)]), "beta": 1.0}
+        {"alpha": PiecewiseLinearSchedule([(0, 0.0), (10, 1.0)]), "beta": 1.0}
     )
     assert ramp.max_weight("alpha") == pytest.approx(0.5)
 
 
 def test_flat_interpolation_returns_its_stored_weight() -> None:
     schedule = MixtureSchedule(
-        {"a": PhaseLinearSchedule([(0, 0.1), (10, 0.1)]), "b": 0.1}
+        {"a": PiecewiseLinearSchedule([(0, 0.1), (10, 0.1)]), "b": 0.1}
     )
     # Interpolating 0.1 to 0.1 gives 0.5000000000000001 at round 2, and a
     # 16-record share of 8.000000000000002 rounds up to 9.
@@ -199,8 +199,8 @@ def test_max_weight_bounds_proportional_interpolations(
     # normalizing each round separately would round it up and down by an ulp.
     schedule = MixtureSchedule(
         {
-            "a": PhaseLinearSchedule([(0, start), (rounds, start * scale)]),
-            "b": PhaseLinearSchedule([(0, 2 * start), (rounds, 2 * start * scale)]),
+            "a": PiecewiseLinearSchedule([(0, start), (rounds, start * scale)]),
+            "b": PiecewiseLinearSchedule([(0, 2 * start), (rounds, 2 * start * scale)]),
         }
     )
     mixtures = {tuple(schedule.weights_at(r).values()) for r in range(rounds + 2)}
@@ -213,11 +213,58 @@ def test_max_weight_bounds_proportional_interpolations(
         )
 
 
+def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
+    # The total stays 4, so a's share is 0.25 throughout; normalizing round 2
+    # on its own gives 0.25000000000000006.
+    schedule = MixtureSchedule(
+        {
+            "a": 1.0,
+            "b": PiecewiseLinearSchedule([(0, 0.0), (5, 1.0)]),
+            "c": PiecewiseLinearSchedule([(0, 3.0), (5, 2.0)]),
+        }
+    )
+    assert {schedule.weights_at(r)["a"] for r in range(7)} == {0.25}
+    assert schedule.max_weight("a") == 0.25
+
+
+def test_a_tiny_positive_share_stays_positive() -> None:
+    schedule = MixtureSchedule(
+        {"a": PiecewiseLinearSchedule([(0, 0.0), (10, 1e-15)]), "b": 1.0}
+    )
+    assert all(schedule.weights_at(r)["a"] > 0.0 for r in range(1, 12))
+
+
+@pytest.mark.parametrize(
+    "a,evaluations",
+    [
+        (PiecewiseLinearSchedule([(0, 1), (5, 2), (10, 3), (15, 4)]), 4),
+        # Each jump also needs the round before it.
+        (PiecewiseConstantSchedule([(0, 1), (5, 2), (10, 3), (15, 4)]), 7),
+    ],
+    ids=["linear", "jumps"],
+)
+def test_construction_normalizes_each_scanned_position_once(
+    a: PiecewiseLinearSchedule | PiecewiseConstantSchedule,
+    evaluations: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    positions: list[int] = []
+    normalized_at = _Curriculum.normalized_at
+
+    def counting(self: _Curriculum, position: int) -> tuple[float, ...]:
+        positions.append(position)
+        return normalized_at(self, position)
+
+    monkeypatch.setattr(_Curriculum, "normalized_at", counting)
+    MixtureSchedule({"a": a, "b": 1.0})
+    assert len(positions) == len(set(positions)) == evaluations
+
+
 @pytest.mark.parametrize(
     "components,position",
     [
         ({"a": 1e308, "b": 1e308}, 0),
-        ({"a": PhaseConstantSchedule([(0, 1.0), (7, 1e308)]), "b": 1e308}, 7),
+        ({"a": PiecewiseConstantSchedule([(0, 1.0), (7, 1e308)]), "b": 1e308}, 7),
     ],
     ids=["from-start", "later-breakpoint"],
 )
@@ -332,7 +379,7 @@ def test_schedule_rejects_endless_terminating_source(
     work = ScheduledMixtureWorkSource(
         [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
         MixtureSchedule(
-            {"alpha": PhaseConstantSchedule([(0, 1.0), (5, 0.0)]), "beta": 1.0}
+            {"alpha": PiecewiseConstantSchedule([(0, 1.0), (5, 0.0)]), "beta": 1.0}
         ),
         chunk_size=10,
         seed=0,
@@ -355,8 +402,8 @@ def test_dataset_that_finishes_before_its_weight_drops_to_zero_can_stop() -> Non
         [_make_dataset("alpha", 4), _make_dataset("beta", 12)],
         MixtureSchedule(
             {
-                "alpha": PhaseConstantSchedule([(0, 1.0), (1, 0.0)]),
-                "beta": PhaseConstantSchedule([(0, 0.0), (1, 1.0)]),
+                "alpha": PiecewiseConstantSchedule([(0, 1.0), (1, 0.0)]),
+                "beta": PiecewiseConstantSchedule([(0, 0.0), (1, 1.0)]),
             }
         ),
         chunk_size=4,
@@ -431,8 +478,8 @@ def test_proportional_interpolations_size_repeats_like_fixed_weights() -> None:
     # records in chunks of three, so the schedule must too.
     schedule = MixtureSchedule(
         {
-            "alpha": PhaseLinearSchedule([(0, 1.0), (7, 2.0)]),
-            "beta": PhaseLinearSchedule([(0, 2.0), (7, 4.0)]),
+            "alpha": PiecewiseLinearSchedule([(0, 1.0), (7, 2.0)]),
+            "beta": PiecewiseLinearSchedule([(0, 2.0), (7, 4.0)]),
         }
     )
     datasets = [_make_dataset("alpha", 1), _make_dataset("beta", 2)]
@@ -453,7 +500,7 @@ def test_a_dataset_dropping_out_does_not_starve_an_unchanged_one() -> None:
     ]
     schedule = MixtureSchedule(
         {
-            name: PhaseConstantSchedule([(r, w.get(name, 0.0)) for r, w in phases])
+            name: PiecewiseConstantSchedule([(r, w.get(name, 0.0)) for r, w in phases])
             for name in "ABC"
         }
     )
@@ -511,8 +558,8 @@ def test_in_place_restore_reapplies_scheduled_round() -> None:
         [_make_dataset("alpha", 40), _make_dataset("beta", 40)],
         MixtureSchedule(
             {
-                "alpha": PhaseConstantSchedule([(0, 1.0), (2, 0.0)]),
-                "beta": PhaseConstantSchedule([(0, 0.0), (2, 1.0)]),
+                "alpha": PiecewiseConstantSchedule([(0, 1.0), (2, 0.0)]),
+                "beta": PiecewiseConstantSchedule([(0, 0.0), (2, 1.0)]),
             }
         ),
         chunk_size=4,
@@ -555,7 +602,7 @@ def _jump_to_half(chunk_size: int, c_samples: int) -> ScheduledMixtureWorkSource
             _make_dataset("c", c_samples),
         ],
         MixtureSchedule(
-            {"a": 3.0, "b": 1.0, "c": PhaseConstantSchedule([(0, 1.0), (3, 4.0)])}
+            {"a": 3.0, "b": 1.0, "c": PiecewiseConstantSchedule([(0, 1.0), (3, 4.0)])}
         ),
         chunk_size=chunk_size,
         seed=0,
@@ -571,8 +618,8 @@ def _jump_to_half(chunk_size: int, c_samples: int) -> ScheduledMixtureWorkSource
         # Proportional ramps keep the normalized mixture fixed.
         MixtureSchedule(
             {
-                "a": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]),
-                "b": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]),
+                "a": PiecewiseLinearSchedule([(0, 1.0), (10, 3.0)]),
+                "b": PiecewiseLinearSchedule([(0, 1.0), (10, 3.0)]),
             }
         ),
     ],
@@ -607,8 +654,8 @@ def test_allocation_tracks_a_moving_schedule_cumulatively() -> None:
     chunk_size = 16
     schedule = MixtureSchedule(
         {
-            "a": PhaseLinearSchedule([(0, 0.01), (200, 0.3), (400, 0.02)]),
-            "b": PhaseConstantSchedule([(0, 1.0), (150, 0.5), (300, 1.0)]),
+            "a": PiecewiseLinearSchedule([(0, 0.01), (200, 0.3), (400, 0.02)]),
+            "b": PiecewiseConstantSchedule([(0, 1.0), (150, 0.5), (300, 1.0)]),
             "c": 0.05,
         }
     )
@@ -643,9 +690,9 @@ def _pause_c(c_samples: int, resume_round: int | None) -> ScheduledMixtureWorkSo
         ],
         MixtureSchedule(
             {
-                "a": PhaseConstantSchedule([(0, 0.25), (1, 0.5)]),
-                "b": PhaseConstantSchedule([(0, 0.25), (1, 0.5)]),
-                "c": PhaseConstantSchedule(c_weights),
+                "a": PiecewiseConstantSchedule([(0, 0.25), (1, 0.5)]),
+                "b": PiecewiseConstantSchedule([(0, 0.25), (1, 0.5)]),
+                "c": PiecewiseConstantSchedule(c_weights),
             }
         ),
         chunk_size=3,
@@ -672,7 +719,12 @@ def test_zero_weights_drop_out_without_renormalizing(
         raising=False,
     )
     schedule = MixtureSchedule(
-        {"a": 1.0, "b": 4.0, "c": 1.0, "d": PhaseConstantSchedule([(0, 0.0), (5, 1.0)])}
+        {
+            "a": 1.0,
+            "b": 4.0,
+            "c": 1.0,
+            "d": PiecewiseConstantSchedule([(0, 0.0), (5, 1.0)]),
+        }
     )
     work = ScheduledMixtureWorkSource(
         [_make_dataset(name, 50) for name in "abcd"],
@@ -719,15 +771,15 @@ def test_replay_across_zero_weight_transitions() -> None:
 def test_schedule_to_dict_round_trip() -> None:
     original = MixtureSchedule(
         {
-            "alpha": PhaseLinearSchedule([(0, 1.0), (50, 0.0)]),
-            "beta": PhaseConstantSchedule([(0, 0.1), (25, 1.0)]),
+            "alpha": PiecewiseLinearSchedule([(0, 1.0), (50, 0.0)]),
+            "beta": PiecewiseConstantSchedule([(0, 0.1), (25, 1.0)]),
             "gamma": ConstantSchedule(0.25),
         }
     )
     blob = original.to_dict()
     assert {name: s["type"] for name, s in blob["schedules"].items()} == {
-        "alpha": "PhaseLinearSchedule",
-        "beta": "PhaseConstantSchedule",
+        "alpha": "PiecewiseLinearSchedule",
+        "beta": "PiecewiseConstantSchedule",
         "gamma": "ConstantSchedule",
     }
 
@@ -736,8 +788,8 @@ def test_schedule_to_dict_round_trip() -> None:
         assert restored.weights_at(r) == original.weights_at(r)
 
 
-def test_phase_constant_schedule_holds_until_each_breakpoint() -> None:
-    schedule = PhaseConstantSchedule([(0, 0.8), (250, 0.2), (500, 0.6)])
+def test_piecewise_constant_schedule_holds_until_each_breakpoint() -> None:
+    schedule = PiecewiseConstantSchedule([(0, 0.8), (250, 0.2), (500, 0.6)])
 
     assert schedule.value(0) == pytest.approx(0.8)
     assert schedule.value(249) == pytest.approx(0.8)
@@ -748,7 +800,7 @@ def test_phase_constant_schedule_holds_until_each_breakpoint() -> None:
     assert schedule.max_weight() == pytest.approx(0.8)
 
 
-@pytest.mark.parametrize("cls", [PhaseConstantSchedule, PhaseLinearSchedule])
+@pytest.mark.parametrize("cls", [PiecewiseConstantSchedule, PiecewiseLinearSchedule])
 @pytest.mark.parametrize(
     "breakpoints,error",
     [
@@ -773,7 +825,7 @@ def test_breakpoint_schedules_reject_invalid_breakpoints(
     "payload,error,match",
     [
         ({"type": "ConstantSchedule", "weight": 1.0, "junk": 2}, ValueError, "unknown"),
-        ({"type": "PhaseLinearSchedule", "weight": 1.0}, ValueError, "expected a"),
+        ({"type": "PiecewiseLinearSchedule", "weight": 1.0}, ValueError, "expected a"),
         ({"type": "ConstantSchedule"}, ValueError, "missing"),
         (["ConstantSchedule"], TypeError, "mapping"),
     ],
@@ -859,8 +911,8 @@ def test_phases_and_schedules_request_the_same_held_mixture(build: Any) -> None:
     phases = build(phases=[(0, {"a": 8, "b": 2}), (10, {"a": 1, "b": 3})])
     schedules = build(
         schedules={
-            "a": PhaseConstantSchedule([(0, 8), (10, 1)]),
-            "b": PhaseConstantSchedule([(0, 2), (10, 3)]),
+            "a": PiecewiseConstantSchedule([(0, 8), (10, 1)]),
+            "b": PiecewiseConstantSchedule([(0, 2), (10, 3)]),
         }
     )
     for curriculum in (phases, schedules):
@@ -875,7 +927,7 @@ def test_curricula_accept_shorthands_and_late_first_breakpoints(build: Any) -> N
         schedules={
             "a": 1.0,
             "b": ConstantSchedule(1.0),
-            "c": PhaseLinearSchedule([(10, 2.0), (20, 0.0)]),
+            "c": PiecewiseLinearSchedule([(10, 2.0), (20, 0.0)]),
         }
     )._curriculum
     # The first weight holds before the first breakpoint.
@@ -905,8 +957,8 @@ def test_curricula_accept_shorthands_and_late_first_breakpoints(build: Any) -> N
         (
             {
                 "schedules": {
-                    "a": PhaseLinearSchedule([(0, 1), (2, 0), (3, 1)]),
-                    "b": PhaseConstantSchedule([(0, 0)]),
+                    "a": PiecewiseLinearSchedule([(0, 1), (2, 0), (3, 1)]),
+                    "b": PiecewiseConstantSchedule([(0, 0)]),
                 }
             },
             ValueError,
@@ -950,7 +1002,7 @@ def test_curricula_round_trip_both_forms_at_version_1(build: Any, form: str) -> 
         curriculum = build(phases=[(0, {"a": 0.3, "b": 0.7}), (8, {"a": 6, "b": 4})])
     else:
         curriculum = build(
-            schedules={"a": PhaseLinearSchedule([(0, 0.2), (40, 0.6)]), "b": 0.5}
+            schedules={"a": PiecewiseLinearSchedule([(0, 0.2), (40, 0.6)]), "b": 0.5}
         )
     payload = curriculum.to_dict()
     assert payload["version"] == 1
@@ -975,12 +1027,12 @@ def test_curriculum_from_dict_is_strict(cls: Any) -> None:
 
 def test_mixture_schedule_keeps_its_schedules_payload() -> None:
     # Checkpoints store this payload: the schedules form must not change.
-    schedule = MixtureSchedule({"a": PhaseConstantSchedule([(0, 1.0)]), "b": 1.0})
+    schedule = MixtureSchedule({"a": PiecewiseConstantSchedule([(0, 1.0)]), "b": 1.0})
     assert schedule.to_dict() == {
         "type": "MixtureSchedule",
         "version": 1,
         "schedules": {
-            "a": {"type": "PhaseConstantSchedule", "breakpoints": [[0, 1.0]]},
+            "a": {"type": "PiecewiseConstantSchedule", "breakpoints": [[0, 1.0]]},
             "b": {"type": "ConstantSchedule", "weight": 1.0},
         },
     }
@@ -996,7 +1048,7 @@ def test_mixture_schedule_keeps_its_schedules_payload() -> None:
         ),
         (
             {
-                "schedules": {"a": PhaseLinearSchedule([(0, 1), (9, 2)])},
+                "schedules": {"a": PiecewiseLinearSchedule([(0, 1), (9, 2)])},
                 "total_steps": 8,
             },
             "outside total_steps",
@@ -1018,7 +1070,8 @@ def test_invalid_step_plan_is_rejected(kwargs: dict[str, Any], message: str) -> 
 
 def test_linear_step_schedule_may_end_at_total_steps() -> None:
     StepMixturePlan(
-        schedules={"a": PhaseLinearSchedule([(0, 1), (8, 2)]), "b": 1.0}, total_steps=8
+        schedules={"a": PiecewiseLinearSchedule([(0, 1), (8, 2)]), "b": 1.0},
+        total_steps=8,
     )
 
 
@@ -1278,7 +1331,7 @@ def test_hint_lets_an_interpolation_end_at_total_steps() -> None:
     # The constructor accepts a ramp ending at total_steps, so step 32 is a
     # valid aligned endpoint for one ending at step 30.
     plan = StepMixturePlan(
-        schedules={"a": PhaseLinearSchedule([(0, 1.0), (30, 0.0)]), "b": 1.0},
+        schedules={"a": PiecewiseLinearSchedule([(0, 1.0), (30, 0.0)]), "b": 1.0},
         total_steps=32,
         on_misaligned_breakpoint="error",
     )
@@ -1297,7 +1350,7 @@ def test_hint_lets_an_interpolation_end_at_total_steps() -> None:
 
 def test_describe_explains_ramp_averaging_even_when_aligned() -> None:
     plan = StepMixturePlan(
-        schedules={"a": PhaseLinearSchedule([(0, 1.0), (64, 0.0)]), "b": 1.0},
+        schedules={"a": PiecewiseLinearSchedule([(0, 1.0), (64, 0.0)]), "b": 1.0},
         total_steps=64,
     )
     layout = {"global_batch_size": 32, "chunk_size": 128, "canonical_replicas": 8}
@@ -1333,8 +1386,8 @@ def test_aligned_step_hints_stay_between_the_components_own_breakpoints() -> Non
     # Different components may switch together: A's hint may land on B's step.
     separate = StepMixturePlan(
         schedules={
-            "a": PhaseConstantSchedule([(0, 1.0), (1020, 0.0)]),
-            "b": PhaseConstantSchedule([(0, 0.5), (1024, 1.0)]),
+            "a": PiecewiseConstantSchedule([(0, 1.0), (1020, 0.0)]),
+            "b": PiecewiseConstantSchedule([(0, 0.5), (1024, 1.0)]),
         },
         total_steps=2048,
         on_misaligned_breakpoint="warn",
@@ -1443,7 +1496,7 @@ def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
     def plan(order: list[tuple[str, float, float]]) -> StepMixturePlan:
         return StepMixturePlan(
             schedules={
-                name: PhaseLinearSchedule([(0, w), (200, w), (207, end)])
+                name: PiecewiseLinearSchedule([(0, w), (200, w), (207, end)])
                 for name, w, end in order
             },
             total_steps=208,
@@ -1478,13 +1531,13 @@ def _compile(plan: StepMixturePlan) -> CompiledStepPlan:
     "schedule_type,points,expected",
     [
         # A switch at step 8 lands a quarter into round 0 (32 steps per round).
-        (PhaseConstantSchedule, [(0, 0.3), (8, 0.6)], [0.525, 0.6]),
-        (PhaseLinearSchedule, [(0, 0.2), (40, 0.6)], [0.355, 0.58875, 0.6]),
+        (PiecewiseConstantSchedule, [(0, 0.3), (8, 0.6)], [0.525, 0.6]),
+        (PiecewiseLinearSchedule, [(0, 0.2), (40, 0.6)], [0.355, 0.58875, 0.6]),
     ],
     ids=["switch-inside-round", "ramp"],
 )
 def test_round_weights_average_the_steps_they_cover(
-    schedule_type: type[PhaseConstantSchedule | PhaseLinearSchedule],
+    schedule_type: type[PiecewiseConstantSchedule | PiecewiseLinearSchedule],
     points: list[tuple[int, float]],
     expected: list[float],
 ) -> None:
@@ -1506,8 +1559,8 @@ def test_split_averages_only_the_shortened_interval() -> None:
     # Ten steps per round, cut at step 15: round 1 averages steps 10-14 only.
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 0.0), (15, 15.0), (25, 15.0)]),
-            "b": PhaseConstantSchedule([(0, 15.0), (15, 0.0)]),
+            "a": PiecewiseLinearSchedule([(0, 0.0), (15, 15.0), (25, 15.0)]),
+            "b": PiecewiseConstantSchedule([(0, 15.0), (15, 0.0)]),
         },
         total_steps=40,
     )
@@ -1523,8 +1576,8 @@ def test_split_averages_only_the_shortened_interval() -> None:
 def test_plan_serialization_preserves_compiled_weights() -> None:
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 0.2), (40, 0.6)]),
-            "b": PhaseLinearSchedule([(0, 0.8), (40, 0.4)]),
+            "a": PiecewiseLinearSchedule([(0, 0.2), (40, 0.6)]),
+            "b": PiecewiseLinearSchedule([(0, 0.8), (40, 0.4)]),
         },
         total_steps=64,
     )
@@ -1551,8 +1604,8 @@ def test_proportional_ramps_compile_to_one_mixture(
     # The final hold must reuse the ramp's mixture, not round it anew.
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, a[0]), (4096, a[1])]),
-            "b": PhaseLinearSchedule([(0, b[0]), (4096, b[1])]),
+            "a": PiecewiseLinearSchedule([(0, a[0]), (4096, a[1])]),
+            "b": PiecewiseLinearSchedule([(0, b[0]), (4096, b[1])]),
         },
         total_steps=4096,
     )
@@ -1567,20 +1620,27 @@ def test_proportional_ramps_compile_to_one_mixture(
     [
         {
             "schedules": {
-                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
-                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+                "A": PiecewiseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PiecewiseLinearSchedule([(0, 90), (5, 10)]),
             }
         },
         {
             "schedules": {
-                "c": PhaseLinearSchedule([(0, 0.3), (3, 0.1), (9, 0.7)]),
-                "a": PhaseConstantSchedule([(0, 0.2), (4, 0.5)]),
+                "c": PiecewiseLinearSchedule([(0, 0.3), (3, 0.1), (9, 0.7)]),
+                "a": PiecewiseConstantSchedule([(0, 0.2), (4, 0.5)]),
                 "b": 0.35,
             }
         },
         {"phases": [(0, {"x": 1, "y": 8, "z": 1}), (3, {"x": 1, "y": 1, "z": 8})]},
+        {
+            "schedules": {
+                "a": 1.0,
+                "b": PiecewiseLinearSchedule([(0, 0.0), (5, 1.0)]),
+                "c": PiecewiseLinearSchedule([(0, 3.0), (5, 2.0)]),
+            }
+        },
     ],
-    ids=["two-ramps", "mixed", "phases"],
+    ids=["two-ramps", "mixed", "phases", "one-share-constant"],
 )
 def test_step_plan_matches_schedule_when_one_step_is_one_round(
     inputs: dict[str, Any],
@@ -1614,7 +1674,7 @@ def test_compiled_mixtures_are_indexed_not_iterated() -> None:
 
 
 def test_step_plan_takes_schedules_positionally_like_mixture_schedule() -> None:
-    schedules = {"a": PhaseLinearSchedule([(0, 1.0), (10, 3.0)]), "b": 1.0}
+    schedules = {"a": PiecewiseLinearSchedule([(0, 1.0), (10, 3.0)]), "b": 1.0}
     assert StepMixturePlan(schedules, total_steps=10).component_names == ("a", "b")
     assert MixtureSchedule(schedules).component_names == ("a", "b")
 
@@ -1627,7 +1687,7 @@ def test_phase_reads_the_weights_its_mixture_spec_validated() -> None:
 
 
 def test_flat_linear_segment_compiles_as_a_hold() -> None:
-    flat = PhaseLinearSchedule([(0, 0.9), (1000, 0.9), (1001, 0.1)])
+    flat = PiecewiseLinearSchedule([(0, 0.9), (1000, 0.9), (1001, 0.1)])
     plan = StepMixturePlan(
         schedules={"a": flat, "b": 0.1},
         total_steps=2000,
@@ -1642,7 +1702,7 @@ def test_rounds_inside_one_step_are_compiled_in_bulk() -> None:
     # 40,000-step ramp covers 20 million rounds but stores two rows per step.
     plan = StepMixturePlan(
         schedules={
-            name: PhaseLinearSchedule([(0, 1.0 + i), (40_000, 8.0 - i)])
+            name: PiecewiseLinearSchedule([(0, 1.0 + i), (40_000, 8.0 - i)])
             for i, name in enumerate("abcdefgh")
         },
         total_steps=40_000,
@@ -1659,8 +1719,8 @@ def test_rounds_inside_one_step_are_compiled_in_bulk() -> None:
 def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 1), (10, 2)]),
-            "b": PhaseConstantSchedule([(0, 1), (5, 100)]),
+            "a": PiecewiseLinearSchedule([(0, 1), (10, 2)]),
+            "b": PiecewiseConstantSchedule([(0, 1), (5, 100)]),
         },
         total_steps=20,
     )
@@ -1670,8 +1730,8 @@ def test_normalized_peaks_cover_both_sides_of_constant_jump() -> None:
 def test_repeat_guard_uses_normalized_not_raw_peaks() -> None:
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 0.001), (4, 0.002)]),
-            "b": PhaseConstantSchedule([(0, 0.001)]),
+            "a": PiecewiseLinearSchedule([(0, 0.001), (4, 0.002)]),
+            "b": PiecewiseConstantSchedule([(0, 0.001)]),
         },
         total_steps=8,
         on_misaligned_breakpoint="warn",
@@ -1701,8 +1761,8 @@ def test_interpolation_to_zero_into_a_jump_compiles() -> None:
     # step of the plan has a positive total.
     plan = StepMixturePlan(
         schedules={
-            "a": PhaseLinearSchedule([(0, 1.0), (5, 0.0)]),
-            "b": PhaseConstantSchedule([(0, 0.0), (5, 1.0)]),
+            "a": PiecewiseLinearSchedule([(0, 1.0), (5, 0.0)]),
+            "b": PiecewiseConstantSchedule([(0, 0.0), (5, 1.0)]),
         },
         total_steps=20,
     )
@@ -1716,7 +1776,7 @@ def _random_plan(rng: random.Random, policy: str) -> StepMixturePlan:
     for name in ("a", "b", "c"):
         positions = sorted(rng.sample(range(0, 15), rng.randint(1, 5)))
         points = [(position, rng.randint(1, 20) / 10) for position in positions]
-        schedule_type = rng.choice([PhaseConstantSchedule, PhaseLinearSchedule])
+        schedule_type = rng.choice([PiecewiseConstantSchedule, PiecewiseLinearSchedule])
         schedules[name] = schedule_type(points)
     return StepMixturePlan(
         schedules=schedules, total_steps=20, on_misaligned_breakpoint=policy
@@ -1839,8 +1899,8 @@ def test_chunk_size_changes_order_but_not_per_round_totals() -> None:
     [
         {
             "schedules": {
-                "A": PhaseLinearSchedule([(0, 10), (5, 90)]),
-                "B": PhaseLinearSchedule([(0, 90), (5, 10)]),
+                "A": PiecewiseLinearSchedule([(0, 10), (5, 90)]),
+                "B": PiecewiseLinearSchedule([(0, 90), (5, 10)]),
             }
         },
         {

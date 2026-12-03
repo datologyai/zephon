@@ -3,7 +3,7 @@
 from zephon.io import Dataset
 from zephon.work import (
     MixtureSchedule,
-    PhaseConstantSchedule,
+    PiecewiseConstantSchedule,
     ScheduledMixtureWorkSource,
 )
 
@@ -13,8 +13,8 @@ web = Dataset.from_path("web", "s3://my-bucket/corpora/web")
 # Breakpoints are (chunk_round, raw weight); each weight holds until the next.
 schedule = MixtureSchedule(
     {
-        "code": PhaseConstantSchedule([(0, 0.1), (1_000, 0.9)]),
-        "web": PhaseConstantSchedule([(0, 0.9), (1_000, 0.1)]),
+        "code": PiecewiseConstantSchedule([(0, 0.1), (1_000, 0.9)]),
+        "web": PiecewiseConstantSchedule([(0, 0.9), (1_000, 0.1)]),
     }
 )
 

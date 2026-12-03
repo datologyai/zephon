@@ -34,8 +34,8 @@ from zephon.work.mixture import MixtureSpec, _validate_weights
 __all__ = [
     "ConstantSchedule",
     "MixtureSchedule",
-    "PhaseConstantSchedule",
-    "PhaseLinearSchedule",
+    "PiecewiseConstantSchedule",
+    "PiecewiseLinearSchedule",
     "StepMixturePlan",
 ]
 
@@ -135,7 +135,7 @@ class ConstantSchedule:
 
 @final
 @dataclass(frozen=True)
-class PhaseConstantSchedule:
+class PiecewiseConstantSchedule:
     """Hold each ``(position, weight)`` breakpoint's weight until the next one.
 
     The first weight also applies before the first breakpoint. Positions are
@@ -147,7 +147,7 @@ class PhaseConstantSchedule:
     _positions: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        parsed = _parse_breakpoints(self.breakpoints, owner="PhaseConstantSchedule")
+        parsed = _parse_breakpoints(self.breakpoints, owner="PiecewiseConstantSchedule")
         object.__setattr__(self, "breakpoints", parsed)
         object.__setattr__(self, "_positions", tuple(p for p, _ in parsed))
 
@@ -163,20 +163,22 @@ class PhaseConstantSchedule:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
-            "type": "PhaseConstantSchedule",
+            "type": "PiecewiseConstantSchedule",
             "breakpoints": [list(point) for point in self.breakpoints],
         }
 
     @classmethod
-    def from_dict(cls, state: Mapping[str, Any]) -> PhaseConstantSchedule:
+    def from_dict(cls, state: Mapping[str, Any]) -> PiecewiseConstantSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _payload(state, "PhaseConstantSchedule", required=("breakpoints",))
+        payload = _payload(
+            state, "PiecewiseConstantSchedule", required=("breakpoints",)
+        )
         return cls([tuple(point) for point in payload["breakpoints"]])
 
 
 @final
 @dataclass(frozen=True)
-class PhaseLinearSchedule:
+class PiecewiseLinearSchedule:
     """Interpolate linearly between ``(position, weight)`` breakpoints.
 
     The first and last weights hold outside the breakpoints. Positions are
@@ -188,7 +190,7 @@ class PhaseLinearSchedule:
     _positions: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        parsed = _parse_breakpoints(self.breakpoints, owner="PhaseLinearSchedule")
+        parsed = _parse_breakpoints(self.breakpoints, owner="PiecewiseLinearSchedule")
         object.__setattr__(self, "breakpoints", parsed)
         object.__setattr__(self, "_positions", tuple(p for p, _ in parsed))
 
@@ -214,24 +216,24 @@ class PhaseLinearSchedule:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
-            "type": "PhaseLinearSchedule",
+            "type": "PiecewiseLinearSchedule",
             "breakpoints": [list(point) for point in self.breakpoints],
         }
 
     @classmethod
-    def from_dict(cls, state: Mapping[str, Any]) -> PhaseLinearSchedule:
+    def from_dict(cls, state: Mapping[str, Any]) -> PiecewiseLinearSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _payload(state, "PhaseLinearSchedule", required=("breakpoints",))
+        payload = _payload(state, "PiecewiseLinearSchedule", required=("breakpoints",))
         return cls([tuple(point) for point in payload["breakpoints"]])
 
 
-_Schedule = ConstantSchedule | PhaseConstantSchedule | PhaseLinearSchedule
-_SCHEDULE_TYPES = (ConstantSchedule, PhaseConstantSchedule, PhaseLinearSchedule)
+_Schedule = ConstantSchedule | PiecewiseConstantSchedule | PiecewiseLinearSchedule
+_SCHEDULE_TYPES = (ConstantSchedule, PiecewiseConstantSchedule, PiecewiseLinearSchedule)
 
 _SCHEDULE_FACTORIES: dict[str, Callable[[Mapping[str, Any]], _Schedule]] = {
     "ConstantSchedule": ConstantSchedule.from_dict,
-    "PhaseConstantSchedule": PhaseConstantSchedule.from_dict,
-    "PhaseLinearSchedule": PhaseLinearSchedule.from_dict,
+    "PiecewiseConstantSchedule": PiecewiseConstantSchedule.from_dict,
+    "PiecewiseLinearSchedule": PiecewiseLinearSchedule.from_dict,
 }
 
 
@@ -271,6 +273,8 @@ def _normalize(
     return tuple(weight / total for weight in raw)
 
 
+_Mixture = tuple[float, ...]
+
 # Relative tolerance for treating a segment's mixture as constant. Proportional
 # interpolations (1 -> 3 and 2 -> 6) normalize to the same mixture up to rounding.
 _SAME_MIXTURE_REL_TOL = 1e-12
@@ -278,7 +282,9 @@ _SAME_MIXTURE_REL_TOL = 1e-12
 
 def _same_mixture(left: Sequence[float], right: Sequence[float]) -> bool:
     return all(
-        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL, abs_tol=1e-15)
+        # No absolute tolerance: a zero weight means inactive, so it never
+        # matches a positive one, however small.
+        math.isclose(a, b, rel_tol=_SAME_MIXTURE_REL_TOL)
         for a, b in zip(left, right)
     )
 
@@ -289,7 +295,7 @@ class _Curriculum:
 
     ``schedules`` holds one schedule per component in ``names`` order; a phase
     input is stored both as its phases (for serialization) and as the
-    equivalent :class:`PhaseConstantSchedule` per component.
+    equivalent :class:`PiecewiseConstantSchedule` per component.
     """
 
     unit: str
@@ -298,7 +304,10 @@ class _Curriculum:
     phases: tuple[tuple[int, tuple[float, ...]], ...] | None
     peaks: tuple[float, ...] = field(init=False, compare=False)
     varies: bool = field(init=False, compare=False)
-    held: Mapping[int, tuple[float, ...]] = field(init=False, compare=False)
+    held: Mapping[int, _Mixture] = field(init=False, compare=False)
+    ranges: Mapping[int, tuple[_Mixture, _Mixture]] = field(
+        init=False, compare=False, repr=False
+    )
     _breakpoints: tuple[int, ...] = field(init=False, compare=False, repr=False)
     sum_order: tuple[int, ...] = field(init=False, compare=False, repr=False)
 
@@ -307,12 +316,14 @@ class _Curriculum:
         object.__setattr__(self, "_breakpoints", tuple(sorted(merged)))
         order = sorted(range(len(self.names)), key=self.names.__getitem__)
         object.__setattr__(self, "sum_order", tuple(order))
-        object.__setattr__(self, "held", self._find_held_segments())
-        peaks, varies = self._scan()
-        object.__setattr__(self, "peaks", peaks)
+        held, ranges, ends = self._scan_segments()
+        object.__setattr__(self, "held", held)
+        object.__setattr__(self, "ranges", ranges)
+        object.__setattr__(self, "peaks", tuple(map(max, zip(*ends))))
+        varies = any(not _same_mixture(end, ends[0]) for end in ends)
         object.__setattr__(self, "varies", varies)
 
-    def normalized_at(self, position: int) -> tuple[float, ...]:
+    def normalized_at(self, position: int) -> _Mixture:
         return _normalize(
             [schedule.value(position) for schedule in self.schedules],
             order=self.sum_order,
@@ -320,80 +331,80 @@ class _Curriculum:
             unit=self.unit,
         )
 
-    def mixture_at(self, position: int) -> tuple[float, ...]:
-        """The normalized mixture, one stored mixture across a constant segment."""
+    def mixture_at(self, position: int) -> _Mixture:
+        """The normalized mixture, bounded by its segment's ends."""
         starts = self.breakpoints()
-        held = self.held.get(starts[bisect_right(starts, position) - 1])
-        return self.normalized_at(position) if held is None else held
+        segment = starts[bisect_right(starts, position) - 1]
+        held = self.held.get(segment)
+        if held is not None:
+            return held
+        # Each normalized weight is monotone across its segment, so it lies
+        # between its values at the segment's ends. Clamping keeps rounding
+        # from lifting a weight above its peak or moving one that is the same
+        # at both ends.
+        low, high = self.ranges[segment]
+        return tuple(
+            min(max(weight, lo), hi)
+            for weight, lo, hi in zip(self.normalized_at(position), low, high)
+        )
 
     def breakpoints(self) -> tuple[int, ...]:
         """Every component's breakpoint positions, merged, with 0."""
         return self._breakpoints
 
-    def is_constant_between(self, left: int, right: int) -> bool:
-        """Whether the mixture is the same at every position from ``left`` to ``right - 1``.
+    def _scan_segments(
+        self,
+    ) -> tuple[
+        dict[int, _Mixture], dict[int, tuple[_Mixture, _Mixture]], list[_Mixture]
+    ]:
+        """Each segment's mixture at its ends, normalized once per position.
 
-        ``left`` and ``right`` are consecutive breakpoints. Between them every
-        raw weight is affine, so each normalized weight is monotone: equal
-        mixtures at the first and last position hold across the segment.
-        """
-        last = right - 1
-        if last == left:
-            return True
-        start = [schedule.value(left) for schedule in self.schedules]
-        end = [schedule.value(last) for schedule in self.schedules]
-        if start == end:
-            return True
-        return _same_mixture(
-            _normalize(start, order=self.sum_order, position=left, unit=self.unit),
-            _normalize(end, order=self.sum_order, position=last, unit=self.unit),
-        )
-
-    def _find_held_segments(self) -> dict[int, tuple[float, ...]]:
-        """The one mixture of every constant segment, by its start.
-
-        Normalizing each position separately can round an interior position of
-        a constant segment above :attr:`peaks`; every position of the segment
-        uses this mixture instead. The segment after the last breakpoint never
-        changes. A constant segment with the same mixture as the constant
-        segment before it reuses that mixture, so rounding cannot make a
+        Between breakpoints every raw weight is affine, so each normalized
+        weight is monotone. A segment whose mixture is the same at both ends
+        holds one mixture throughout; any other segment keeps the per-weight
+        range its ends span. A linear or constant weight continues through the
+        next breakpoint, so that breakpoint is the segment's far end; only a
+        PiecewiseConstantSchedule jump needs the position before it. The total
+        is affine on each segment too, so a positive total at every scanned
+        position holds at every position. The segment after the last
+        breakpoint never changes. A held segment with the same mixture as the
+        held segment before it reuses that mixture, so rounding cannot make a
         mixture that holds across a breakpoint look like a change.
+
+        Returns the held mixtures and the ranges, both by segment start, and
+        the mixtures that bound every position's mixture.
         """
-        held: dict[int, tuple[float, ...]] = {}
-        previous: tuple[float, ...] | None = None
         starts = self._breakpoints
-        for left, right in zip(starts, (*starts[1:], None)):
-            if right is not None and not self.is_constant_between(left, right):
+        jumps = {
+            position
+            for schedule in self.schedules
+            if isinstance(schedule, PiecewiseConstantSchedule)
+            for position in schedule._positions[1:]
+        }
+        firsts = [self.normalized_at(start) for start in starts]
+        ends = list(firsts)
+        held: dict[int, _Mixture] = {}
+        ranges: dict[int, tuple[_Mixture, _Mixture]] = {}
+        previous: _Mixture | None = None
+        for index, (start, first) in enumerate(zip(starts, firsts)):
+            last = first
+            if index + 1 < len(starts) and starts[index + 1] - 1 > start:
+                end = starts[index + 1]
+                last = (
+                    self.normalized_at(end - 1) if end in jumps else firsts[index + 1]
+                )
+            if not _same_mixture(first, last):
+                ranges[start] = (
+                    tuple(map(min, first, last)),
+                    tuple(map(max, first, last)),
+                )
+                ends.append(last)
                 previous = None
                 continue
-            mixture = self.normalized_at(left)
-            if previous is not None and _same_mixture(previous, mixture):
-                mixture = previous
-            held[left] = previous = mixture
-        return held
-
-    def _scan(self) -> tuple[tuple[float, ...], bool]:
-        """Each component's peak normalized weight, and whether any weight changes."""
-        positions: set[int] = set(self._breakpoints)
-        for schedule in self.schedules:
-            if isinstance(schedule, PhaseConstantSchedule):
-                positions.update(p - 1 for p in schedule._positions if p > 0)
-        # Each normalized weight is monotone between breakpoints, so it peaks
-        # at an end of its segment. A linear or constant weight continues
-        # through the next breakpoint, so that breakpoint bounds the segment;
-        # only a PhaseConstantSchedule jump needs the position before it. The
-        # total is affine on each segment too, so a positive total at every
-        # scanned position holds at every position.
-        peaks = [0.0] * len(self.names)
-        first: tuple[float, ...] | None = None
-        varies = False
-        for position in sorted(positions):
-            normalized = self.mixture_at(position)
-            if first is None:
-                first = normalized
-            varies = varies or not _same_mixture(normalized, first)
-            peaks = [max(peak, weight) for peak, weight in zip(peaks, normalized)]
-        return tuple(peaks), varies
+            if previous is not None and _same_mixture(previous, first):
+                first = previous
+            held[start] = previous = first
+        return held, ranges, ends
 
     def to_payload(self) -> dict[str, Any]:
         if self.phases is not None:
@@ -487,7 +498,7 @@ def _parse_schedules(schedules: Any, *, owner: str) -> dict[str, _Schedule]:
         else:
             raise TypeError(
                 f"{owner} component {name!r} must be a number, ConstantSchedule, "
-                f"PhaseConstantSchedule or PhaseLinearSchedule, got {type(raw).__name__}"
+                f"PiecewiseConstantSchedule or PiecewiseLinearSchedule, got {type(raw).__name__}"
             )
     return parsed
 
@@ -503,7 +514,7 @@ def _build_curriculum(
             unit=unit,
             names=names,
             schedules=tuple(
-                PhaseConstantSchedule(
+                PiecewiseConstantSchedule(
                     [(position, weights[i]) for position, weights in parsed_phases]
                 )
                 for i in range(len(names))
@@ -576,7 +587,7 @@ class MixtureSchedule:
     """A mixture that changes over chunk rounds.
 
     Give either ``schedules``, one :class:`ConstantSchedule`,
-    :class:`PhaseConstantSchedule` or :class:`PhaseLinearSchedule` per dataset
+    :class:`PiecewiseConstantSchedule` or :class:`PiecewiseLinearSchedule` per dataset
     (plain numbers are wrapped in :class:`ConstantSchedule`) normalized
     together at every round, or ``phases``, ``(round, mixture)`` pairs that each
     hold a complete mixture until the next phase. Weights are relative: they
@@ -721,7 +732,8 @@ class StepMixturePlan:
             last = _breakpoint_positions(schedule)[-1]
             # An interpolation may end exactly at total_steps; a phase cannot start there.
             if last > total_steps or (
-                not isinstance(schedule, PhaseLinearSchedule) and last == total_steps
+                not isinstance(schedule, PiecewiseLinearSchedule)
+                and last == total_steps
             ):
                 raise ValueError(
                     f"StepMixturePlan breakpoint at step {last} for {name!r} is "
@@ -874,11 +886,7 @@ class StepMixturePlan:
         return tuple(step for step in self._curriculum.breakpoints() if step > 0)
 
     def _has_interpolation(self) -> bool:
-        steps = self._curriculum.breakpoints()
-        return any(
-            not self._curriculum.is_constant_between(left, right)
-            for left, right in zip(steps, steps[1:])
-        )
+        return bool(self._curriculum.ranges)
 
     def _neighbours(self, step: int) -> tuple[int, int]:
         """Open bounds on moving ``step`` without passing its own components' breakpoints."""
@@ -893,7 +901,7 @@ class StepMixturePlan:
                 lower = max(lower, positions[index - 1])
             if index + 1 < len(positions):
                 upper = min(upper, positions[index + 1])
-            elif not isinstance(schedule, PhaseLinearSchedule):
+            elif not isinstance(schedule, PiecewiseLinearSchedule):
                 ends_only_interpolations = False
         if upper == self._total_steps and ends_only_interpolations:
             # As the constructor allows, an interpolation may end at total_steps.
@@ -1001,6 +1009,8 @@ class StepMixturePlan:
                     held(left),
                 )
                 continue
+            # The same clamp as _Curriculum.mixture_at, element by element.
+            low, high = (np.asarray(end)[order] for end in curriculum.ranges[left])
             for begin in range(left, right, _STEP_BLOCK):
                 block = np.arange(
                     begin, min(right, begin + _STEP_BLOCK), dtype=np.int64
@@ -1020,7 +1030,7 @@ class StepMixturePlan:
                 yield Pieces(
                     block * samples_per_step,
                     np.full(len(block), samples_per_step, dtype=np.int64),
-                    raw / totals[:, None],
+                    np.clip(raw / totals[:, None], low, high),
                 )
         # Hold the final mixture through the round it starts in and one more.
         start = steps[-1] * samples_per_step
@@ -1069,9 +1079,9 @@ def _segment_values(schedule: _Schedule, left: int, steps: np.ndarray) -> np.nda
 
     No breakpoint of ``schedule`` lies strictly inside the steps' segment, so
     one pair of breakpoints covers them all; the arithmetic is
-    :meth:`PhaseLinearSchedule.value`'s, element by element.
+    :meth:`PiecewiseLinearSchedule.value`'s, element by element.
     """
-    if not isinstance(schedule, PhaseLinearSchedule):
+    if not isinstance(schedule, PiecewiseLinearSchedule):
         return np.full(len(steps), schedule.value(left))
     index = bisect_right(schedule._positions, left) - 1
     if index < 0 or index >= len(schedule.breakpoints) - 1:
