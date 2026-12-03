@@ -104,11 +104,16 @@ def _branched_stage(
     )
 
 
-def _split_stages(*, j: bool = True) -> tuple[Stage, Stage]:
-    """U alone in a stage, then the branch ops and, if ``j``, J in the next."""
+def _split_stages(*, j: bool = True, text: bool = True) -> tuple[Stage, Stage]:
+    """U alone in a stage, then the branch ops and, if ``j``, J in the next.
+
+    Without ``text``, both branches are passthrough.
+    """
     graph = Graph()
     upstream = graph.add("u", _mark("u", max_batch=2))
-    split, merge = branch_point(graph, upstream, {"text": _mark("text"), "chat": None})
+    split, merge = branch_point(
+        graph, upstream, {"text": _mark("text") if text else None, "chat": None}
+    )
     if j:
         graph.add("j", _mark("j", max_batch=1), merge)
     first = Stage("u", [upstream], "auto", "start", routes=[split])

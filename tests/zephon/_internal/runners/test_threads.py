@@ -923,6 +923,44 @@ def threads() -> Iterator[MakeThreads]:
         runner.close()
 
 
+def _remember_contexts(
+    runner: ThreadStageRunner, monkeypatch: pytest.MonkeyPatch
+) -> list[ConcurrentRunContext]:
+    """Collect the context of each run ``runner`` starts."""
+    contexts: list[ConcurrentRunContext] = []
+    create_context = runner._create_context
+
+    def remember_context() -> ConcurrentRunContext:
+        contexts.append(create_context())
+        return contexts[-1]
+
+    monkeypatch.setattr(runner, "_create_context", remember_context)
+    return contexts
+
+
+def _held_stage(release: threading.Event) -> Stage:
+    """U, then a "held" branch op that waits for ``release``, or passthrough."""
+
+    def held(payload: dict[str, Any]) -> dict[str, Any]:
+        release.wait(10)
+        return {**payload, "path": (*payload["path"], "held")}
+
+    return _branched_stage(
+        {"held": MapTransform(held), "other": None}, u=_mark("u", max_batch=1)
+    )
+
+
+class _Stray(BaseOp):
+    """Waits, then returns a record that is none of its inputs."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        time.sleep(0.2)
+        return [_branch_rec(99, "text") for _ in elems]
+
+
 class _Nothing(BaseOp):
     """Gives no record for any batch, not even a dropped one."""
 
@@ -950,11 +988,13 @@ def test_thread_runner_runs_each_record_through_only_its_branch_in_input_order(
     assert all(BRANCH_TAG not in record.meta.tags for record in out)
 
 
+@pytest.mark.parametrize("deterministic", [True, False])
 def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order(
-    threads: MakeThreads,
+    threads: MakeThreads, deterministic: bool
 ) -> None:
     # One batch of U is one group. Each branch op cuts its slice into batches
     # of one, and earlier records take longer, so later batches finish first.
+    # Without determinism their parts also reach the merge out of order.
     stage = _branched_stage(
         {
             "text": _mark("text", max_batch=1, slow_first=True),
@@ -967,7 +1007,9 @@ def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order
     )
     kinds = ["text", "chat", "text", "image", "text", "chat", "chat", "text"]
 
-    out = list(threads(stage).run(iter(_branch_recs(kinds))))
+    out = list(
+        threads(stage, deterministic=deterministic).run(iter(_branch_recs(kinds)))
+    )
 
     assert _paths(out) == [(i, _VIA[kind]) for i, kind in enumerate(kinds)]
 
@@ -1152,6 +1194,101 @@ def test_thread_runner_drops_open_groups_when_a_branch_op_fails(
     assert point.aggregator.open_groups == 0
 
 
+def test_thread_runner_drops_open_groups_when_a_pump_raises(
+    threads: MakeThreads,
+) -> None:
+    # U routes both records and stops before the branch op returns. The op's
+    # first result is not record-local, so the merge raises on the op's pump,
+    # which then sends no stop; the second group must still be dropped.
+    runner = threads(
+        _branched_stage({"text": _Stray(), "chat": None}, u=_mark("u", max_batch=1))
+    )
+
+    with pytest.raises(RuntimeError, match="branch ops must be record-local"):
+        list(runner.run(iter(_branch_recs(["text", "text"]))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+
+@pytest.mark.timeout(60)
+def test_thread_runner_holds_u_back_while_a_branch_op_holds_a_group(
+    threads: MakeThreads,
+) -> None:
+    # The first record waits in its branch op and every later one takes the
+    # passthrough branch. The merge holds at most a window of groups (the
+    # held op's queue capacity plus its workers), so U stops taking input
+    # until the first record is let go.
+    release = threading.Event()
+    kinds = ["held"] + ["other"] * 199
+    taken: list[int] = []
+
+    def upstream() -> Iterator[SampleRecord]:
+        for record in _branch_recs(kinds):
+            taken.append(record.meta.chunk_offset)
+            yield record
+
+    runner = threads(_held_stage(release), queue_capacity=1)
+    out: list[Any] = []
+    consumer = threading.Thread(target=lambda: out.extend(runner.run(upstream())))
+    consumer.start()
+    time.sleep(0.5)
+    (point,) = runner._points
+    taken_while_held = len(taken)
+    open_while_held = point.aggregator.open_groups
+    release.set()
+    consumer.join(10)
+
+    assert not consumer.is_alive()
+    assert open_while_held <= point.window()
+    # The window, plus what U's queue, worker and pending results hold.
+    assert taken_while_held < 20
+    assert _paths(out) == [(0, ("u", "held"))] + [(i, ("u",)) for i in range(1, 200)]
+
+
+@pytest.mark.timeout(60)
+def test_thread_runner_closes_cleanly_while_u_waits_for_room(
+    threads: MakeThreads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    runner = threads(_held_stage(release), queue_capacity=1)
+    contexts = _remember_contexts(runner, monkeypatch)
+    stream = runner.run(iter(_branch_recs(["other", "held"] + ["other"] * 198)))
+    first = next(stream)
+    time.sleep(0.2)  # U fills the window behind the held record.
+
+    closer = threading.Thread(target=stream.close)
+    closer.start()
+    time.sleep(0.1)
+    # A worker stuck in an op cannot be interrupted; the close waits for it.
+    release.set()
+    closer.join(10)
+
+    assert not closer.is_alive()
+    assert _paths([first]) == [(0, ("u",))]
+    (context,) = contexts
+    assert context.error is None
+    assert not any(pump.is_alive() for pump in context.pumps)
+
+
+def test_thread_runner_routes_a_stage_whose_branches_are_all_passthrough(
+    threads: MakeThreads,
+) -> None:
+    # U ran in an earlier stage and the merge ends this one, so no op runs
+    # here, but the records still go through the branch point.
+    first, second = _split_stages(j=False, text=False)
+    tagged = list(
+        threads(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text"]))
+        )
+    )
+
+    out = list(threads(second).run(iter(tagged)))
+
+    assert _paths(out) == [(0, ("u",)), (1, ("u",))]
+    assert all(BRANCH_TAG not in record.meta.tags for record in out)
+
+
 def test_thread_runner_rejects_a_branch_with_two_ops(
     threads: MakeThreads, tmp_path: Path
 ) -> None:
@@ -1203,7 +1340,7 @@ def test_thread_runner_keeps_records_in_order_when_one_rare_branch_is_slow(
 
 @pytest.mark.timeout(60)
 def test_thread_runner_ends_a_branched_run_closed_early_without_an_error(
-    threads: MakeThreads,
+    threads: MakeThreads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def endless() -> Iterator[SampleRecord]:
         offset = 0
@@ -1217,14 +1354,7 @@ def test_thread_runner_ends_a_branched_run_closed_early_without_an_error(
             u=_mark("u", max_batch=2),
         )
     )
-    contexts: list[ConcurrentRunContext] = []
-    create_context = runner._create_context
-
-    def remember_context() -> ConcurrentRunContext:
-        contexts.append(create_context())
-        return contexts[-1]
-
-    runner._create_context = remember_context  # type: ignore[method-assign]
+    contexts = _remember_contexts(runner, monkeypatch)
     stream = runner.run(endless())
     first = [next(stream) for _ in range(3)]
     stream.close()

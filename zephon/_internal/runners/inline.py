@@ -313,7 +313,9 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             upstream_iter = iter(upstream)
             upstream_holder["iter"] = upstream_iter
             try:
-                if not self.ops:
+                # A branch point whose branches are all passthrough has no
+                # ops but still routes.
+                if not self._steps:
                     yield from self._run_passthrough(upstream_iter, stop_event)
                     return
 

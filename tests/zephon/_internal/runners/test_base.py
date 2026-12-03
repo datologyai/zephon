@@ -1053,6 +1053,28 @@ def test_runner_rejects_a_stage_it_cannot_walk(
         _inline(_stage_with(nodes, merges=merges))
 
 
+def test_runner_rejects_a_stage_that_starts_with_two_branch_points() -> None:
+    # Both splits read an op from an earlier stage, so both would come first.
+    graph = Graph()
+    split0, merge0 = branch_point(graph, graph.add("u", _mark("u")), {"a": _mark("a")})
+    u2 = graph.add("u2", _mark("u2"), merge0)
+    split1, merge1 = branch_point(graph, u2, {"b": _mark("b")}, index=1)
+    by_name = {node.name: node for node in graph.nodes}
+    stage = Stage(
+        "s",
+        [by_name["a"], by_name["b"]],
+        "auto",
+        "start",
+        splits=[split0, split1],
+        merges=[merge0, merge1],
+    )
+
+    with pytest.raises(
+        RuntimeError, match="stage 's': split1 reads 'u2', which does not run"
+    ):
+        _inline(stage)
+
+
 def test_runner_starts_a_stage_with_the_op_that_reads_an_earlier_merge() -> None:
     # The planner ends a stage at the merge before batch() or a new placement.
     runner = _inline(_stage_with("j", merges=False))

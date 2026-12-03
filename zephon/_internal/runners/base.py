@@ -528,9 +528,10 @@ class StageRunnerBase(Generic[StateT], ABC):
         first here.
 
         Raises:
-            RuntimeError: If a branch op runs in another stage, or an op reads
-                a split or merge that does not run right before it. The
-                planner never builds such a stage.
+            RuntimeError: If a branch op runs in another stage, an op reads a
+                split or merge that does not run right before it, or a branch
+                point neither comes first nor follows U. The planner never
+                builds such a stage.
         """
         state_of = {id(state.node): state for state in self.ops}
         in_branches: set[int] = set()
@@ -567,7 +568,16 @@ class StageRunnerBase(Generic[StateT], ABC):
 
         previous: StateT | BranchStep[StateT] | None = None
         for step in steps:
-            if not isinstance(step, BranchStep):
+            if isinstance(step, BranchStep):
+                upstream = step.split.input
+                if previous is not None and (
+                    isinstance(previous, BranchStep) or previous.node is not upstream
+                ):
+                    raise RuntimeError(
+                        f"stage {self._stage_name!r}: {step.split.name} reads "
+                        f"{upstream.name!r}, which does not run right before it"
+                    )
+            else:
                 for vertex in step.node.inputs:
                     if not self._feeds(vertex, previous):
                         raise RuntimeError(
@@ -672,7 +682,7 @@ class StageRunnerBase(Generic[StateT], ABC):
         only.
         """
         self._check_open()
-        if not self.ops:
+        if not self._steps:
             if not isinstance(elem, (SampleRecord, SampleBatch)):
                 raise TypeError(
                     f"Passthrough stage received unsupported element {type(elem)!r}"

@@ -248,6 +248,10 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     The stage is built once; :meth:`reset` builds the routing edge, the
     aggregator and the table of parts again for each run, so group numbers
     restart at 0.
+
+    U's side waits before it opens a group while :meth:`window` groups are
+    open, so a slow branch holds U back instead of letting the rest of the
+    stream pile up in the merge.
     """
 
     def __init__(self, merge: Merge, chains: dict[str, list[S]]) -> None:
@@ -283,6 +287,18 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         """Name branch ``branch``'s op as a producer of the aggregator."""
         return f"{self.split.name}.{branch}"
 
+    def window(self) -> int:
+        """How many groups may be open at once.
+
+        As many as the branch ops can hold queued or in flight: each op's
+        queue capacity plus its parallelism. With passthrough branches only,
+        a group completes as it opens, so one is enough.
+        """
+        held = sum(
+            state.queue_capacity + state.parallelism for state in self.ops.values()
+        )
+        return max(1, held)
+
     def reset(
         self,
         *,
@@ -313,6 +329,7 @@ class _BranchPoint(BranchStep[S], Generic[S]):
             deterministic=deterministic,
             forward=forward,
             forward_stop=forward_stop,
+            max_open_groups=self.window(),
         )
 
 
@@ -478,7 +495,8 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             after = steps[index + 1] if index + 1 < len(steps) else None
             if isinstance(step, BranchStep):
                 point = cast(_BranchPoint[S], step)
-                # Only an op that reads the merge can follow a branch point.
+                # The walk lets only the op that reads the merge follow a
+                # branch point.
                 point.target = cast(S | None, after)
                 self._points.append(point)
                 for branch, state in point.ops.items():
@@ -537,6 +555,14 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         wait_ns: int,
         context: ConcurrentRunContext,
     ) -> None:
+        """Start ``batch`` on a worker, or stash its result if it is a sentinel.
+
+        The batch's result must carry seq ``state.next_seq``, and the call
+        must advance ``next_seq`` by exactly one, unless the run is stopping.
+        A branch op's pump numbers the batches of a slice before it schedules
+        them (:meth:`_take_slice`); a result whose seq it did not number makes
+        :meth:`_deposit` raise.
+        """
         raise NotImplementedError
 
     # -- Optional hooks -------------------------------------------------
@@ -681,10 +707,14 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         """Cut one result of U into groups and send each group on its way.
 
         The aggregator gets each header before any part of its group, and the
-        passthrough parts; each slice goes on its branch op's queue.
+        passthrough parts; each slice goes on its branch op's queue. Before
+        each group opens, this waits while the branch point's window is full,
+        and gives up the rest once the run stops.
         """
         aggregator = point.aggregator
         for group in point.edge.route(cast(Sequence[SampleRecord], items)):
+            if not aggregator.wait_for_room(context.stop_event.is_set):
+                return
             aggregator.register(group.header)
             for part in group.parts:
                 aggregator.put(part)
@@ -1013,6 +1043,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         if context.error is None:
             context.error = exc
             context.stop_event.set()
+            # A pump that raised sends no stop, so no producer may abort the
+            # open groups on its way out; drop them here.
+            for point in self._points:
+                point.aggregator.abort()
             self._put_stage_stop(context)
 
     def _start_feeder(
@@ -1020,7 +1054,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         upstream: Iterable[RunnerStageIn],
         context: ConcurrentRunContext,
     ) -> None:
-        if not self.ops:
+        # A branch point whose branches are all passthrough has no ops but
+        # still routes.
+        if not self._steps:
 
             def passthrough() -> None:
                 try:

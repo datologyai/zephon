@@ -445,6 +445,22 @@ def test_inline_runs_a_branch_point_whose_branches_are_all_passthrough() -> None
     assert _paths(out) == [(0, ("u", "j")), (1, ("u", "j"))]
 
 
+def test_inline_routes_a_stage_whose_branches_are_all_passthrough() -> None:
+    # U ran in an earlier stage and the merge ends this one, so no op runs
+    # here, but the records still go through the branch point.
+    first, second = _split_stages(j=False, text=False)
+    tagged = list(
+        _inline(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text"]))
+        )
+    )
+
+    out = list(_inline(second).run(iter(tagged)))
+
+    assert _paths(out) == [(0, ("u",)), (1, ("u",))]
+    assert all(BRANCH_TAG not in record.meta.tags for record in out)
+
+
 def test_inline_drops_a_failed_group_and_runs_the_next_run_afresh() -> None:
     runner = _inline(_failing_stage())
     with pytest.raises(ValueError, match="branch op failed"):
