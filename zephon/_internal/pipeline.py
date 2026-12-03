@@ -349,7 +349,9 @@ class Pipeline(_RecordOps):
         output is the same as a chain whose op picks per record with an
         if/else. Branches route records, so call ``branch()`` before
         ``batch()``. The branch ops run in one stage, so they all take the
-        placement any of them asks for; two different placements raise.
+        placement any of them asks for; two different placements raise. The op
+        before the branch takes that placement too when its own is "auto", so
+        it runs in the branch ops' stage.
 
         ``explain()`` and errors number the ``branch()`` calls from 0: call
         ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops

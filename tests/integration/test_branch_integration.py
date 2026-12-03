@@ -220,7 +220,9 @@ def _pipeline(
     if u == "decode":
         pipe.decode_text()
     elif u.startswith("map"):
-        pipe.map_transform(_prepare)
+        # The fetch runs "local"; a "local" U stays in its stage.
+        placement = "local" if u == "map-then-new-stage" else "auto"
+        pipe.map_transform(_prepare, placement=placement)
     return _options(pipe, runner, lanes, prefetch)
 
 
@@ -349,6 +351,8 @@ def _oldest_in_flight(checkpoint: Any) -> dict[int, int | None]:
         # The branch ops run in the next stage, so the branch each record
         # takes is the one U's stage gave it.
         "map-then-new-stage",
+        # U is "auto", so it leaves the fetch's stage for the branch ops'.
+        "map-joins-branches",
     ],
 )
 @pytest.mark.parametrize("lanes", [1, 4])
@@ -365,7 +369,7 @@ def test_branches_match_one_if_else_map(
     def build(with_branches: bool) -> Pipeline:
         pipe = _pipeline(runner, tmp_path, u=u, lanes=lanes, prefetch=prefetch)
         if with_branches:
-            placement = "branches" if u == "map-then-new-stage" else "auto"
+            placement = "branches" if u.startswith("map-") else "auto"
             _branch(
                 pipe, lambda b: b.map_transform(_count_answers), placement=placement
             )

@@ -240,7 +240,8 @@ def test_planner_keeps_an_all_passthrough_branch_point_with_its_input() -> None:
 
 def test_planner_places_split_and_merge_with_their_branch_ops() -> None:
     graph = Graph()
-    upstream = graph.add("u", DelayById())
+    # U asks for a placement of its own, so it keeps its stage.
+    upstream = graph.add("u", DelayById(), placement="local")
     split, merge = branch_point(
         graph,
         upstream,
@@ -267,7 +268,7 @@ def test_planner_gives_branch_ops_one_placement_whatever_their_order(
     remote_first: bool,
 ) -> None:
     graph = Graph()
-    upstream = graph.add("u", DelayById())
+    upstream = graph.add("u", DelayById(), placement="local")
     names = ["remote", "auto"] if remote_first else ["auto", "remote"]
     split, _ = branch_point(
         graph,
@@ -284,6 +285,46 @@ def test_planner_gives_branch_ops_one_placement_whatever_their_order(
     assert [node.name for node in branch_stage.nodes][:2] == names
     assert branch_stage.placement == "remote"
     assert branch_stage.splits == [split]
+
+
+def test_planner_runs_an_auto_u_in_its_branch_ops_stage() -> None:
+    graph = Graph()
+    before = graph.add("before", DelayById(), placement="local")
+    upstream = graph.add("u", DelayById(), before)
+    split, merge = branch_point(
+        graph,
+        upstream,
+        {"text": None, "chat": DelayById()},
+        placements={"chat": "remote"},
+    )
+    graph.add("j", DelayById(), merge)
+
+    plan = Planner().make_plan(graph)
+
+    before_stage, branch_stage = plan.stages
+    assert [node.name for node in before_stage.nodes] == ["before"]
+    assert before_stage.placement == "local"
+    assert before_stage.routes == []
+    # U takes the branch ops' placement, so it leaves the "local" stage for
+    # theirs and routes the split there.
+    assert [node.name for node in branch_stage.nodes][:2] == ["u", "chat"]
+    assert branch_stage.placement == "remote"
+    assert branch_stage.splits == [split] and branch_stage.merges == [merge]
+    assert branch_stage.routes == [split]
+
+
+def test_planner_keeps_an_auto_u_where_it_is_when_no_branch_op_asks() -> None:
+    graph = Graph()
+    before = graph.add("before", DelayById(), placement="local")
+    upstream = graph.add("u", DelayById(), before)
+    split, _ = branch_point(graph, upstream, {"text": None, "chat": DelayById()})
+
+    plan = Planner().make_plan(graph)
+
+    (stage,) = plan.stages
+    assert [node.name for node in stage.nodes][:3] == ["before", "u", "chat"]
+    assert stage.placement == "local"
+    assert stage.routes == [split]
 
 
 def test_planner_rejects_branches_that_ask_for_different_placements() -> None:

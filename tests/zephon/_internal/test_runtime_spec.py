@@ -244,7 +244,8 @@ def test_explain_shows_passthrough_branches() -> None:
 
 def test_explain_starts_a_stage_at_the_split_when_u_runs_upstream() -> None:
     graph = Graph()
-    upstream = graph.add("u", DelayById())
+    # U asks for a placement of its own, so it keeps its stage.
+    upstream = graph.add("u", DelayById(), placement="local")
     _, merge = branch_point(
         graph,
         upstream,
