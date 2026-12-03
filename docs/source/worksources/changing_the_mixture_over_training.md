@@ -136,6 +136,8 @@ Zephon checks these when the pipeline starts:
   equally to each step, and a split round ends at the same step on every lane. The error
   suggests values that work. This check applies to any pipeline that sets
   `global_batch_size`, with or without a curriculum.
+- **Keep `deterministic=True` (the default).** Parallel workers can otherwise deliver
+  records from a later phase before the current optimizer step is complete.
 - **Records stay in order.** `shuffle`, `ensure_mixture`, `pack_sequences`, and
   `pack_flat` are rejected. To shuffle, set `shuffle_within_shard=True` on the work source.
 
