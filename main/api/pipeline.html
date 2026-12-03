@@ -543,7 +543,9 @@ The branches merge back in input order before the next op, so the
 output is the same as a chain whose op picks per record with an
 if/else. Branches route records, so call <code class="docutils literal notranslate"><span class="pre">branch()</span></code> before
 <code class="docutils literal notranslate"><span class="pre">batch()</span></code>. The branch ops run in one stage, so they all take the
-placement any of them asks for; two different placements raise.</p>
+placement any of them asks for; two different placements raise. The op
+before the branch takes that placement too when its own is “auto”, so
+it runs in the branch ops’ stage.</p>
 <p><code class="docutils literal notranslate"><span class="pre">explain()</span></code> and errors number the <code class="docutils literal notranslate"><span class="pre">branch()</span></code> calls from 0: call
 <code class="docutils literal notranslate"><span class="pre">i</span></code> routes at <code class="docutils literal notranslate"><span class="pre">split{i}</span></code> and merges at <code class="docutils literal notranslate"><span class="pre">merge{i}</span></code>, and its ops
 show as <code class="docutils literal notranslate"><span class="pre">[split{i}.&lt;branch&gt;]</span> <span class="pre">&lt;op&gt;</span></code>.</p>

@@ -695,7 +695,9 @@
 <span class="sd">        output is the same as a chain whose op picks per record with an</span>
 <span class="sd">        if/else. Branches route records, so call ``branch()`` before</span>
 <span class="sd">        ``batch()``. The branch ops run in one stage, so they all take the</span>
-<span class="sd">        placement any of them asks for; two different placements raise.</span>
+<span class="sd">        placement any of them asks for; two different placements raise. The op</span>
+<span class="sd">        before the branch takes that placement too when its own is "auto", so</span>
+<span class="sd">        it runs in the branch ops' stage.</span>
 
 <span class="sd">        ``explain()`` and errors number the ``branch()`` calls from 0: call</span>
 <span class="sd">        ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops</span>
