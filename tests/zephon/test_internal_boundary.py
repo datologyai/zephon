@@ -253,9 +253,12 @@ _ALLOWED_INTERNAL_TEST_IMPORTS: dict[str, frozenset[str]] = {
     "tests/zephon/io/test_dataset.py": frozenset(
         {"zephon._internal.io.storage.router:RouterStorageBackend"}
     ),
-    # Token-mode coverage needs the internal counting spec.
+    # Replay tests construct v6 checkpoints, and token-mode tests use the counting spec.
     "tests/zephon/work/test_static_mixture.py": frozenset(
-        {"zephon._internal.token_counting:TextTokenCountingSpec"}
+        {
+            "zephon._internal.checkpoint:StaticMixtureStateV6",
+            "zephon._internal.token_counting:TextTokenCountingSpec",
+        }
     ),
     # Pin WorkChunk state to the internal checkpoint schema version.
     "tests/zephon/work/test_base.py": frozenset(
