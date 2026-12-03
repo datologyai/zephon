@@ -85,7 +85,7 @@ aligned when it starts a round, that is, when `step × global_batch_size` is a m
   Because rounds restart at a cut, a later breakpoint that would have been aligned may be
   cut as well.
 - `"warn"` keeps every chunk full. The round containing the breakpoint trains on a blend
-  of both mixtures, weighted by how many of its steps fall on each side, and Zephon logs a
+  of both mixtures, weighted by how many of its records fall on each side, and Zephon logs a
   warning.
 - `"error"` refuses to start, and the error names the nearest aligned steps.
 
