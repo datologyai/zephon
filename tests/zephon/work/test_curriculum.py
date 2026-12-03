@@ -215,6 +215,20 @@ def test_max_weight_bounds_proportional_interpolations(
         )
 
 
+def test_max_weight_uses_held_share_before_jump() -> None:
+    schedule = MixtureSchedule(
+        {
+            "a": PiecewiseLinearSchedule([(0, 1), (5, 3)]),
+            "b": PiecewiseLinearSchedule([(0, 3), (5, 9)]),
+            "c": PiecewiseConstantSchedule([(0, 0), (5, 1)]),
+        }
+    )
+    # The first two weights stay in a 1:3 ratio until c enters at round 5.
+    observed_peak = max(schedule.weights_at(r)["a"] for r in range(6))
+    assert observed_peak == 0.25
+    assert schedule.max_weight("a") == observed_peak
+
+
 def test_a_share_that_stays_constant_while_others_change_stays_exact() -> None:
     # The total stays 4, so a's share is 0.25 throughout; normalizing round 2
     # on its own gives 0.25000000000000006.
@@ -1638,3 +1652,39 @@ def test_decimal_weights_work_in_every_input_form() -> None:
         MixtureSchedule(phases=[(0, {"a": Decimal(1), "b": 1})]).weights_at(0)
         == expected
     )
+
+
+def test_a_fixed_ratio_ramp_sizes_repeats_like_the_fixed_mixture() -> None:
+    # 5.513999999999999 == 3 * 1.838: a and b stay 1:3 throughout.
+    schedule = MixtureSchedule(
+        {
+            "a": PiecewiseLinearSchedule([(0, 0.2), (4, 1.838)]),
+            "b": PiecewiseLinearSchedule([(0, 0.6), (4, 5.513999999999999)]),
+        }
+    )
+    assert {schedule.weights_at(r)["a"] for r in range(7)} == {schedule.max_weight("a")}
+    datasets = [_make_dataset("a", 4), _make_dataset("b", 100)]
+    StaticMixtureWorkSource(
+        datasets, {"a": 1, "b": 3}, chunk_size=16, exhausted_policy="repeat"
+    )
+    ScheduledMixtureWorkSource(
+        datasets, schedule, chunk_size=16, exhausted_policy="repeat"
+    )
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_max_weight_is_the_largest_weight_reached(seed: int) -> None:
+    rng = random.Random(seed)
+
+    def component() -> PiecewiseConstantSchedule | PiecewiseLinearSchedule:
+        positions = sorted(rng.sample(range(12), rng.randint(1, 4)))
+        values = [rng.choice([0.0, 0.1, 0.2, 1 / 3, 1.0, 3.0]) for _ in positions]
+        kind = rng.choice([PiecewiseConstantSchedule, PiecewiseLinearSchedule])
+        return kind(list(zip(positions, values)))
+
+    for _ in range(500):
+        schedules = {"a": component(), "b": component(), "c": 1.0}
+        schedule = MixtureSchedule(schedules)
+        for name in schedules:
+            reached = max(schedule.weights_at(r)[name] for r in range(14))
+            assert schedule.max_weight(name) == reached
