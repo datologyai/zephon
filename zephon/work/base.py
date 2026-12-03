@@ -341,6 +341,10 @@ class WorkChunk:
                 f"computed={chunk._total_samples}"
             )
 
+        if ckpt.target_mixture is not None:
+            # The saved target is already normalized; normalizing it again can
+            # move it by an ulp and change which component wins a replay tie.
+            chunk.target_mixture = dict(ckpt.target_mixture)
         return chunk
 
 
@@ -473,6 +477,11 @@ class WorkSource(ABC):
         Used for deterministic resume validation. Default None.
         """
         return None
+
+    @property
+    def _has_schedule(self) -> bool:
+        """Whether a curriculum schedule drives this source's per-chunk mixture."""
+        return False
 
 
 __all__ = [

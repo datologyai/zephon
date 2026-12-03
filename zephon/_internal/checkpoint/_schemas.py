@@ -372,7 +372,7 @@ class WorkChunkStateV3(WorkChunkStateV2):
 # Component: StaticMixtureWorkSource
 # ---------------------------------------------------------------------------
 
-STATIC_MIXTURE_VERSION = 6
+STATIC_MIXTURE_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -837,6 +837,20 @@ class StaticMixtureStateV6(StaticMixtureStateV5):
     # Compatibility state, not a user knob: only the v5 -> v6 migration sets it.
     _legacy_repeat_skip_tail: bool
     version: int = 6
+
+
+@dataclass(frozen=True, kw_only=True)
+class StaticMixtureStateV7(StaticMixtureStateV6):
+    """Mixture checkpoint schema that records the schedule driving the weights.
+
+    ``schedule`` is the schedule's ``to_dict()`` for a
+    ``ScheduledMixtureWorkSource`` and ``None`` for a
+    ``StaticMixtureWorkSource``. Like the other configuration fields it is
+    stored verbatim; a restore rejects a work source built differently.
+    """
+
+    schedule: dict[str, Any] | None
+    version: int = 7
 
 
 # ---------------------------------------------------------------------------

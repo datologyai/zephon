@@ -8,7 +8,7 @@ import warnings
 from collections import Counter
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -4588,20 +4588,28 @@ def test_state_dict_writes_current_version_with_lane_assignment() -> None:
         ).clone_for_lane(0, canonical_replicas=2)
         _drain_chunks(ws, limit=3)
         state = ws.state_dict()
-        assert state["version"] == 6
+        assert state["version"] == 7
         assert state["lane_assignment"] == mode
 
 
-def test_permute_partitions_every_block() -> None:
-    # Each block of `canon` consecutive chunks hands every lane exactly one
-    # chunk — same load balance / exactly-once property as plain modulo.
+@pytest.mark.parametrize("mode", ["modulo", "permute"])
+@pytest.mark.parametrize("canon", [1, 3, 7, 16])
+def test_every_lane_gets_one_chunk_per_round(
+    mode: Literal["modulo", "permute"], canon: int
+) -> None:
+    # Schedules index by chunk round, which is each lane's chunk position only
+    # because every block of `canon` chunks hands each lane exactly one.
     ds = make_dataset("a", 50)
     ws = StaticMixtureWorkSource(
-        [ds], {"a": 1.0}, chunk_size=4, lane_assignment="permute"
-    ).clone_for_lane(0, canonical_replicas=16)
-    for block in range(50):
-        lanes = {ws._lane_for_chunk(block * 16 + slot) for slot in range(16)}
-        assert lanes == set(range(16))
+        [ds], {"a": 1.0}, chunk_size=4, lane_assignment=mode
+    ).clone_for_lane(0, canonical_replicas=canon)
+    assert isinstance(ws, StaticMixtureWorkSource)
+    position = [0] * canon
+    for g in range(50 * canon):
+        lane = ws._lane_for_chunk(g)
+        assert ws._chunk_round(g) == position[lane]
+        position[lane] += 1
+    assert position == [50] * canon
 
 
 def test_permute_deterministic_across_instances_and_lanes() -> None:
@@ -4740,7 +4748,7 @@ def test_permute_checkpoint_restore_matches_baseline(canonical_replicas: int) ->
         prefix = _drain_chunks(ws_save, limit=2)
         state = ws_save.state_dict()
         assert state["lane_assignment"] == "permute"
-        assert state["version"] == 6
+        assert state["version"] == 7
 
         ws_load = StaticMixtureWorkSource(**kwargs).clone_for_lane(
             lane, canonical_replicas=canonical_replicas
@@ -5283,7 +5291,7 @@ def test_token_mode_checkpoint_round_trip_is_bit_identical() -> None:
     for _ in range(7):
         lane.next_chunk()
     state = lane.state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
     assert state["allocation_mode"] == "token_aware"
     assert set(state["token_deficits"]) == {"short", "long"}
     assert set(state["token_ratios"]) == {"short", "long"}
@@ -5340,7 +5348,7 @@ def test_sample_checkpoint_into_token_mode_errors() -> None:
     ds = make_token_dataset("a", 10)
     sample_ws = StaticMixtureWorkSource([ds], {"a": 1.0}, chunk_size=16)
     state = sample_ws.clone_for_lane(0, canonical_replicas=1).state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
 
     token_lane = make_token_ws([ds], {"a": 1.0}, chunk_size=16).clone_for_lane(
         0, canonical_replicas=1
@@ -5353,7 +5361,7 @@ def test_sample_mode_state_carries_inert_token_fields() -> None:
     ds = make_token_dataset("a", 10)
     ws = StaticMixtureWorkSource([ds], {"a": 1.0}, chunk_size=16)
     state = ws.clone_for_lane(0, canonical_replicas=1).state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
     assert state["allocation_mode"] == "accumulator"
     assert state["token_deficits"] is None
     assert state["token_ratios"] is None
@@ -5728,3 +5736,29 @@ def test_pre_v6_checkpoint_resumes_onto_its_original_stream(mode: str) -> None:
 
     assert resumed == golden["next"]
     assert restored.state_dict()["_legacy_repeat_skip_tail"] is True
+
+
+def test_v6_checkpoint_resumes_onto_its_original_stream() -> None:
+    # Recorded by v6 allocators just after c's only sample: c retires with
+    # fractional debt, which restarts all rounding, so b comes next.
+    golden = json.loads(
+        Path(__file__).with_name("golden_static_mixture_v6.json").read_text()
+    )
+    restored = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
+            for name, size in (("a", 4), ("b", 5), ("c", 1))
+        ],
+        {"a": 1.0, "b": 2.0, "c": 2.0},
+        chunk_size=1,
+        seed=3,
+        exhausted_policy="redistribute",
+    ).clone_for_lane(0, 1)
+    restored.load_state_dict(golden["state"])
+
+    resumed = [
+        {k: [list(s) for s in v] for k, v in sorted(chunk.components.items())}
+        for chunk in iter(restored.next_chunk, None)
+    ]
+
+    assert resumed == golden["next"]

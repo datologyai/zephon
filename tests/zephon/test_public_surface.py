@@ -48,6 +48,7 @@ EXPECTED_PUBLIC_MODULES = {
     "zephon.work.base",
     "zephon.work.curriculum",
     "zephon.work.mixture",
+    "zephon.work.scheduled_mixture",
     "zephon.work.static_mixture",
     "zephon.work.token_estimation",
 }
@@ -96,6 +97,7 @@ EXPECTED_ALL = {
         "MixtureSpec",
         "PiecewiseConstantSchedule",
         "PiecewiseLinearSchedule",
+        "ScheduledMixtureWorkSource",
         "StaticMixtureWorkSource",
         "TokenEstimation",
         "WorkChunk",
@@ -285,6 +287,9 @@ EXPECTED_ALL = {
     ],
     "zephon.work.mixture": [
         "MixtureSpec",
+    ],
+    "zephon.work.scheduled_mixture": [
+        "ScheduledMixtureWorkSource",
     ],
     "zephon.work.static_mixture": [
         "ShuffleBlockSpec",
