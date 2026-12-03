@@ -502,10 +502,12 @@ class WorkSource(ABC):
         """
         del canonical_replicas, global_batch_size
 
+    @property
     def _requires_one_to_one_records(self) -> bool:
         """Whether operators must keep exactly one record per source record."""
         return False
 
+    @property
     def _has_schedule(self) -> bool:
         """Whether a curriculum schedule drives this source's per-chunk mixture."""
         return False

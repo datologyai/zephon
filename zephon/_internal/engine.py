@@ -297,8 +297,8 @@ class Engine:
         base_ctx["get_component_id"] = self._get_component_id
         # Lets EnsureMixture reject a mixture_override, which would silently
         # replace the schedule.
-        base_ctx["curriculum_active"] = work._has_schedule()
-        base_ctx[REQUIRE_ONE_TO_ONE_RECORDS] = work._requires_one_to_one_records()
+        base_ctx["curriculum_active"] = work._has_schedule
+        base_ctx[REQUIRE_ONE_TO_ONE_RECORDS] = work._requires_one_to_one_records
         self._replay_config = ReplayConfigService()
         self._ctx = base_ctx
         self._ctx["replay_state_service"] = self._replay_config
