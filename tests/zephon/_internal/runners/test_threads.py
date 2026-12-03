@@ -17,10 +17,13 @@ from tests.zephon._internal.runners._branch_helpers import (
     _branched_stage,
     _failing_stage,
     _mark,
+    _Nothing,
     _paths,
     _records,
+    _remember_contexts,
     _shape,
     _split_stages,
+    _Stray,
     _Twice,
 )
 from tests.zephon._internal.runners._helpers import (
@@ -41,7 +44,7 @@ from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.base import StageRunnerBase
 from zephon._internal.runners.branching import BRANCH_TAG
-from zephon._internal.runners.concurrent import ConcurrentRunContext, RunnerResult
+from zephon._internal.runners.concurrent import RunnerResult
 from zephon._internal.runners.threads import ThreadStageRunner
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
@@ -923,21 +926,6 @@ def threads() -> Iterator[MakeThreads]:
         runner.close()
 
 
-def _remember_contexts(
-    runner: ThreadStageRunner, monkeypatch: pytest.MonkeyPatch
-) -> list[ConcurrentRunContext]:
-    """Collect the context of each run ``runner`` starts."""
-    contexts: list[ConcurrentRunContext] = []
-    create_context = runner._create_context
-
-    def remember_context() -> ConcurrentRunContext:
-        contexts.append(create_context())
-        return contexts[-1]
-
-    monkeypatch.setattr(runner, "_create_context", remember_context)
-    return contexts
-
-
 def _held_stage(release: threading.Event) -> Stage:
     """U, then a "held" branch op that waits for ``release``, or passthrough."""
 
@@ -948,27 +936,6 @@ def _held_stage(release: threading.Event) -> Stage:
     return _branched_stage(
         {"held": MapTransform(held), "other": None}, u=_mark("u", max_batch=1)
     )
-
-
-class _Stray(BaseOp):
-    """Waits, then returns a record that is none of its inputs."""
-
-    def traits(self) -> OpTraits:
-        return OpTraits(preserves_cursor_order=True)
-
-    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
-        time.sleep(0.2)
-        return [_branch_rec(99, "text") for _ in elems]
-
-
-class _Nothing(BaseOp):
-    """Gives no record for any batch, not even a dropped one."""
-
-    def traits(self) -> OpTraits:
-        return OpTraits(preserves_cursor_order=True)
-
-    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
-        return []
 
 
 def test_thread_runner_runs_each_record_through_only_its_branch_in_input_order(

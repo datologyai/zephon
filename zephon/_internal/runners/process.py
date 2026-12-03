@@ -67,11 +67,13 @@ from zephon.options import IpcTransport
 # tracebacks to stderr.  Idempotent via ``faulthandler.is_enabled()``.
 setup_faulthandler()
 
+from zephon._internal.branching import Router
 from zephon._internal.flush_context import shutdown_flush
 from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
+from zephon._internal.runners.branching import tag_branches
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
@@ -104,6 +106,7 @@ from zephon._internal.utils.shm_coalesce import (
 )
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.ops.base import BaseOp, OpContext, StageInfo
+from zephon.types import StreamItem
 
 Q = TypeVar("Q")
 
@@ -402,6 +405,9 @@ class _ProcessWorkerConfig:
     worker_seq_slots: Any = None
     spawn_wall_ns: int = 0  # Main process wall-clock time at spawn start
     memory_policy: PayloadMemoryPolicy | None = DEFAULT_PAYLOAD_MEMORY_POLICY
+    #: When the op is U, its split's router and name, serialized with
+    #: cloudpickle like the op: the worker tags each output with its branch.
+    route_bytes: bytes | None = None
 
 
 QueueFactory = Callable[..., _ClosableQueue[Any]]
@@ -466,6 +472,11 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
         # tokenizers, transform functions, etc.) stays alive for the entire
         # worker lifetime as an unused local variable.
         del op_proto
+        route: tuple[Router, str] | None = (
+            None
+            if config.route_bytes is None
+            else cloudpickle.loads(config.route_bytes)
+        )
         stage_info = StageInfo(
             stage_index=config.stage_index,
             stage_name=config.stage_name,
@@ -512,6 +523,9 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
                 resolve_lazy_payloads(batch)
                 start_ns = time.perf_counter_ns() if command.collect_metrics else 0
                 outputs = op_instance.process_many(batch)
+                if route is not None:
+                    # U's work, done while its outputs are decoded.
+                    outputs = list[StreamItem](tag_branches(outputs, *route))
                 proc_ns = (
                     time.perf_counter_ns() - start_ns if command.collect_metrics else 0
                 )
@@ -778,8 +792,8 @@ class ProcessStageRunner(
     Single-operator direct-IPC fast path
     ------------------------------------
 
-    For stages that contain a single operator, the runner enables a direct IPC
-    fast path:
+    For stages that contain a single operator and no branch point, the runner
+    enables a direct IPC fast path:
 
     * Instead of spinning per-operator pump threads in the main process, the
       feeder thread (:meth:`_start_direct_ipc_feeder`) drives buffering and
@@ -878,7 +892,8 @@ class ProcessStageRunner(
         self._service_cancelled = ctx.Value("b", 0, lock=False)
         self._service_pending: dict[int, _SharedFlag] = {}
         self._next_worker_id = 0
-        self._single_op_direct_ipc = len(stage.nodes) == 1
+        # A stage with a branch point routes and merges on pump threads.
+        self._single_op_direct_ipc = len(stage.nodes) == 1 and not stage.merges
         # Cleanup can reenter shutdown through GC callbacks.
         self._shutdown_lock = threading.RLock()
         self._workers_shutdown = False
@@ -1513,8 +1528,31 @@ class ProcessStageRunner(
 
         Non-deterministic mode: drop the sample silently (log loudly).
         Downstream ordering is not a contract, so consumers see a
-        pipeline that simply skipped a poisoned sample.
+        pipeline that simply skipped a poisoned sample. A branch op still
+        reports the dropped batch, as an empty result: the merge waits for
+        every piece of a slice.
         """
+        if state.in_branch and not state.deterministic:
+            # The command stays pending, so the pump takes the empty result
+            # as the batch's first arrival before it can see the op idle.
+            try:
+                state.result_queue.put(
+                    RunnerResult(
+                        seq=seq,
+                        payload=[],
+                        wait_ns=0,
+                        consumed_elements=0,
+                        consumed_bytes=0,
+                        queue_depth_snapshot=-1,
+                        proc_ns=0,
+                        collect_metrics=False,
+                        ack=None,
+                    )
+                )
+            except Exception:  # noqa: BLE001 - queue closed during shutdown
+                pass
+            self._log_dropped_seq(state, seq)
+            return
         state.pending_commands.pop(seq, None)
         state.retry_counts.pop(seq, None)
         if state.deterministic:
@@ -1556,15 +1594,18 @@ class ProcessStageRunner(
             # idle; emit nothing downstream.  We do not rely on the pump
             # to observe this — we adjust the counter directly.
             state.inflight.try_decrement()
-            print(
-                f"[zephon] DROPPED seq={seq} after "
-                f"{self._max_worker_retries} retries (non-deterministic mode). "
-                f"Sample lost; pipeline continues. "
-                f"stage={state.stage_name!r} op={state.node.name!r} "
-                f"({rank_ctx()})",
-                file=sys.stderr,
-                flush=True,
-            )
+            self._log_dropped_seq(state, seq)
+
+    def _log_dropped_seq(self, state: "_ProcessOperatorState", seq: int) -> None:
+        print(
+            f"[zephon] DROPPED seq={seq} after "
+            f"{self._max_worker_retries} retries (non-deterministic mode). "
+            f"Sample lost; pipeline continues. "
+            f"stage={state.stage_name!r} op={state.node.name!r} "
+            f"({rank_ctx()})",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _start_service_thread(self) -> None:
         if self._service_thread is not None:
@@ -1800,6 +1841,7 @@ class ProcessStageRunner(
         self._service_responses[worker_id] = resp_queue
         self._service_pending[worker_id] = self._mp_context.Value("b", 0, lock=False)
         ctx_payload = self._build_worker_ctx(worker_id, resp_queue)
+        route = state.route
         config = _ProcessWorkerConfig(
             worker_index=worker_index,
             worker_id=worker_id,
@@ -1815,6 +1857,9 @@ class ProcessStageRunner(
             worker_seq_slots=state.worker_seq_slots,
             spawn_wall_ns=spawn_wall_ns,
             memory_policy=self._memory_policy,
+            route_bytes=(
+                None if route is None else cloudpickle.dumps((route.router, route.name))
+            ),
         )
         proc: BaseProcess = self._process_factory(
             target=_process_worker_main,

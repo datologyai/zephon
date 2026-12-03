@@ -31,7 +31,7 @@ from zephon.work.static_mixture import StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
 
-RUNNERS = ["inline", "threads"]
+RUNNERS = ["inline", "threads", "process"]
 
 _ROWS = 96
 _SHARDS = 4
