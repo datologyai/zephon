@@ -20,8 +20,8 @@ from typing import Any, final
 __all__ = [
     "ConstantSchedule",
     "MixtureSchedule",
-    "PhaseConstantSchedule",
-    "PhaseLinearSchedule",
+    "PiecewiseConstantSchedule",
+    "PiecewiseLinearSchedule",
 ]
 
 
@@ -120,7 +120,7 @@ class ConstantSchedule:
 
 @final
 @dataclass(frozen=True)
-class PhaseConstantSchedule:
+class PiecewiseConstantSchedule:
     """Hold each ``(position, weight)`` breakpoint's weight until the next one.
 
     The first weight also applies before the first breakpoint. Positions are
@@ -131,7 +131,7 @@ class PhaseConstantSchedule:
     _positions: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        parsed = _parse_breakpoints(self.breakpoints, owner="PhaseConstantSchedule")
+        parsed = _parse_breakpoints(self.breakpoints, owner="PiecewiseConstantSchedule")
         object.__setattr__(self, "breakpoints", parsed)
         object.__setattr__(self, "_positions", tuple(p for p, _ in parsed))
 
@@ -147,20 +147,22 @@ class PhaseConstantSchedule:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
-            "type": "PhaseConstantSchedule",
+            "type": "PiecewiseConstantSchedule",
             "breakpoints": [list(point) for point in self.breakpoints],
         }
 
     @classmethod
-    def from_dict(cls, state: Mapping[str, Any]) -> PhaseConstantSchedule:
+    def from_dict(cls, state: Mapping[str, Any]) -> PiecewiseConstantSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _payload(state, "PhaseConstantSchedule", required=("breakpoints",))
+        payload = _payload(
+            state, "PiecewiseConstantSchedule", required=("breakpoints",)
+        )
         return cls([tuple(point) for point in payload["breakpoints"]])
 
 
 @final
 @dataclass(frozen=True)
-class PhaseLinearSchedule:
+class PiecewiseLinearSchedule:
     """Interpolate linearly between ``(position, weight)`` breakpoints.
 
     The first and last weights hold outside the breakpoints. Positions are
@@ -171,7 +173,7 @@ class PhaseLinearSchedule:
     _positions: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        parsed = _parse_breakpoints(self.breakpoints, owner="PhaseLinearSchedule")
+        parsed = _parse_breakpoints(self.breakpoints, owner="PiecewiseLinearSchedule")
         object.__setattr__(self, "breakpoints", parsed)
         object.__setattr__(self, "_positions", tuple(p for p, _ in parsed))
 
@@ -197,24 +199,24 @@ class PhaseLinearSchedule:
     def to_dict(self) -> dict[str, Any]:
         """Serialize to a JSON-compatible payload."""
         return {
-            "type": "PhaseLinearSchedule",
+            "type": "PiecewiseLinearSchedule",
             "breakpoints": [list(point) for point in self.breakpoints],
         }
 
     @classmethod
-    def from_dict(cls, state: Mapping[str, Any]) -> PhaseLinearSchedule:
+    def from_dict(cls, state: Mapping[str, Any]) -> PiecewiseLinearSchedule:
         """Rebuild a schedule from :meth:`to_dict` output."""
-        payload = _payload(state, "PhaseLinearSchedule", required=("breakpoints",))
+        payload = _payload(state, "PiecewiseLinearSchedule", required=("breakpoints",))
         return cls([tuple(point) for point in payload["breakpoints"]])
 
 
-_Schedule = ConstantSchedule | PhaseConstantSchedule | PhaseLinearSchedule
-_SCHEDULE_TYPES = (ConstantSchedule, PhaseConstantSchedule, PhaseLinearSchedule)
+_Schedule = ConstantSchedule | PiecewiseConstantSchedule | PiecewiseLinearSchedule
+_SCHEDULE_TYPES = (ConstantSchedule, PiecewiseConstantSchedule, PiecewiseLinearSchedule)
 
 _SCHEDULE_FACTORIES: dict[str, Callable[[Mapping[str, Any]], _Schedule]] = {
     "ConstantSchedule": ConstantSchedule.from_dict,
-    "PhaseConstantSchedule": PhaseConstantSchedule.from_dict,
-    "PhaseLinearSchedule": PhaseLinearSchedule.from_dict,
+    "PiecewiseConstantSchedule": PiecewiseConstantSchedule.from_dict,
+    "PiecewiseLinearSchedule": PiecewiseLinearSchedule.from_dict,
 }
 
 
@@ -257,8 +259,8 @@ def _same_mixture(left: Sequence[float], right: Sequence[float]) -> bool:
 class MixtureSchedule:
     """Per-dataset weight schedules normalized together into a mixture.
 
-    Each component is a :class:`ConstantSchedule`, :class:`PhaseConstantSchedule`
-    or :class:`PhaseLinearSchedule`; plain numbers are wrapped in
+    Each component is a :class:`ConstantSchedule`, :class:`PiecewiseConstantSchedule`
+    or :class:`PiecewiseLinearSchedule`; plain numbers are wrapped in
     :class:`ConstantSchedule`. Positions are chunk rounds. Every position must
     have a positive total weight; this is checked on construction.
     """
@@ -289,7 +291,7 @@ class MixtureSchedule:
             else:
                 raise TypeError(
                     f"MixtureSchedule component {name!r} must be a number, "
-                    "ConstantSchedule, PhaseConstantSchedule or PhaseLinearSchedule, "
+                    "ConstantSchedule, PiecewiseConstantSchedule or PiecewiseLinearSchedule, "
                     f"got {type(raw).__name__}"
                 )
         self._schedules = parsed
@@ -353,7 +355,7 @@ class MixtureSchedule:
         holds one mixture throughout; any other segment keeps the per-weight
         range its ends span. A linear or constant weight continues through the
         next breakpoint, so that breakpoint is the segment's far end; only a
-        PhaseConstantSchedule jump needs the position before it. The total is
+        PiecewiseConstantSchedule jump needs the position before it. The total is
         affine on each segment too, so a positive total at every scanned
         position holds at every position. The segment after the last
         breakpoint never changes.
@@ -365,7 +367,7 @@ class MixtureSchedule:
         jumps = {
             position
             for schedule in self._schedules.values()
-            if isinstance(schedule, PhaseConstantSchedule)
+            if isinstance(schedule, PiecewiseConstantSchedule)
             for position in schedule._positions[1:]
         }
         firsts = [self._normalized_at(start) for start in starts]
