@@ -739,6 +739,17 @@ _STEP_OPTIONS = {
 }
 
 
+@pytest.mark.parametrize("runner", [THREADS_RACY, PROCESS], ids=["threads", "process"])
+def test_nondeterministic_delivery_is_rejected_only_for_step_plans(
+    runner: dict[str, Any],
+) -> None:
+    options = {**runner, "deterministic": False}
+    with pytest.raises(ValueError, match="StepMixturePlan requires deterministic=True"):
+        _consume(_build("step_phases", options=options), 1)
+    records, _ = _consume(_build("chunk_rounds", options=options), 1)
+    assert records
+
+
 def test_step_plan_compiles_against_global_batch_size() -> None:
     work = _step_work()
     iterator = iter(Pipeline(work).batch(STEP_BATCH).options(**_STEP_OPTIONS))

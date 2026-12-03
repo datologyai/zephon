@@ -1230,6 +1230,7 @@ def test_step_mixture_plan_rejects_reordering_pipeline() -> None:
 
     with pytest.raises(ValueError, match="cursor-order-preserving pipeline"):
         work._validate_execution(
+            deterministic=True,
             output_batch_size=4,
             preserves_cursor_order=False,
             global_batch_size=32,
@@ -1666,6 +1667,7 @@ def _prepare_like_the_engine(
     global_batch_size: int | None,
 ) -> None:
     work._validate_execution(
+        deterministic=True,
         output_batch_size=output_batch_size,
         preserves_cursor_order=preserves_cursor_order,
         global_batch_size=global_batch_size,
@@ -1722,7 +1724,10 @@ def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
 def test_step_plan_requires_global_batch_size() -> None:
     with pytest.raises(ValueError, match=r"Pipeline.options\(global_batch_size"):
         _plan_work()._validate_execution(
-            output_batch_size=2, preserves_cursor_order=True, global_batch_size=None
+            deterministic=True,
+            output_batch_size=2,
+            preserves_cursor_order=True,
+            global_batch_size=None,
         )
 
 
