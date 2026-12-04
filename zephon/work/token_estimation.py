@@ -67,6 +67,7 @@ from zephon._internal.token_counting import (
     TokenCountingSpec as _TokenCountingSpec,
 )
 from zephon._internal.utils.atomic import atomic_write_bytes as _atomic_write_bytes
+from zephon._internal.utils.fork_safety import check_before_start
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
 from zephon.ops.base import OpContext, StageInfo
@@ -843,10 +844,16 @@ def _run_census(
     )
     t_all = time.perf_counter()
     out: dict[str, _DatasetMeasurement] = {}
+    ctx = (
+        mp.get_context(mp_context)
+        if isinstance(mp_context, str)
+        else mp_context or mp.get_context("spawn")
+    )
+    check_before_start(ctx)
     try:
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=workers,
-            mp_context=mp_context or mp.get_context("spawn"),
+            mp_context=ctx,
             initializer=_init_prime_worker,
             # Cloudpickle hooks let callable/tokenizer fields survive spawn.
             initargs=(

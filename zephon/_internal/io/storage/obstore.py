@@ -10,7 +10,16 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from typing import Any, Mapping
 
+from zephon._internal.utils.fork_safety import record_obstore_use
+
 from ._utils import OpenViaDownloadMixin, split_url
+
+
+def _obstore() -> Any:
+    import obstore
+
+    record_obstore_use()
+    return obstore
 
 
 def _require_obstore(schemes: frozenset[str]) -> None:
@@ -55,7 +64,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket or not key:
             return False
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         try:
@@ -71,7 +80,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
 
     def _download_with_store(self, store: Any, key: str, src: str, dst: str) -> None:
         """Stream an object to disk without buffering the entire download."""
-        import obstore as obs
+        obs = _obstore()
 
         try:
             response = obs.get(store, key)
@@ -113,7 +122,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket or not key:
             raise ValueError(f"Invalid URL: {path}")
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         try:
@@ -133,7 +142,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         Zero-byte folder markers (keys equal to ``base`` or ending in ``/``)
         are skipped — they aren't downloadable as files.
         """
-        import obstore as obs
+        obs = _obstore()
 
         for chunk in obs.list(store, prefix=base):
             for obj in chunk:
@@ -165,7 +174,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket:
             raise NotADirectoryError(f"Not a valid directory: {path}")
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         base = (
@@ -191,7 +200,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket or not key:
             raise FileNotFoundError(f"Invalid path: {path}")
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         try:
@@ -214,7 +223,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket or not key:
             raise ValueError(f"Invalid path: {path}")
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         obs.put(store, key, data)
@@ -225,7 +234,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if scheme not in self.valid_schemes or not bucket or not key:
             return  # Invalid path is "already deleted"
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         try:
@@ -243,7 +252,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         """
         import re
 
-        import obstore as obs
+        obs = _obstore()
 
         scheme, bucket, key_pattern = split_url(pattern)
         if scheme not in self.valid_schemes or not bucket:
@@ -288,7 +297,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         if exist_ok or not prefix:
             return
 
-        import obstore as obs
+        obs = _obstore()
 
         store = self._get_store(bucket)
         if any(obj for chunk in obs.list(store, prefix=prefix + "/") for obj in chunk):

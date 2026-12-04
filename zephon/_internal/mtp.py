@@ -83,6 +83,7 @@ from zephon._internal.notify import (
 )
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon._internal.utils.fault_handling import setup_faulthandler
+from zephon._internal.utils.fork_safety import check_before_start
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_TRANSPORT,
@@ -575,6 +576,8 @@ class MTPPipeline:
         # don't survive fork(), so a forked child segfaults. The IPC primitives
         # below must share this context with the Process.
         ctx = _resolve_mp_context(pipeline._options.mp_context)
+
+        check_before_start(ctx)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping

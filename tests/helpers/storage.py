@@ -168,6 +168,8 @@ def _install_obstore_stubs(monkeypatch) -> dict:
     from datetime import datetime, timezone
     from unittest.mock import MagicMock
 
+    # The fake backend has no native runtime. Restore fork-safety state at teardown.
+    monkeypatch.setattr("zephon._internal.utils.fork_safety._obstore_pid", None)
     obstore_mod = types.ModuleType("obstore")
     store_mod = types.ModuleType("obstore.store")
 

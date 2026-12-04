@@ -27,6 +27,15 @@ for where to find its shards:
 :caption: examples/guide/datasets/dataset_from_path.py
 ```
 
+`Dataset.from_path()` records the source without contacting storage. Zephon
+discovers formats, pins versions and reads shard counts when the pipeline first
+needs that metadata. Asking for `len(dataset)`, `dataset.path` or
+`dataset.backend` resolves it earlier. Missing paths and invalid data surface at
+that first access. For cloud datasets, calling these in the process that will
+fork workers can initialize obstore's Tokio runtime. Zephon checks for prior
+use through its storage backend before forking and reports how to proceed.
+
+
 The `name` is how you refer to the `Dataset` later when you are constructing a mixture for
 the run via a `WorkSource`. When the `Dataset` is constructed, Zephon collects the
 metadata that the `WorkSource` will need to plan the training run, including the shards
@@ -84,3 +93,5 @@ parquet
 binary_shard_formats/index
 storage_backends_and_shard_cache
 ```
+
+Dataset construction records the source location. Reading metadata explicitly (for example, with `len(dataset)`, `dataset.path` or `dataset.counts()`) resolves it early. Otherwise the pipeline discovers the source on startup. Zephon checks for prior obstore use before forking and reports a runtime error if the current process has already used that native runtime through Zephon.
