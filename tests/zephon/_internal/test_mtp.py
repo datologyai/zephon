@@ -1111,3 +1111,67 @@ def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
     serialize.assert_called_once()
     guard.assert_called_once_with(multiprocessing.get_context("spawn"))
     queue_factory.assert_not_called()
+
+
+def test_start_prefetches_before_iteration_and_preserves_checkpoint() -> None:
+    pipe = _mk_pipe(n_rows=8, chunk_size=2)
+    try:
+        pipe.start()
+        process = pipe._sp._process
+        TestPrefetcher._wait_buffered(pipe._sp._prefetch, 1, timeout=30)
+        pipe.start()
+        assert pipe._sp._process is process
+        checkpoint = pipe.checkpoint()
+        expected = [r.payload for r in pipe]
+    finally:
+        pipe.close()
+    assert len(expected) == 8
+    restored = _mk_pipe(n_rows=8, chunk_size=2)
+    restored.restore(checkpoint)
+    assert [r.payload for r in restored] == expected
+
+
+def test_close_and_restore_before_consuming_warmed_pipeline() -> None:
+    pipe = _mk_pipe(n_rows=6, chunk_size=2)
+    it = iter(pipe)
+    next(it)
+    ckpt = pipe.checkpoint()
+    remaining = [r.payload for r in it]
+    assert len(remaining) == 5
+
+    try:
+        pipe.start()
+        first = pipe._sp._process
+        pipe.restore(ckpt)
+        assert not first.is_alive()
+        pipe.start()
+        second = pipe._sp._process
+        assert pipe.checkpoint() == ckpt
+        with pytest.raises(RuntimeError, match="Close"):
+            pipe.options(max_workers=2)
+        pipe.close()
+        assert not second.is_alive()
+        pipe.close()
+        pipe.start()
+        assert [r.payload for r in pipe] == remaining
+    finally:
+        pipe.close()
+
+
+def test_start_requires_mtp() -> None:
+    with pytest.raises(RuntimeError, match="mtp_mode=True"):
+        _mk_pipe(mtp=False).start()
+
+
+def test_failed_warmup_surfaces_at_consumption_and_releases_child() -> None:
+    pipe = _mk_pipe()
+    pipe.start()
+    process = pipe._sp._process
+    process.kill()
+    process.join(10)
+    try:
+        with pytest.raises(RuntimeError, match="MTP subprocess"):
+            list(pipe)
+    finally:
+        pipe.close()
+    assert pipe._sp is None

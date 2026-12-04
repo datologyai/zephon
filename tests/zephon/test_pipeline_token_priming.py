@@ -376,3 +376,15 @@ def test_custom_op_default_rejects_automatic_calibration(form: str) -> None:
     assert "calibration_replayable=False" in message
     assert "Review the OpTraits.calibration_replayable contract" in message
     assert "calibration_replayable=True" in message
+
+
+def test_start_primes_token_work_source_in_mtp() -> None:
+    ws = _make_token_work_source()
+    pipe = PublicPipeline(ws).options(mtp_mode=True, runner="inline")
+    try:
+        pipe.start()
+        assert ws.requires_token_priming
+        assert next(iter(pipe)) is not None
+        assert ws.requires_token_priming
+    finally:
+        pipe.close()

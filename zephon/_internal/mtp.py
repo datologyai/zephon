@@ -320,6 +320,10 @@ def _mtp_worker(
         # remain outside the frozen generation.
         freezer = GCFreeze(gc_freeze)
         pipeline = cloudpickle.loads(pipeline_bytes)
+        if restore_ckpt is None:
+            # start() leaves calibration to this child. Ordinary iteration has
+            # already primed the work source in the trainer.
+            pipeline._prime_worksource(in_mtp=True)
         # We cannot iterate the pipeline directly (``for item in pipeline``)
         # because (a) with mtp_mode=True the pipeline's __iter__ would
         # recursively spawn another MTP subprocess, and (b) the inline path
