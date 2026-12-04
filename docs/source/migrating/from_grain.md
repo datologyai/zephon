@@ -146,10 +146,10 @@ not by the topology, so a record gets the same draws when it is replayed after a
 read on a different number of hosts. Because the chunk changes on every pass, a record that
 is repeated in a later epoch gets new draws; if you want the same draws on every pass
 instead, seed the generator from `(SEED, *meta.sample_id, *meta.lineage)` (unpacking
-`sample_id`, which is a 3-tuple). The example sets `calibration_replayable=False`
-explicitly for clarity — it is already the default on `add_op` — because Zephon's
-token-estimation calibration replays records with placeholder metadata, which would change
-the draws (and Zephon's operator validation reports an error if you set it to `True`).
+`sample_id`, which is a 3-tuple). The example spells out `calibration_replayable=False`,
+which is already the default for `add_op`: Zephon's token-estimation calibration replays
+records with placeholder metadata, which would change the draws, and Zephon's operator
+validation reports an error if you set it to `True`.
 
 **Moving a job over.** With these differences in mind, the practical side of migrating a
 Grain job is fairly mechanical. Zephon reads ArrayRecord files in place, so you only need
@@ -176,7 +176,7 @@ existing decode function. From there, most Grain transformations map directly on
 
 | Grain | Zephon | Watch out for |
 | --- | --- | --- |
-| `map(fn)` | `map_transform(fn)` | Works on decoded records; decode and filter often combine cleanly into one step. |
+| `map(fn)` | `map_transform(fn)` | Receives the payload as-is (`bytes` for ArrayRecord), so decoding can happen in the same function. |
 | `filter(pred)` | `map_transform(fn)` | Return the payload to keep or `None` to drop (Grain predicates return `True` to **keep**). |
 | `ConcatThenSplitIterDataset` | `pack_flat(algorithm="wrap")` | `"wrap"` drops partial trailing tokens on operator flushes instead of carrying them over. |
 | `FirstFitPackIterDataset` | `pack_flat(algorithm="first_fit")` | Requires `num_bins` and `pad_token_id`. |
@@ -239,7 +239,7 @@ the curriculum.
 **A migration checklist.** To summarize, migrating a Grain job to Zephon usually comes
 down to the following steps:
 
-1. Install `zephon[array_record]`, arrange the shards of each dataset in a single
+1. Install `zephon[array_record,cloud]`, arrange the shards of each dataset in a single
    directory, and build an index for remote data.
 2. Move the seed, shuffle, mixture, and repeat settings to a `StaticMixtureWorkSource`, and
    choose `exhausted_policy` deliberately, since the defaults differ from Grain's.
