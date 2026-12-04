@@ -647,3 +647,31 @@ def test_branch_invalidates_the_cached_plan() -> None:
     pipe.branch(_route, {"text": lambda b: b})
 
     assert pipe._plan is None
+
+
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx", "expect_discovery"),
+    [
+        ("fork", "spawn", True),
+        ("spawn", "fork", True),
+        ("spawn", "forkserver", False),
+    ],
+)
+def test_cloud_preparation_precedes_token_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str,
+    expect_discovery: bool,
+) -> None:
+    work = Mock(requires_token_priming=True, datasets_by_id={})
+    pipe = Pipeline(work).options(
+        mtp_mode=True, mp_context=worker_ctx, mtp_mp_context=mtp_ctx
+    )
+    calls: list[str] = []
+    work.prime.side_effect = lambda **kwargs: calls.append("prime")
+    monkeypatch.setattr(
+        "zephon._internal.io.stores.multi.prepare_cloud_catalogs_for_fork",
+        lambda datasets, options: calls.append("discover"),
+    )
+    pipe._prime_worksource()
+    assert calls == (["discover", "prime"] if expect_discovery else ["prime"])

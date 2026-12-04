@@ -137,9 +137,31 @@ class Dataset(_DatasetDiscovery):
                     object.__setattr__(self, "_metadata", metadata)
         return metadata
 
+    def _source_path(self) -> str | None:
+        """Return a location for routing without triggering discovery."""
+        return self._source[0] if self._source is not None else self.path
+
+    def _adopt_catalog(self, resolved: Dataset) -> None:
+        metadata = resolved._resolve()
+        assert metadata.handle is not None and metadata.handle.fingerprint is not None
+        assert self._lock is not None
+        with self._lock:
+            current = self._metadata
+            if current is not None and (
+                current.path != metadata.path
+                or (
+                    current.handle is not None
+                    and current.handle.fingerprint
+                    not in (None, metadata.handle.fingerprint)
+                )
+            ):
+                raise RuntimeError(
+                    f"Dataset {self.name!r} changed during catalog discovery."
+                )
+            object.__setattr__(self, "_metadata", metadata)
+
     def __repr__(self) -> str:
-        source = self._source[0] if self._source is not None else self.path
-        return f"Dataset(name={self.name!r}, path={source!r})"
+        return f"Dataset(name={self.name!r}, path={self._source_path()!r})"
 
     def __init__(
         self,

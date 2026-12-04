@@ -87,6 +87,16 @@ class ShardCatalogHandle:
     def attach(self) -> ShardCatalog:
         return attach(self)
 
+    def available_locally(self, directory: Path) -> bool:
+        """Whether attaching this pinned handle can use the node-local catalog."""
+        fp = self.fingerprint
+        return fp is not None and (
+            (SCHEMA_VERSION, fp) in _REGISTRY
+            or catalog_io.is_valid(
+                _schema_dir(directory) / fp, schema_version=SCHEMA_VERSION
+            )
+        )
+
     def ensure_attached(self) -> ShardCatalog:
         """Finalize (idempotent: build-or-load once) and attach in one step."""
         finalize(self)

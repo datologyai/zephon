@@ -28,6 +28,10 @@ def record_obstore_use() -> None:
         _obstore_pid = pid
 
 
+def uses_fork(ctx: BaseContext | str | None) -> bool:
+    return (ctx.get_start_method() if isinstance(ctx, BaseContext) else ctx) == "fork"
+
+
 def check_before_start(ctx: BaseContext) -> None:
     if ctx.get_start_method() == "fork" and _obstore_pid is not None:
         raise RuntimeError(

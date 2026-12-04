@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterator, Mapping, cast
+from urllib.parse import urlparse
 
 import numpy as np
 
@@ -24,8 +27,11 @@ from zephon._internal.io.resolvers.cache.layout import (
     validate_raw_cache_dataset_names,
 )
 from zephon._internal.io.storage import (
+    AzureBackend,
+    GCSBackend,
     LocalFSBackend,
     RouterStorageBackend,
+    S3Backend,
     StorageBackend,
 )
 from zephon._internal.io.stores.file_backed import FileBackedDatasetShardView
@@ -82,6 +88,47 @@ def finalize_dataset_catalogs(
         if dataset._catalog_handle is None:
             continue  # in-memory dataset
         _ensure_attached(dataset)
+
+
+_OBSTORE_SCHEMES = (
+    S3Backend.valid_schemes | GCSBackend.valid_schemes | AzureBackend.valid_schemes
+)
+
+
+def _finalize_in_helper(
+    datasets: dict[int, Dataset], options: StoreOptions
+) -> dict[int, Dataset]:
+    finalize_dataset_catalogs(datasets, options)
+    # Dataset pickling sends only pinned handles. Shard arrays stay on disk.
+    return datasets
+
+
+def prepare_cloud_catalogs_for_fork(
+    datasets: Mapping[int, Dataset], options: StoreOptions
+) -> None:
+    """Keep remote metadata I/O out of a process that will fork workers."""
+    cloud = {
+        key: ds
+        for key, ds in datasets.items()
+        if urlparse(ds._source_path() or "").scheme in _OBSTORE_SCHEMES
+    }
+    if not cloud:
+        return
+    directory = set_catalog_dir(options)
+    pending = {
+        key: ds
+        for key, ds in cloud.items()
+        if ds._metadata is None
+        or ds._metadata.handle is None
+        or not ds._metadata.handle.available_locally(directory)
+    }
+    if pending:
+        with ProcessPoolExecutor(
+            max_workers=1, mp_context=mp.get_context("spawn")
+        ) as pool:
+            resolved = pool.submit(_finalize_in_helper, pending, options).result()
+        for key, ds in resolved.items():
+            pending[key]._adopt_catalog(ds)
 
 
 def _attached_entries(
