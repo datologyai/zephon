@@ -228,6 +228,9 @@ class RuntimeOptions:
     # each runner decide: on for runners that ship payloads across process or
     # host boundaries (process, remote), off for in-process runners.
     measure_bytes: bool | None = None
+    # Copy CPU tensors in delivered payloads to CUDA-pinned host memory in
+    # the trainer's MTP prefetch thread. Set the rank's device before iteration.
+    pin_memory: bool = False
 
 
 __all__ = [
