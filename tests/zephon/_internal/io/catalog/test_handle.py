@@ -96,3 +96,19 @@ def test_only_discovery_inputs_key_a_scan_catalog(
     _make_jsonl(root, {"c": 2})  # a new shard does change the dataset
     finalize(ShardCatalogHandle(dataset=_header(root)))
     assert len(builds) == 2
+
+
+def test_available_locally_finds_cached_or_persisted_catalog(
+    catalog_dir: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    _make_jsonl(root, {"records": 1})
+    handle = ShardCatalogHandle(dataset=_header(root))
+    other_dir = tmp_path / "other"
+    assert not handle.available_locally(catalog_dir)
+    handle.ensure_attached()
+    assert handle.available_locally(other_dir)
+    clear_registry()
+    assert handle.available_locally(catalog_dir)
+    assert not handle.available_locally(other_dir)

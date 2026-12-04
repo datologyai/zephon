@@ -19,11 +19,10 @@ pytestmark = pytest.mark.integration
 
 
 def _read_cloud(
-    cache: Path, worker_ctx: str, mtp_ctx: str | None, early_count: bool
+    cache: Path, worker_ctx: str, mtp_ctx: str | None, scenario: str
 ) -> None:
-
     dataset = Dataset.from_path("demo", "s3://bucket/data", fmt="jsonl")
-    if early_count:
+    if scenario != "cold":
         assert len(dataset) == 2
     work = StaticMixtureWorkSource([dataset], {"demo": 1.0}, chunk_size=2)
     pipe = (
@@ -38,27 +37,32 @@ def _read_cloud(
             io_options={"cache": {"root": str(cache), "limit_bytes": 1 << 20}},
         )
     )
+    if scenario == "reject_fork_after_count":
+        with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
+            list(pipe)
+        return
     records = list(pipe)
     assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
 
 
 @pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
 @pytest.mark.parametrize(
-    ("worker_ctx", "mtp_ctx", "early_count"),
+    ("worker_ctx", "mtp_ctx", "scenario"),
     [
-        ("fork", None, False),
-        ("fork", "spawn", False),
-        ("fork", "fork", False),
-        ("spawn", None, False),
-        ("fork", "spawn", True),
+        ("fork", None, "cold"),
+        ("fork", "spawn", "cold"),
+        ("fork", "fork", "cold"),
+        ("spawn", None, "cold"),
+        ("fork", "spawn", "after_count"),
+        ("fork", None, "reject_fork_after_count"),
     ],
 )
-def test_cloud_workers_read_index_and_shards(
+def test_cloud_pipeline_startup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     worker_ctx: str,
     mtp_ctx: str | None,
-    early_count: bool,
+    scenario: str,
 ) -> None:
     pytest.importorskip("obstore")
     root = tmp_path / "bucket" / "data"
@@ -76,7 +80,7 @@ def test_cloud_workers_read_index_and_shards(
     thread.start()
     # Fresh interpreter with no pytest plugins or HTTP server threads to inherit.
     proc = mp.get_context("spawn").Process(
-        target=_read_cloud, args=(tmp_path / "cache", worker_ctx, mtp_ctx, early_count)
+        target=_read_cloud, args=(tmp_path / "cache", worker_ctx, mtp_ctx, scenario)
     )
     try:
         proc.start()
