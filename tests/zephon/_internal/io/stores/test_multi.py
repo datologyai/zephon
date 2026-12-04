@@ -474,3 +474,17 @@ def test_failed_opener_initialization_closes_resources(
     expected = [] if failed_kind == "jsonl" else ["jsonl.open", "jsonl.close"]
     assert events == [*expected, "resolver.close"]
     resolver.close.assert_called_once_with()
+
+
+def test_prepare_cloud_catalogs_skips_local_and_huggingface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+    datasets = {
+        0: Dataset.from_path("local", str(tmp_path / "missing")),
+        1: Dataset.from_path("hf", "hf://org/example/train"),
+    }
+    multi_store.prepare_cloud_catalogs_for_fork(datasets, StoreOptions())
+    helper.assert_not_called()
+    assert all(ds._metadata is None for ds in datasets.values())
