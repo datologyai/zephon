@@ -144,6 +144,7 @@ def test_all_graph_mutating_methods_invalidate_plan() -> None:
             "to_torch_dataset",
             "to_indexable_torch_dataset",
             # Configuration-only: mutates _options/_runtime_spec, not the graph
+            "collate",  # Final output conversion is outside the operator graph.
             "options",
             "enable_observability",
             # Transparent delegation: calls fetch_parallelism() which invalidates
