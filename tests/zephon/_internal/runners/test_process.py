@@ -2525,7 +2525,7 @@ def _held_stage(release: Path) -> Stage:
     """
 
     def held(payload: dict[str, Any]) -> dict[str, Any]:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while not release.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         return {**payload, "path": (*payload["path"], "held")}
@@ -2912,12 +2912,16 @@ def test_process_runner_holds_u_back_while_a_branch_op_holds_a_group(
     consumer = threading.Thread(target=lambda: out.extend(runner.run(upstream())))
     consumer.start()
     # The first record comes out once the workers are up; then U fills the
-    # window behind the held one.
+    # window behind the held one, and stays there however long it waits.
+    (point,) = runner._points
     deadline = time.monotonic() + 30
     while not out and time.monotonic() < deadline:
         time.sleep(0.01)
+    while point.aggregator.open_groups < point.window() and (
+        time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
     time.sleep(0.5)
-    (point,) = runner._points
     taken_while_held = len(taken)
     open_while_held = point.aggregator.open_groups
     release.touch()
