@@ -45,11 +45,14 @@ def _mark(
     drop: int | None = None,
     max_batch: int = 64,
     slow_first: bool = False,
+    whole_batches: bool = False,
 ) -> MapTransform:
     """An op that adds ``tag`` to each record's path and drops record ``drop``.
 
     With ``slow_first``, earlier records take longer, so on a runner with
-    several workers later batches finish first.
+    several workers later batches finish first. With ``whole_batches``, the
+    op waits for ``max_batch`` records even without determinism, instead of
+    taking the records that came within 3 ms.
     """
 
     def mark(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -59,7 +62,9 @@ def _mark(
             return None
         return {**payload, "path": (*payload["path"], tag)}
 
-    return MapTransform(mark, max_batch=max_batch)
+    return MapTransform(
+        mark, max_batch=max_batch, max_latency_ms=None if whole_batches else 3
+    )
 
 
 class _Twice(BaseOp):

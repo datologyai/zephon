@@ -959,8 +959,9 @@ def test_thread_runner_runs_each_record_through_only_its_branch_in_input_order(
 def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order(
     threads: MakeThreads, deterministic: bool
 ) -> None:
-    # One batch of U is one group. Each branch op cuts its slice into batches
-    # of one, and earlier records take longer, so later batches finish first.
+    # One batch of U is one group, and U waits for all eight records. Each
+    # branch op cuts its slice into batches of one, and earlier records take
+    # longer, so later batches finish first.
     # Without determinism their parts also reach the merge out of order.
     stage = _branched_stage(
         {
@@ -968,7 +969,7 @@ def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order
             "chat": _mark("chat", max_batch=1, slow_first=True),
             "image": None,
         },
-        u=_mark("u", max_batch=8),
+        u=_mark("u", max_batch=8, whole_batches=True),
         j=_mark("j"),
         parallelism=3,
     )
