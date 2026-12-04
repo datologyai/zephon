@@ -5812,3 +5812,13 @@ def test_v6_normalizes_three_survivors_with_the_original_sum() -> None:
         for n, weight in survivors.items()
     }
     assert lane.state_dict()["accumulators"] == {**expected, "d": 0.0}
+
+
+def test_len_initializes_file_backed_cursors_on_demand(tmp_path: Path) -> None:
+    root = tmp_path / "events"
+    ds = Dataset.from_path("events", str(root))
+    source = StaticMixtureWorkSource([ds], {"events": 1.0}, chunk_size=1)
+    root.mkdir()
+    (root / "records.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    assert len(source) == 2
+    assert source.clone_for_lane(0, 1).next_chunk() is not None

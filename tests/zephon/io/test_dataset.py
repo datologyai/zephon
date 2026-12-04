@@ -298,24 +298,20 @@ def test_index_payload_classified_by_data_file_suffix(
     assert _classify_index_payload({"shards": [first_shard]}) == expected
 
 
-def test_pipeline_construction_and_pickle_defer_discovery(tmp_path: Path) -> None:
+def test_unresolved_dataset_survives_pickle_and_retries_discovery(
+    tmp_path: Path,
+) -> None:
     import pickle
-
-    from zephon import Pipeline
-    from zephon.work import StaticMixtureWorkSource
 
     root = tmp_path / "later"
     dataset = Dataset.from_path("events", str(root))
-    source = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
-    pipe = Pipeline(source).batch(1)
     assert str(root) in repr(dataset)
     restored = pickle.loads(pickle.dumps(dataset))
     with pytest.raises(FileNotFoundError):
         len(restored)
     root.mkdir()
     (root / "0.jsonl").write_text('{"x":1}\n')
-    assert len(restored) == len(source) == 1
-    assert len(list(pipe.options(runner="inline"))) == 1
+    assert len(restored) == 1
 
 
 def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
