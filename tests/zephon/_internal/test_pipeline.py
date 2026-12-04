@@ -675,3 +675,28 @@ def test_cloud_preparation_precedes_token_calibration(
     )
     pipe._prime_worksource()
     assert calls == (["discover", "prime"] if expect_discovery else ["prime"])
+
+
+def test_start_requires_mtp() -> None:
+    with pytest.raises(RuntimeError, match="mtp_mode=True"):
+        Pipeline(Mock()).options(mtp_mode=False).start()
+
+
+def test_start_reuses_runtime_and_blocks_live_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock()
+    monkeypatch.setattr("zephon._internal.mtp.MTPPipeline", factory)
+    work = Mock(requires_token_priming=False)
+    pipe = Pipeline(work).options(mtp_mode=True, auto_validation="off")
+    pipe.start()
+    pipe.start()
+    assert factory.call_count == 1
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.options(max_workers=2)
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.enable_observability()
+    pipe.close()
+    pipe.close()
+    factory.return_value.close.assert_called_once_with()
+    assert pipe.mtp_queue_stats() is None
