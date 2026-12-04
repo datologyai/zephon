@@ -572,7 +572,10 @@ class MTPPipeline:
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
         # The coordinator and its IPC primitives must use the same context.
-        ctx = _resolve_mp_context(pipeline._options.mp_context)
+        opts = pipeline._options
+        ctx = _resolve_mp_context(
+            opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
+        )
         # A forked child can hang or crash if it uses native state inherited from
         # the trainer. This check covers Zephon's obstore calls. For CUDA, spawn
         # starts the coordinator with its own runtime.
