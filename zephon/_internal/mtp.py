@@ -571,11 +571,11 @@ class MTPPipeline:
         self._buffer_size = buffer_size
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
-        # Use the engine's start method (RuntimeOptions.mp_context, default
-        # "spawn"), never fork: the parent's live CUDA and obstore tokio runtime
-        # don't survive fork(), so a forked child segfaults. The IPC primitives
-        # below must share this context with the Process.
-        ctx = _resolve_mp_context(pipeline._options.mp_context)
+        # Create every coordinator IPC primitive from the same context as its process.
+        opts = pipeline._options
+        ctx = _resolve_mp_context(
+            opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
+        )
 
         check_before_start(ctx)
 
