@@ -1108,3 +1108,26 @@ def test_mtp_checks_fork_safety_before_allocating_ipc(
         MTPPipeline(_mk_pipe(mp_context="spawn"))
     guard.assert_called_once_with(multiprocessing.get_context("spawn"))
     queue_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("checkpoint", [None, {"version": 2}])
+def test_worker_primes_fresh_stream_and_preserves_restored_ratios(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: dict[str, int] | None
+) -> None:
+    pipe = mock.Mock()
+    pipe._build_raw_iter.return_value = (mock.Mock(), iter(()), True)
+    monkeypatch.setattr(cloudpickle, "loads", lambda _: pipe)
+    monkeypatch.setattr(mtp.signal, "signal", mock.Mock())
+    monkeypatch.setattr(mtp, "setup_faulthandler", mock.Mock())
+    monkeypatch.setattr(mtp, "_wait_for_shutdown", mock.Mock())
+    mtp._mtp_worker(
+        b"pipeline", checkpoint, mock.Mock(), mock.Mock(), 2, gc_freeze=False
+    )
+    expected = [mock.call._build_raw_iter(restore_ckpt=checkpoint)]
+    if checkpoint is None:
+        expected.insert(0, mock.call._prime_worksource(in_mtp=True))
+    assert [
+        call
+        for call in pipe.method_calls
+        if call[0] in {"_prime_worksource", "_build_raw_iter"}
+    ] == expected

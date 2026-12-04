@@ -686,3 +686,16 @@ def test_priming_is_single_flight_across_ranks(tmp_path) -> None:
         for name, (ratio, source) in base.items():
             assert other[name][0] == pytest.approx(ratio)
             assert other[name][1] == source
+
+
+def test_start_primes_token_work_source_in_mtp(tmp_path: Path) -> None:
+    ws = make_work_source(tmp_path, mixture_unit="tokens")
+    pipe = make_pipe(ws, mtp_mode=True, runner="inline")
+    try:
+        pipe.start()
+        assert ws.requires_token_priming
+        records = [row for row in pipe if isinstance(row, SampleRecord)]
+        assert token_share_by_dataset(records)[0] == pytest.approx(0.5, abs=0.03)
+        assert ws.requires_token_priming
+    finally:
+        pipe.close()
