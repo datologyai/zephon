@@ -1111,6 +1111,7 @@ class Pipeline(_RecordOps):
 
     def options(self, **hints: Any) -> "Pipeline":
         # TODO(MaxiBoether): Support in addition to dict options just typed options using dataclasses.
+        self._check_configurable()
         for old, new in (
             ("shm_min_size", "shm_min_item_bytes"),
             ("coalesce_tensors", "shm_coalesce"),
@@ -1138,8 +1139,15 @@ class Pipeline(_RecordOps):
         self._validated = False
         return self
 
+    def _check_configurable(self) -> None:
+        if self._sp is not None:
+            raise RuntimeError(
+                "Close the running MTP pipeline before changing its configuration."
+            )
+
     def _invalidate_plan(self) -> None:
         """Invalidate cached plan and derived state when the graph is mutated."""
+        self._check_configurable()
         self._plan = None
         self._runtime_spec = None
         self._validated = False
@@ -1240,7 +1248,7 @@ class Pipeline(_RecordOps):
             ops.append(node.op)
         return _PreTokenizeReplay(ops) if ops else None
 
-    def _prime_worksource(self) -> None:
+    def _prime_worksource(self, *, in_mtp: bool = False) -> None:
         """Prime token-aware work sources before worker pickling.
 
         Restores keep checkpointed ratios instead of remeasuring, so a
@@ -1261,7 +1269,7 @@ class Pipeline(_RecordOps):
 
         opts = self._options
         if uses_fork(opts.mp_context) or (
-            opts.mtp_mode and uses_fork(opts.mtp_mp_context)
+            opts.mtp_mode and not in_mtp and uses_fork(opts.mtp_mp_context)
         ):
             prepare_cloud_catalogs_for_fork(self.ws.datasets_by_id, opts.io_options)
         self.ws.prime(
@@ -1410,6 +1418,29 @@ class Pipeline(_RecordOps):
             raise _ValidationError(report)
         self._validated = True
 
+    def start(self) -> None:
+        """Start MTP and prefetch the first batches while the caller does other work.
+
+        Call from the owning thread after configuring or restoring the pipeline.
+        Validation, serialization and launching the MTP process happen in the
+        caller. The child calibrates token mixtures, builds its engine, starts
+        operators and fills the configured buffers concurrently. The first call to
+        next() still delivers the first unconsumed item. Call close() if abandoning
+        a started pipeline.
+        """
+        import multiprocessing as mp
+
+        if self._sp is not None:
+            return
+        if not self._options.mtp_mode or mp.current_process().daemon:
+            raise RuntimeError(
+                "Pipeline.start() requires mtp_mode=True in a non-daemon process."
+            )
+        self._run_auto_validation()
+        if self.ws.requires_token_priming:
+            self._validate_token_mixture_graph()
+        self._start_mtp()
+
     def __iter__(self) -> Iterator[Any]:
         if self._iterating:
             raise RuntimeError(
@@ -1418,8 +1449,9 @@ class Pipeline(_RecordOps):
             )
         # Validation runs eagerly so the failure surfaces at iter() time, not
         # after the first next().
-        self._run_auto_validation()
-        self._prime_worksource()
+        if self._sp is None:
+            self._run_auto_validation()
+            self._prime_worksource()
         iterator = self._iter_body()
         self._iterators.add(iterator)
         return iterator
@@ -1433,13 +1465,23 @@ class Pipeline(_RecordOps):
         """
         error: BaseException | None = None
         # Iterator cleanup captures MTP progress before the child shuts down.
-        for resource in [*self._iterators, self._sp, self._engine]:
+        for resource in [*self._iterators, self._engine]:
             if resource is not None:
                 try:
                     resource.close()
                 except BaseException as exc:
                     if error is None:
                         error = exc
+        if self._sp is not None:
+            # Warmed but never iterated: no ACKs were sent and any pending
+            # restore still describes the first item a future run should deliver.
+            sp, self._sp = self._sp, None
+            self._mtp_started = False
+            try:
+                sp.close()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
         if error is not None:
             raise error
 
@@ -1510,8 +1552,8 @@ class Pipeline(_RecordOps):
         finally:
             freezer.close()
 
-    def _iter_mtp(self) -> Iterator[Any]:
-        """MTP iteration path — Engine runs in a child process."""
+    def _start_mtp(self) -> None:
+        """Launch the child; leave its output and restore point unconsumed."""
         from zephon._internal.mtp import MTPPipeline
 
         self._last_state = None
@@ -1532,6 +1574,11 @@ class Pipeline(_RecordOps):
         )
         self._sp = sp
         self._mtp_started = True
+
+    def _iter_mtp(self) -> Iterator[Any]:
+        if self._sp is None:
+            self._start_mtp()
+        sp = self._sp
         self._pending_restore = None
         completed = False
         try:
@@ -1570,8 +1617,8 @@ class Pipeline(_RecordOps):
                         else:
                             self._last_state = sp._last_state
             finally:
-                sp.close()
                 self._sp = None
+                sp.close()
 
     def _yield_while_notifying(
         self, source: Iterable[StreamItem]
@@ -1718,6 +1765,9 @@ class Pipeline(_RecordOps):
         return encode_checkpoint(state) if as_bytes else state
 
     def _checkpoint_state(self) -> dict[str, Any]:
+        # A warmed process has not ACKed anything until iteration begins.
+        if self._pending_restore is not None and not self._iterating:
+            return dict(self._pending_restore)
         # Live subprocess — ask it for a checkpoint.
         if self._sp is not None:
             return self._sp.checkpoint()
@@ -1807,6 +1857,8 @@ class Pipeline(_RecordOps):
         # Fail-fast: construct the schema purely for its validation side
         # effects. The Engine reloads it later when iteration starts.
         EngineStateV2.load(ckpt)
+        if self._sp is not None and not self._iterating:
+            self.close()
         # Always stash — applied lazily at the start of iteration in both
         # _iter_inline() and _iter_mtp().  This keeps restore()
         # lightweight and avoids eagerly building an Engine.
