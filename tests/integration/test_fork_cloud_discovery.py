@@ -1,0 +1,91 @@
+"""Exercise real obstore metadata and shard reads across process boundaries."""
+
+from __future__ import annotations
+
+import multiprocessing as mp
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from zephon import Pipeline
+from zephon.build_index import build_index
+from zephon.io.dataset import Dataset
+from zephon.work.static_mixture import StaticMixtureWorkSource
+
+pytestmark = pytest.mark.integration
+
+
+def _read_cloud(
+    cache: Path, worker_ctx: str, mtp_ctx: str | None, early_count: bool
+) -> None:
+
+    dataset = Dataset.from_path("demo", "s3://bucket/data", fmt="jsonl")
+    if early_count:
+        assert len(dataset) == 2
+    work = StaticMixtureWorkSource([dataset], {"demo": 1.0}, chunk_size=2)
+    pipe = (
+        Pipeline(work)
+        .decode_text()
+        .options(
+            runner="process",
+            max_workers=1,
+            mtp_mode=mtp_ctx is not None,
+            mp_context=worker_ctx,
+            mtp_mp_context=mtp_ctx,
+            io_options={"cache": {"root": str(cache), "limit_bytes": 1 << 20}},
+        )
+    )
+    records = list(pipe)
+    assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx", "early_count"),
+    [
+        ("fork", None, False),
+        ("fork", "spawn", False),
+        ("fork", "fork", False),
+        ("spawn", None, False),
+        ("fork", "spawn", True),
+    ],
+)
+def test_cloud_workers_read_index_and_shards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str | None,
+    early_count: bool,
+) -> None:
+    pytest.importorskip("obstore")
+    root = tmp_path / "bucket" / "data"
+    root.mkdir(parents=True)
+    (root / "data.jsonl").write_text('{"text":"hello"}\n{"text":"world"}\n')
+    build_index("jsonl", root, progress=False)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    )
+    monkeypatch.setenv("S3_ENDPOINT_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    # Fresh interpreter with no pytest plugins or HTTP server threads to inherit.
+    proc = mp.get_context("spawn").Process(
+        target=_read_cloud, args=(tmp_path / "cache", worker_ctx, mtp_ctx, early_count)
+    )
+    try:
+        proc.start()
+        proc.join(45)
+        assert proc.exitcode == 0
+    finally:
+        if proc.is_alive():
+            proc.kill()
+            proc.join()
+        server.shutdown()
+        server.server_close()
+        thread.join()

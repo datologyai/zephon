@@ -1256,6 +1256,14 @@ class Pipeline(_RecordOps):
         if self._engine is not None and not self._engine._closed:
             # After restore, the live clones already carry checkpointed ratios.
             return
+        from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
+        from zephon._internal.utils.fork_safety import uses_fork
+
+        opts = self._options
+        if uses_fork(opts.mp_context) or (
+            opts.mtp_mode and uses_fork(opts.mtp_mp_context)
+        ):
+            prepare_cloud_catalogs_for_fork(self.ws.datasets_by_id, opts.io_options)
         self.ws.prime(
             io_options=self._options.io_options,
             counting_spec=(

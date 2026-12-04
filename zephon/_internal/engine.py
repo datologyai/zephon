@@ -65,6 +65,7 @@ from zephon._internal.graph import Plan
 from zephon._internal.io.stores.multi import (
     finalize_dataset_catalogs,
     has_cacheable_dataset,
+    prepare_cloud_catalogs_for_fork,
     validate_store_cache_disk_space,
 )
 from zephon._internal.notify import (
@@ -301,6 +302,13 @@ class Engine:
                 for nd in stage.nodes
             ),
         }
+        if self._mp_context.get_start_method() == "fork" and any(
+            stage.runner_type == "process" for stage in runtime_spec.stages
+        ):
+            from zephon._internal.utils.fork_safety import check_before_start
+
+            check_before_start(self._mp_context)
+            prepare_cloud_catalogs_for_fork(work.datasets_by_id, opts.io_options)
         if has_cacheable_dataset(work.datasets_by_id):
             validate_store_cache_disk_space(work.datasets_by_id, opts.io_options)
         # Mixture query service for EnsureMixture operator

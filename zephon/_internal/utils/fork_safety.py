@@ -63,6 +63,10 @@ def _cuda_driver_initialized() -> bool:
     return True
 
 
+def uses_fork(ctx: BaseContext | str | None) -> bool:
+    return (ctx.get_start_method() if isinstance(ctx, BaseContext) else ctx) == "fork"
+
+
 def check_before_start(ctx: BaseContext) -> None:
     if ctx.get_start_method() != "fork":
         return
