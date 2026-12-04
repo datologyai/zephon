@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
@@ -21,6 +21,24 @@ from typing import Any
 
 import cloudpickle
 import pytest
+
+from tests.helpers.branching import router
+from tests.zephon._internal.runners._branch_helpers import (
+    _VIA,
+    _branch_rec,
+    _branch_recs,
+    _branched_stage,
+    _failing_stage,
+    _mark,
+    _Nothing,
+    _paths,
+    _records,
+    _remember_contexts,
+    _shape,
+    _split_stages,
+    _Stray,
+    _Twice,
+)
 
 # ``ZEPHON_WATCHDOG_POLL_S`` is tightened in
 # ``tests/zephon/runners/conftest.py`` so it's applied before any
@@ -34,11 +52,15 @@ from tests.zephon._internal.runners._helpers import (
     _resource_stage,
     _ResourceOp,
 )
-from zephon._internal.graph import Node, Stage
+from zephon._internal.engine import Engine
+from zephon._internal.graph import Graph, Node, Stage
 from zephon._internal.ops.delay import DelayById
+from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners import process as process_mod
-from zephon._internal.runners.concurrent import WorkerCrashed
+from zephon._internal.runners.branching import BRANCH_TAG
+from zephon._internal.runners.concurrent import ConcurrentRunContext, WorkerCrashed
 from zephon._internal.runners.process import ProcessStageRunner, _WorkerCommand
+from zephon._internal.stream import LazyPayload
 from zephon._internal.utils import cleanup, shm_coalesce
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
@@ -2468,3 +2490,575 @@ def test_worker_exits_only_once_parent_is_gone(
             process_mod._exit_if_parent_died(config)
             exit_.assert_called_once_with(1)
     assert "parent process 4321 is gone" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Branch points
+# ---------------------------------------------------------------------------
+
+MakeProcesses = Callable[..., ProcessStageRunner]
+
+
+@pytest.fixture
+def processes() -> Iterator[MakeProcesses]:
+    """Build process runners for branched stages, and close them afterwards."""
+    built: list[ProcessStageRunner] = []
+
+    def make(stage: Stage, **kwargs: Any) -> ProcessStageRunner:
+        kwargs.setdefault("stage_output_mode", "stream_items")
+        kwargs.setdefault("deterministic", True)
+        kwargs.setdefault("queue_capacity", 2)
+        kwargs.setdefault("mp_context", _fast_spawn_ctx())
+        runner = ProcessStageRunner(stage, _ctx_services(), max_workers=4, **kwargs)
+        built.append(runner)
+        return runner
+
+    yield make
+    for runner in built:
+        runner.close()
+
+
+def _held_stage(release: Path) -> Stage:
+    """U, then a "held" branch op that waits for ``release`` to exist, or passthrough.
+
+    A file, because the op runs in another process.
+    """
+
+    def held(payload: dict[str, Any]) -> dict[str, Any]:
+        deadline = time.monotonic() + 30
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return {**payload, "path": (*payload["path"], "held")}
+
+    return _branched_stage(
+        {"held": MapTransform(held), "other": None}, u=_mark("u", max_batch=1)
+    )
+
+
+def _run_error(context: ConcurrentRunContext) -> BaseException | None:
+    """The run's error, unless the service thread read its queue after a close.
+
+    Shutdown closes the service queue before it stops the service thread,
+    which can then record that read as the run's error, with or without
+    branches. The branch tests check for other errors.
+    """
+    error = context.error
+    if isinstance(error, ValueError) and str(error).endswith("is closed"):
+        return None
+    return error
+
+
+def _with_tensor(payload: dict[str, Any]) -> dict[str, Any]:
+    """Mark the record "u" and give it a tensor, which travels in shared memory."""
+    data = torch.full((256,), payload["id"], dtype=torch.int64)
+    return {**payload, "path": (*payload["path"], "u"), "data": data}
+
+
+def _crash_on_three(payload: dict[str, Any]) -> dict[str, Any]:
+    """Kill the worker on record 3; mark every other record "text"."""
+    if payload["id"] == 3:
+        _segfault_self()
+    return {**payload, "path": (*payload["path"], "text")}
+
+
+def test_process_runner_runs_each_record_through_only_its_branch_in_input_order(
+    processes: MakeProcesses,
+) -> None:
+    # U cuts three records per batch, so the last two leave only at the end.
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": _mark("chat", max_batch=1), "image": None},
+        u=_mark("u", max_batch=3),
+        j=_mark("j", max_batch=1),
+    )
+    kinds = ["text", "chat", "image", "text", "chat", "text", "image", "chat"]
+
+    out = list(processes(stage).run(iter(_branch_recs(kinds))))
+
+    assert _paths(out) == [(i, _VIA[kind]) for i, kind in enumerate(kinds)]
+    assert all(BRANCH_TAG not in record.meta.tags for record in out)
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_process_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order(
+    processes: MakeProcesses, deterministic: bool
+) -> None:
+    # One batch of U is one group, and U waits for all eight records. Each
+    # branch op cuts its slice into batches of one, and earlier records take
+    # longer, so later batches finish first.
+    stage = _branched_stage(
+        {
+            "text": _mark("text", max_batch=1, slow_first=True),
+            "chat": _mark("chat", max_batch=1, slow_first=True),
+            "image": None,
+        },
+        u=_mark("u", max_batch=8, whole_batches=True),
+        j=_mark("j"),
+        parallelism=3,
+    )
+    kinds = ["text", "chat", "text", "image", "text", "chat", "chat", "text"]
+
+    out = list(
+        processes(stage, deterministic=deterministic).run(iter(_branch_recs(kinds)))
+    )
+
+    assert _paths(out) == [(i, _VIA[kind]) for i, kind in enumerate(kinds)]
+
+
+def test_process_runner_without_determinism_gives_every_record_once(
+    processes: MakeProcesses,
+) -> None:
+    stage = _branched_stage(
+        {
+            "text": _mark("text", drop=3, max_batch=1, slow_first=True),
+            "chat": _mark("chat", max_batch=2),
+            "image": None,
+        },
+        u=_mark("u", max_batch=3),
+        parallelism=3,
+    )
+    kinds = ["text", "chat", "image", "text", "chat", "text", "image", "chat"]
+
+    out = list(processes(stage, deterministic=False).run(iter(_branch_recs(kinds))))
+
+    expected = [(i, _VIA[kind][:-1]) for i, kind in enumerate(kinds) if i != 3]
+    assert sorted(_paths(r for r in out if not r.meta.tombstone)) == expected
+    assert [r.meta.chunk_offset for r in out if r.meta.tombstone] == [3]
+
+
+def test_process_runner_without_determinism_closes_a_group_its_branch_op_emptied(
+    processes: MakeProcesses,
+) -> None:
+    stage = _branched_stage({"text": _Nothing(), "chat": _mark("chat")})
+
+    out = list(
+        processes(stage, deterministic=False).run(
+            iter(_branch_recs(["text", "chat"] * 2))
+        )
+    )
+
+    assert sorted(_paths(out)) == [(1, ("u", "chat")), (3, ("u", "chat"))]
+
+
+def test_process_runner_keeps_drops_and_children_of_a_branch_in_input_order(
+    processes: MakeProcesses,
+) -> None:
+    stage = _branched_stage({"text": _mark("text", drop=2), "chat": _Twice()})
+
+    out = list(processes(stage).run(iter(_branch_recs(["text", "chat"] * 2))))
+
+    assert _shape(out) == [
+        (0, ()),
+        (1, (0,)),
+        (1, (1,)),
+        ("tombstone", 2),
+        (3, (0,)),
+        (3, (1,)),
+    ]
+
+
+def test_process_runner_sends_each_sentinel_once_after_every_branch_op_saw_it(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": _mark("chat"), "image": None},
+        u=_mark("u", max_batch=1),
+    )
+    runner = processes(stage)
+    # The runner clears its ops' notices when its workers stop, so note the
+    # sentinels each branch op takes instead.
+    heard: list[tuple[str, tuple[Any, ...]]] = []
+    take_slice = runner._take_slice
+
+    def spy(state: Any, piece: Any, context: Any) -> Any:
+        for record in piece.records:
+            if record.meta.is_sentinel and not record.meta.tombstone:
+                heard.append((state.node.name, *_shape([record])))
+        return take_slice(state, piece, context)
+
+    monkeypatch.setattr(runner, "_take_slice", spy)
+    dropped = SampleRecord(
+        meta=_branch_rec(2, "text").meta.with_tombstone(), payload={}
+    )
+    inputs = [
+        _branch_rec(0, "text"),
+        Engine._make_flush_sentinel(0, boundary_cid=1),
+        _branch_rec(1, "chat"),
+        dropped,
+        Engine._make_source_exhausted_sentinel(0, 0),
+        _branch_rec(3, "image"),
+    ]
+
+    out = list(runner.run(iter(inputs)))
+
+    assert _shape(out) == [
+        (0, ()),
+        ("flush",),
+        (1, ()),
+        ("tombstone", 2),
+        ("eod",),
+        (3, ()),
+    ]
+    assert sorted(heard) == [
+        ("chat", ("eod",)),
+        ("chat", ("flush",)),
+        ("text", ("eod",)),
+        ("text", ("flush",)),
+    ]
+
+
+def test_process_runner_routes_records_that_u_tagged_in_an_earlier_stage(
+    processes: MakeProcesses,
+) -> None:
+    # U's workers tag its records in their own process; the tags come back
+    # with the records and carry them into the next stage, which routes on
+    # them.
+    first, second = _split_stages()
+    u_runner = processes(first, stage_output_mode="microbatches")
+
+    tagged = list(u_runner.run(iter(_branch_recs(["chat", "text", "text"]))))
+    tags = [record.meta.tags[BRANCH_TAG] for record in _records(tagged)]
+    assert tags == [1, 0, 0]
+    # U alone still takes the single-op fast path, which tags too.
+    assert u_runner._single_op_direct_ipc
+
+    out = list(processes(second).run(iter(tagged)))
+
+    assert _paths(out) == [
+        (0, ("u", "j")),
+        (1, ("u", "text", "j")),
+        (2, ("u", "text", "j")),
+    ]
+
+
+def test_process_runner_keeps_the_microbatches_of_records_tagged_earlier(
+    processes: MakeProcesses,
+) -> None:
+    # The second stage holds the text op only and ends at the merge; each
+    # microbatch from U's stage is one group, so it comes out whole.
+    first, second = _split_stages(j=False)
+    tagged = list(
+        processes(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text", "text", "chat", "text"]))
+        )
+    )
+    runner = processes(second, stage_output_mode="microbatches")
+
+    out = list(runner.run(iter(tagged)))
+
+    assert [len(batch) for batch in tagged] == [2, 2, 1]
+    assert [[r.meta.chunk_offset for r in batch] for batch in out] == [
+        [0, 1],
+        [2, 3],
+        [4],
+    ]
+    assert _paths(_records(out)) == [
+        (0, ("u",)),
+        (1, ("u", "text")),
+        (2, ("u", "text")),
+        (3, ("u",)),
+        (4, ("u", "text")),
+    ]
+    # One op, but it runs behind a branch point, so not on the fast path.
+    assert not runner._single_op_direct_ipc
+
+
+def test_process_runner_closes_a_group_whose_branch_op_already_heard_a_notice(
+    processes: MakeProcesses,
+) -> None:
+    # U ran in an earlier stage and passes on the same notice twice. The
+    # branch op skips the second, which gives no batch, and the group still
+    # completes.
+    _, second = _split_stages()
+    notice = Engine._make_source_exhausted_sentinel(0, 0)
+    tagged = [
+        _branch_rec(0, "text"),
+        notice,
+        _branch_rec(1, "chat"),
+        notice,
+        _branch_rec(2, "text"),
+    ]
+    tagged[0].meta.tags[BRANCH_TAG] = 0
+    tagged[2].meta.tags[BRANCH_TAG] = 1
+    tagged[4].meta.tags[BRANCH_TAG] = 0
+
+    out = list(processes(second).run(iter([[record] for record in tagged])))
+
+    # J has heard the notice too, so it passes on only the first.
+    assert _shape(out) == [(0, ()), ("eod",), (1, ()), (2, ())]
+
+
+def test_process_runner_runs_a_branch_point_whose_branches_are_all_passthrough(
+    processes: MakeProcesses,
+) -> None:
+    stage = _branched_stage({"text": None, "chat": None}, j=_mark("j", max_batch=1))
+
+    out = list(processes(stage).run(iter(_branch_recs(["chat", "text"]))))
+
+    assert _paths(out) == [(0, ("u", "j")), (1, ("u", "j"))]
+
+
+def test_process_runner_routes_a_stage_whose_branches_are_all_passthrough(
+    processes: MakeProcesses,
+) -> None:
+    # U ran in an earlier stage and the merge ends this one, so no op runs
+    # here, but the records still go through the branch point.
+    first, second = _split_stages(j=False, text=False)
+    tagged = list(
+        processes(first, stage_output_mode="microbatches").run(
+            iter(_branch_recs(["chat", "text"]))
+        )
+    )
+
+    out = list(processes(second).run(iter(tagged)))
+
+    assert _paths(out) == [(0, ("u",)), (1, ("u",))]
+    assert all(BRANCH_TAG not in record.meta.tags for record in out)
+
+
+def test_process_runner_routes_records_whose_payloads_stay_in_shared_memory(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # U's tensors come back in shared memory. The pump routes each record by
+    # its tag without decoding its payload, and the payload reaches the
+    # branch op and the stage output intact.
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": None}, u=MapTransform(_with_tensor)
+    )
+    policy = shm_coalesce.PayloadMemoryPolicy(
+        min_item_bytes=0, min_new_allocation_bytes=0, min_forward_bytes=0
+    )
+    runner = processes(stage, memory_policy=policy)
+    routed: list[tuple[bool, int]] = []
+    route = runner._route
+
+    def spy(point: Any, items: Sequence[SampleRecord], context: Any) -> None:
+        for record in items:
+            lazy = isinstance(record.payload, LazyPayload)
+            routed.append((lazy, record.meta.tags[BRANCH_TAG]))
+        route(point, items, context)
+
+    monkeypatch.setattr(runner, "_route", spy)
+
+    out = list(runner.run(iter(_branch_recs(["text", "chat", "text", "chat"]))))
+
+    assert routed == [(True, 0), (True, 1), (True, 0), (True, 1)]
+    assert _paths(out) == [
+        (0, ("u", "text")),
+        (1, ("u",)),
+        (2, ("u", "text")),
+        (3, ("u",)),
+    ]
+    for record in out:
+        offset = record.meta.chunk_offset
+        assert torch.equal(record.payload["data"], torch.full((256,), offset))
+
+
+def test_process_runner_fails_when_the_router_fails_in_u_s_worker(
+    processes: MakeProcesses,
+) -> None:
+    runner = processes(_branched_stage({"text": _mark("text"), "chat": None}))
+
+    with pytest.raises(WorkerCrashed, match="the router of split0 failed on record"):
+        list(runner.run(iter(_branch_recs(["text", "video"]))))
+
+
+def test_process_runner_drops_open_groups_when_a_branch_op_fails(
+    processes: MakeProcesses,
+) -> None:
+    runner = processes(_failing_stage())
+
+    with pytest.raises(WorkerCrashed, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+
+def test_process_runner_drops_open_groups_when_a_pump_raises(
+    processes: MakeProcesses,
+) -> None:
+    # U routes both records and stops before the branch op returns. The op's
+    # first result is not record-local, so the merge raises on the op's pump,
+    # which then sends no stop; the second group must still be dropped.
+    runner = processes(
+        _branched_stage({"text": _Stray(), "chat": None}, u=_mark("u", max_batch=1))
+    )
+
+    with pytest.raises(RuntimeError, match="branch ops must be record-local"):
+        list(runner.run(iter(_branch_recs(["text", "text"]))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+
+@pytest.mark.timeout(60)
+def test_process_runner_holds_u_back_while_a_branch_op_holds_a_group(
+    processes: MakeProcesses, tmp_path: Path
+) -> None:
+    # The second record waits in its branch op and every other one takes the
+    # passthrough branch. The merge holds at most a window of groups, so U
+    # stops taking input until the held record is let go.
+    release = tmp_path / "release"
+    kinds = ["other", "held"] + ["other"] * 198
+    taken: list[int] = []
+
+    def upstream() -> Iterator[SampleRecord]:
+        for record in _branch_recs(kinds):
+            taken.append(record.meta.chunk_offset)
+            yield record
+
+    runner = processes(_held_stage(release), queue_capacity=1)
+    out: list[Any] = []
+    consumer = threading.Thread(target=lambda: out.extend(runner.run(upstream())))
+    consumer.start()
+    # The first record comes out once the workers are up; then U fills the
+    # window behind the held one, and stays there however long it waits.
+    (point,) = runner._points
+    deadline = time.monotonic() + 30
+    while not out and time.monotonic() < deadline:
+        time.sleep(0.01)
+    while point.aggregator.open_groups < point.window() and (
+        time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    time.sleep(0.5)
+    taken_while_held = len(taken)
+    open_while_held = point.aggregator.open_groups
+    release.touch()
+    consumer.join(20)
+
+    assert not consumer.is_alive()
+    assert open_while_held == point.window()
+    # The window, plus what U's queues, workers and pending results hold.
+    assert taken_while_held < 30
+    assert _paths(out) == [(0, ("u",)), (1, ("u", "held"))] + [
+        (i, ("u",)) for i in range(2, 200)
+    ]
+
+
+@pytest.mark.timeout(60)
+def test_process_runner_closes_cleanly_while_u_waits_for_room(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    release = tmp_path / "release"
+    runner = processes(_held_stage(release), queue_capacity=1)
+    contexts = _remember_contexts(runner, monkeypatch)
+    stream = runner.run(iter(_branch_recs(["other", "held"] + ["other"] * 198)))
+    first = next(stream)
+    time.sleep(0.5)  # U fills the window behind the held record.
+
+    closer = threading.Thread(target=stream.close)
+    closer.start()
+    time.sleep(0.1)
+    release.touch()
+    closer.join(20)
+
+    assert not closer.is_alive()
+    assert _paths([first]) == [(0, ("u",))]
+    (context,) = contexts
+    assert _run_error(context) is None
+    assert not any(pump.is_alive() for pump in context.pumps)
+
+
+def test_process_runner_rejects_a_branch_with_two_ops(
+    processes: MakeProcesses, tmp_path: Path
+) -> None:
+    # Pipeline.branch() holds one op per branch; a hand-built graph can chain two.
+    graph = Graph()
+    upstream = graph.add("u", _mark("u"))
+    split = graph.add_split("split0", upstream, router("text"))
+    first = graph.add("first", _ResourceOp(tmp_path), split)
+    second = graph.add("second", _mark("second"), first)
+    merge = graph.add_merge("merge0", split, {"text": second})
+    stage = Stage(
+        "s",
+        graph.nodes,
+        "auto",
+        "start",
+        splits=[split],
+        merges=[merge],
+        routes=[split],
+    )
+
+    with pytest.raises(
+        RuntimeError, match="runs 'first', 'second'; this runner runs at most one op"
+    ):
+        processes(stage)
+    assert not list(tmp_path.glob("*.live"))
+
+
+@pytest.mark.timeout(60)
+def test_process_runner_keeps_records_in_order_when_one_rare_branch_is_slow(
+    processes: MakeProcesses,
+) -> None:
+    # Queues of one: U waits on the rare branch whenever it routes there,
+    # while the common branch races ahead and its parts wait in the merge.
+    def slow(payload: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.02)
+        return {**payload, "path": (*payload["path"], "rare")}
+
+    stage = _branched_stage(
+        {"common": _mark("common", max_batch=1), "rare": MapTransform(slow)},
+        u=_mark("u", max_batch=4),
+        j=_mark("j", max_batch=1),
+    )
+    kinds = ["rare" if i % 50 == 7 else "common" for i in range(400)]
+
+    out = list(processes(stage, queue_capacity=1).run(iter(_branch_recs(kinds))))
+
+    assert _paths(out) == [(i, ("u", kind, "j")) for i, kind in enumerate(kinds)]
+
+
+@pytest.mark.timeout(60)
+def test_process_runner_ends_a_branched_run_closed_early_without_an_error(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def endless() -> Iterator[SampleRecord]:
+        offset = 0
+        while True:
+            yield _branch_rec(offset, "text" if offset % 3 else "chat")
+            offset += 1
+
+    runner = processes(
+        _branched_stage(
+            {"text": _mark("text", max_batch=1), "chat": None},
+            u=_mark("u", max_batch=2),
+        )
+    )
+    contexts = _remember_contexts(runner, monkeypatch)
+    stream = runner.run(endless())
+    first = [next(stream) for _ in range(3)]
+    stream.close()
+
+    assert _paths(first) == [(0, ("u",)), (1, ("u", "text")), (2, ("u", "text"))]
+    (context,) = contexts
+    # Groups still open when the run stopped are dropped, not reported as
+    # missing parts.
+    assert _run_error(context) is None
+    assert not any(pump.is_alive() for pump in context.pumps)
+
+
+@pytest.mark.timeout(90)
+def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_of_retries(
+    processes: MakeProcesses,
+) -> None:
+    # Record 3 kills every worker of its branch op. Without determinism its
+    # batch is dropped once its retries run out, as in a chain, and the
+    # branch op still reports it, so its group closes and the run goes on.
+    stage = _branched_stage(
+        {"text": MapTransform(_crash_on_three, max_batch=1), "chat": None},
+        u=_mark("u", max_batch=1),
+        parallelism=1,
+    )
+    kinds = ["text", "chat", "text", "text", "chat", "text"]
+    runner = processes(stage, deterministic=False, max_worker_retries=1)
+
+    out = list(runner.run(iter(_branch_recs(kinds))))
+
+    assert sorted(_paths(out)) == [
+        (0, ("u", "text")),
+        (1, ("u",)),
+        (2, ("u", "text")),
+        (4, ("u",)),
+        (5, ("u", "text")),
+    ]
