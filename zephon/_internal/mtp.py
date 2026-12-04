@@ -74,6 +74,8 @@ from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
 from typing import Any, Iterator, cast
 
+import optree
+
 from zephon._internal.notify import (
     NotifyArgs,
     _apply_notify_args,
@@ -92,7 +94,7 @@ from zephon._internal.utils.ipc import (
 from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
-from zephon.types import StreamItem
+from zephon.types import SampleBatch, StreamItem
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -139,7 +141,7 @@ class _StopSentinel:
 
 @dataclass(slots=True)
 class _ErrorSentinel:
-    """Subprocess-side exception propagation."""
+    """Terminal failure from the subprocess or prefetch thread."""
 
     tb: str
 
@@ -177,6 +179,73 @@ def _lower_thread_priority() -> None:
         pass
 
 
+_SCALAR_TYPES = frozenset({int, bool, float, complex, str, bytes, type(None)})
+
+
+class _PayloadPinner:
+    """Pin one received item, reusing copies across records in the batch."""
+
+    def __init__(self) -> None:
+        import torch
+
+        self._tensor_type = torch.Tensor
+        self._pinned: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def pin(self, value: Any) -> Any:
+        kind = type(value)
+        if kind is dict:
+            children = value.items()
+        elif kind is list or kind is tuple:
+            # As in SHM input ownership, check *every* element's exact type.
+            # A tensor or a custom leaf can sit between two scalar token IDs.
+            if _SCALAR_TYPES.issuperset(map(type, value)):
+                return value
+            children = enumerate(value)
+        elif isinstance(value, self._tensor_type):
+            if not value.is_cpu:
+                return value
+            key = id(value)
+            entry = self._pinned.get(key)
+            if entry is None:
+                entry = self._pinned[key] = (value, value.pin_memory())
+            return entry[1]
+        elif kind in _SCALAR_TYPES:
+            return value
+        elif optree.tree_is_leaf(value):
+            hook = getattr(value, "pin_memory", None)
+            return hook() if callable(hook) else value
+        else:
+            # Let optree reconstruct named tuples and other registered nodes.
+            # Hand their ordinary containers back to the same fast path.
+            return optree.tree_map(self.pin, value, is_leaf=_is_plain_container)
+
+        # The received payload can share containers with metadata or opaque
+        # objects. Copy on the first replacement to preserve those references.
+        result = None
+        for key, child in children:
+            if type(child) in _SCALAR_TYPES:
+                continue
+            replacement = self.pin(child)
+            if replacement is not child:
+                if result is None:
+                    result = value.copy() if kind is dict else list(value)
+                result[key] = replacement
+        if result is None:
+            return value
+        return tuple(result) if kind is tuple else result
+
+
+def _is_plain_container(value: Any) -> bool:
+    return type(value) in (dict, list, tuple)
+
+
+def _pin_item(item: StreamItem) -> None:
+    """Pin tensor leaves in the received payloads before exposing the item."""
+    pinner = _PayloadPinner()
+    for record in item.records if isinstance(item, SampleBatch) else (item,):
+        record.payload = pinner.pin(record.payload)
+
+
 class _Prefetcher:
     """Single reader of ``data_q``: a bounded relay in front of the consumer.
 
@@ -197,7 +266,13 @@ class _Prefetcher:
     # data_q poll interval — bounds stop() latency, not throughput.
     _GET_POLL_S = 0.5
 
-    def __init__(self, data_q: mp.Queue, capacity: int) -> None:  # type: ignore[type-arg]
+    def __init__(
+        self,
+        data_q: mp.Queue,  # type: ignore[type-arg]
+        capacity: int,
+        *,
+        pin_device: int | None = None,
+    ) -> None:
         self._data_q = data_q
         self._capacity = capacity
         self._buf: deque[Any] = deque()
@@ -209,13 +284,34 @@ class _Prefetcher:
         if capacity > 0:
             self._thread = threading.Thread(
                 target=self._loop,
+                args=(pin_device,),
                 name="zephon-mtp-prefetch",
                 daemon=True,
             )
             self._thread.start()
 
-    def _loop(self) -> None:
+    def _loop(self, pin_device: int | None) -> None:
         _lower_thread_priority()
+        try:
+            if pin_device is not None:
+                import torch
+
+                torch.cuda.set_device(pin_device)
+            self._drain(pin_memory=pin_device is not None)
+        except BaseException:
+            # Device setup and pinning failures occupy their stream position,
+            # just like a producer failure. Teardown can discard them without ACK.
+            self._publish(
+                _ErrorSentinel(tb=f"Trainer prefetch thread:\n{traceback.format_exc()}")
+            )
+
+    def _publish(self, msg: Any) -> None:
+        with self._not_empty:
+            if not self._stop_evt.is_set():
+                self._buf.append(msg)
+                self._not_empty.notify()
+
+    def _drain(self, *, pin_memory: bool) -> None:
         while not self._stop_evt.is_set():
             with self._not_full:
                 while len(self._buf) >= self._capacity and not self._stop_evt.is_set():
@@ -233,9 +329,9 @@ class _Prefetcher:
                 msg, terminal = exc, True
             else:
                 terminal = isinstance(msg, (_StopSentinel, _ErrorSentinel))
-            with self._not_empty:
-                self._buf.append(msg)
-                self._not_empty.notify()
+                if pin_memory and not terminal and not is_sentinel(msg[0]):
+                    _pin_item(msg[0])
+            self._publish(msg)
             if terminal:
                 return
 
@@ -568,6 +664,12 @@ class MTPPipeline:
         import cloudpickle
 
         self._buffer_size = buffer_size
+        capacity = _prefetch_capacity(buffer_size) if prefetch is None else prefetch
+        pin_memory = pipeline._options.pin_memory
+        if pin_memory and capacity <= 0:
+            raise ValueError(
+                "pin_memory=True requires mtp_prefetch >= 1 (or None for auto)"
+            )
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
         # Use the engine's start method (RuntimeOptions.mp_context, default
@@ -626,8 +728,22 @@ class MTPPipeline:
         # All data_q reads go through the prefetcher (single reader).  With
         # capacity 0 it is a plain passthrough; otherwise a low-priority
         # thread pre-pops messages so __iter__ never blocks on IPC.
-        capacity = _prefetch_capacity(buffer_size) if prefetch is None else prefetch
-        self._prefetch = _Prefetcher(self._data_q, capacity)
+        try:
+            pin_device = None
+            if pin_memory:
+                # Resolve on the trainer thread, after the child has started so
+                # enabling pinning doesn't initialize CUDA ahead of a fork.
+                import torch
+
+                if not torch.cuda.is_available():
+                    raise RuntimeError(
+                        "pin_memory=True requires CUDA-enabled PyTorch and an available GPU"
+                    )
+                pin_device = torch.cuda.current_device()
+            self._prefetch = _Prefetcher(self._data_q, capacity, pin_device=pin_device)
+        except BaseException:
+            _shutdown_process(self._process, self._main_conn, self._data_q)
+            raise
 
         # multiprocessing.util.Finalize runs inside _exit_function's
         # _run_finalizers(0) — guaranteed BEFORE non-daemon children are

@@ -4,6 +4,7 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import multiprocessing as mp
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -1438,12 +1439,14 @@ class Pipeline(_RecordOps):
     def _iter_body(self) -> Generator[Any, None, None]:
         try:
             self._iterating = True
-            if self._options.mtp_mode:
-                import multiprocessing as _mp
-
-                if _mp.current_process().daemon:
-                    import warnings
-
+            if self._options.mtp_mode and not mp.current_process().daemon:
+                yield from self._iter_mtp()
+            else:
+                if self._options.pin_memory:
+                    raise ValueError(
+                        "pin_memory=True requires mtp_mode=True in a non-daemon process"
+                    )
+                if self._options.mtp_mode:
                     warnings.warn(
                         "[zephon] mtp_mode=True but running inside a daemon "
                         "process (e.g. PyTorch DataLoader worker). Falling back "
@@ -1452,10 +1455,6 @@ class Pipeline(_RecordOps):
                         RuntimeWarning,
                         stacklevel=2,
                     )
-                    yield from self._iter_inline()
-                else:
-                    yield from self._iter_mtp()
-            else:
                 yield from self._iter_inline()
         finally:
             self._iterating = False

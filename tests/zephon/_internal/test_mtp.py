@@ -10,7 +10,7 @@ import queue
 import threading
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 import cloudpickle
@@ -34,7 +34,13 @@ from zephon._internal.mtp import (
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
-from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
+from zephon.types import (
+    ContributorRef,
+    SampleBatch,
+    SampleCursor,
+    SampleMeta,
+    SampleRecord,
+)
 
 
 @pytest.mark.parametrize("finalize", [False, True])
@@ -213,6 +219,191 @@ class TestMTPBasic:
         batches = list(pipe)
         assert all(isinstance(b, SampleBatch) for b in batches)
         assert all(len(b) == 2 for b in batches)
+
+
+@pytest.mark.parametrize("mtp_mode, prefetch", [(False, 1), (True, 0)])
+def test_pin_memory_requires_prefetch_thread(mtp_mode: bool, prefetch: int) -> None:
+    pipe = _mk_pipe(mtp=mtp_mode, mtp_prefetch=prefetch, pin_memory=True)
+    with pytest.raises(ValueError, match="pin_memory=True requires mtp"):
+        next(iter(pipe))
+
+
+def test_pin_memory_rejects_daemon_fallback() -> None:
+    pipe = _mk_pipe(pin_memory=True)
+    with (
+        mock.patch(
+            "multiprocessing.current_process", return_value=mock.Mock(daemon=True)
+        ),
+        pytest.raises(ValueError, match="non-daemon"),
+    ):
+        next(iter(pipe))
+
+
+def test_pin_memory_requires_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    before = set(multiprocessing.active_children())
+    with pytest.raises(RuntimeError, match="pin_memory=True requires CUDA"):
+        next(iter(_mk_pipe(pin_memory=True)))
+    assert set(multiprocessing.active_children()) <= before
+
+
+def test_pin_nested_batch_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+
+    class Pair(NamedTuple):
+        tensor: Any
+        other: Any
+
+    class Custom:
+        def pin_memory(self) -> str:
+            return "pinned"
+
+    class Opaque(dict):
+        pass
+
+    src = torch.arange(6).reshape(2, 3).T
+    other = torch.empty(0, device="meta")
+    copy = src.clone()
+    pin = mock.Mock(return_value=copy)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin)
+    meta = SampleMeta((0, 0, 0), 0, 0, tags={"skip": src})
+    opaque = Opaque(tensor=src)
+    ids = [1, 2, 3]
+    first = SampleRecord(
+        meta,
+        {
+            "pair": [1, Pair(src, other), 2],
+            "custom": Custom(),
+            "opaque": opaque,
+            "missing": None,
+            "ids": ids,
+        },
+    )
+    second = SampleRecord(meta, src)
+    batch = SampleBatch((first, second))
+    mtp._pin_item(batch)
+    assert batch.records == (first, second)
+    assert first.meta.tags["skip"] is src
+    assert type(first.payload["pair"][1]) is Pair
+    assert first.payload["pair"][1].tensor is second.payload is copy
+    assert first.payload["pair"][1].other is other
+    assert first.payload["custom"] == "pinned"
+    assert list(first.payload) == ["pair", "custom", "opaque", "missing", "ids"]
+    assert first.payload["opaque"] is opaque and opaque["tensor"] is src
+    assert first.payload["missing"] is None
+    assert first.payload["ids"] is ids
+    pin.assert_called_once()
+
+
+def test_pin_copies_only_changed_plain_containers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import OrderedDict
+
+    torch = pytest.importorskip("torch")
+    tensor = torch.zeros(1)
+    pinned = tensor.clone()
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pinned)
+    unchanged = {"ids": [1, 2], "label": "cat"}
+    nested = [unchanged, (tensor,)]
+    payload = OrderedDict(samples=nested)
+    # The original container is also visible through the transport metadata.
+    record = SampleRecord(
+        SampleMeta((0, 0, 0), 0, 0, tags={"samples": nested}), payload
+    )
+    mtp._pin_item(record)
+    assert type(record.payload) is OrderedDict
+    assert record.payload["samples"] is not nested
+    assert record.payload["samples"][0] is unchanged
+    assert type(record.payload["samples"][1]) is tuple
+    assert record.payload["samples"][1][0] is pinned
+    assert record.meta.tags["samples"][1][0] is tensor
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_prefetch_pin_error_preserves_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, shuffle: bool
+) -> None:
+    torch = pytest.importorskip("torch")
+    trainer_thread = threading.current_thread()
+    configured: list[threading.Thread] = []
+    failed = threading.Event()
+
+    def current_device() -> int:
+        assert threading.current_thread() is trainer_thread
+        return 3
+
+    def set_device(index: int) -> None:
+        assert index == 3
+        assert threading.current_thread() is not trainer_thread
+        configured.append(threading.current_thread())
+
+    calls = 0
+
+    def pin(item: Any) -> None:
+        nonlocal calls
+        assert configured == [threading.current_thread()]
+        calls += 1
+        if calls == 2:
+            failed.set()
+            raise RuntimeError("test pin failure")
+
+    def pipeline(*, pin_memory: bool = False) -> PublicPipeline:
+        pipe = _mk_pipe(n_rows=8, chunk_size=4, pin_memory=pin_memory, mtp_prefetch=2)
+        return pipe.shuffle(buffer_size=3, seed=42) if shuffle else pipe
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", current_device)
+    monkeypatch.setattr(torch.cuda, "set_device", set_device)
+    monkeypatch.setattr(mtp, "_pin_item", pin)
+    baseline = [r.payload for r in pipeline()]
+    pipe = pipeline(pin_memory=True)
+    it = iter(pipe)
+    try:
+        assert next(it).payload == baseline[0]
+        assert failed.wait(timeout=5)
+        checkpoint = pipe.checkpoint()
+        with pytest.raises(RuntimeError, match="test pin failure"):
+            next(it)
+    finally:
+        it.close()
+
+    resumed = pipeline()
+    resumed.restore(checkpoint)
+    assert [r.payload for r in resumed] == baseline[1:]
+
+
+def test_cuda_pins_received_shared_tensor(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA GPU")
+
+    # Prefer a non-default device on multi-GPU hosts.
+    device = torch.cuda.device_count() - 1
+    src = torch.arange(12).reshape(3, 4).T
+    pin_item = mtp._pin_item
+
+    def check_received(item: SampleRecord) -> None:
+        received = item.payload["tensor"]
+        assert received.is_shared() and not received.is_pinned()
+        assert torch.cuda.current_device() == device
+        pin_item(item)
+        assert received.data_ptr() != item.payload["tensor"].data_ptr()
+        assert not received.is_pinned()
+
+    monkeypatch.setattr(mtp, "_pin_item", check_received)
+    pipe = _mk_pipe(n_rows=2, pin_memory=True).map_transform(
+        lambda _: {"tensor": src}, placement="local"
+    )
+    with torch.cuda.device(device):
+        records = list(pipe)
+        assert len(records) == 2
+        for record in records:
+            pinned = record.payload["tensor"]
+            assert pinned.is_pinned()
+            torch.testing.assert_close(pinned.to(device, non_blocking=True).cpu(), src)
+            assert pinned.stride() == src.stride()
 
 
 class TestMTPEarlyBreak:
