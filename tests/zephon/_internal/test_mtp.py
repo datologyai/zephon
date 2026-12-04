@@ -184,21 +184,6 @@ def _mk_pipe(
     )
 
 
-@pytest.mark.parametrize("worker_ctx", ["fork", "forkserver"])
-def test_spawn_mtp_starts_operator_in_requested_context(worker_ctx: str) -> None:
-    if worker_ctx not in multiprocessing.get_all_start_methods():
-        pytest.skip(f"{worker_ctx} unavailable")
-    pipe = _mk_pipe(
-        n_rows=1,
-        chunk_size=1,
-        runner="process",
-        mtp_mp_context="spawn",
-        mp_context=worker_ctx,
-    )
-    pipe.map_transform(lambda _: {"method": multiprocessing.get_start_method()})
-    assert [r.payload["method"] for r in pipe] == [worker_ctx]
-
-
 class TestMTPBasic:
     """MTP mode produces same output as inline mode."""
 

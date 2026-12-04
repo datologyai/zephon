@@ -158,12 +158,3 @@ format or shape.
 
 These options apply to worker outputs. The final queue
 to the training process (MTP) is configured separately.
-
-### Multiprocessing start methods
-
-Set `mp_context` to choose the start method for operator workers and token
-calibration. MTP uses the same setting by default. Set `mtp_mp_context` to
-override the start method for the process that hosts the engine. For example,
-on Linux, `pipeline.options(mtp_mode=True, mtp_mp_context="spawn", mp_context="fork")`
-starts a fresh MTP interpreter and forks operator workers from that interpreter.
-Both settings accept a multiprocessing context object or a start-method name.
