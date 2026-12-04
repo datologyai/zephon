@@ -9,6 +9,10 @@ before it starts. The guide covers these in
 Runtime options
 ---------------
 
+Set ``mp_context`` to choose the start method for operator workers and token
+calibration. MTP inherits this setting by default. Set ``mtp_mp_context``
+to choose a different start method for the process that runs the pipeline.
+
 .. automodule:: zephon.options
    :members:
    :show-inheritance:
