@@ -356,7 +356,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">TypeVar</span><span class="p">,</span> <span class="n">Union</span><span class="p">,</span> <span class="n">cast</span><span class="p">,</span> <span class="n">overload</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Self</span><span class="p">,</span> <span class="n">TypeVar</span><span class="p">,</span> <span class="n">Union</span><span class="p">,</span> <span class="n">cast</span><span class="p">,</span> <span class="n">overload</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.functional_op</span><span class="w"> </span><span class="kn">import</span> <span class="n">_FunctionalOp</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.decode_text</span><span class="w"> </span><span class="kn">import</span> <span class="n">DecodeText</span>
@@ -375,9 +375,6 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.traits</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpTraits</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SamplePayload</span><span class="p">,</span> <span class="n">SampleRecord</span>
-
-<span class="c1"># Self type for builder methods shared by Pipeline and Branch</span>
-<span class="n">_RecordOpsT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_RecordOpsT"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="s2">"_RecordOps"</span><span class="p">)</span>
 
 <span class="c1"># TypeVar for Pipeline methods that mutate the graph or cached plan state</span>
 <span class="n">_PipelineMethod</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_PipelineMethod"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span>
@@ -423,9 +420,7 @@
         <span class="k">raise</span> <span class="ne">NotImplementedError</span>
 
     <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">decode_text</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">decode_text</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"decode_text"</span><span class="p">,</span>
             <span class="n">DecodeText</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">),</span>
@@ -436,13 +431,13 @@
 
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">map_transform</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">transform_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">SamplePayload</span><span class="p">],</span> <span class="n">SamplePayload</span> <span class="o">|</span> <span class="kc">None</span><span class="p">],</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">drop_none</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Add a map-style transformation operator.</span>
 
 <span class="sd">        Applies a user-provided transformation function to each sample's payload.</span>
@@ -474,17 +469,17 @@
 
     <span class="nd">@overload</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
         <span class="o">/</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">name</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span> <span class="o">...</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span> <span class="o">...</span>
 
     <span class="nd">@overload</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
         <span class="o">/</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
@@ -500,11 +495,11 @@
         <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span> <span class="o">...</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span> <span class="o">...</span>
 
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">name_or_op</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BaseOp</span><span class="p">],</span>
         <span class="o">/</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
@@ -521,7 +516,7 @@
         <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">requires_serial_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">preserves_records</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Append a custom operator — two forms.</span>
 
 <span class="sd">        **Instance form**: ``pipe.add_op(op, name=..., placement=...)``.</span>
@@ -753,7 +748,7 @@
 
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">tokenize</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
@@ -773,7 +768,7 @@
         <span class="n">eos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Tokenize a text field.</span>
 
 <span class="sd">        Array outputs preserve the dtype supplied by the tokenizer, which may be</span>
@@ -804,12 +799,12 @@
 
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">expand_chat</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"messages"</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Emit one conversation prefix per user query containing an assistant.</span>
 
 <span class="sd">        Each prefix ends before the next user, or at the end of the input.</span>
@@ -840,7 +835,7 @@
 
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">tokenize_chat</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">:</span> <span class="n">_RecordOpsT</span><span class="p">,</span>
+        <span class="bp">self</span><span class="p">,</span>
         <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
@@ -863,7 +858,7 @@
         <span class="n">preserve_upstream_payload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_RecordOpsT</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Tokenize each conversation into token IDs and a loss mask.</span>
 
 <span class="sd">        Reads role/content messages from ``field`` (default: ``messages``).</span>

@@ -378,11 +378,10 @@ and stored. You can think of Vortex as a modern Parquet with fast random access.
 read more about the Vortex format’s structure in the
 <a class="reference external" href="https://docs.vortex.dev/">project’s documentation</a>.</p>
 <p id="preparing-vortex-shards"><strong>Preparing Vortex shards.</strong> To use the Vortex format with Zephon, install the project
-with the <code class="docutils literal notranslate"><span class="pre">vortex</span></code> extra which includes the <code class="docutils literal notranslate"><span class="pre">vortex-data</span></code> dependency (note that Vortex
-requires Python &gt;= 3.11):</p>
+with the <code class="docutils literal notranslate"><span class="pre">vortex</span></code> extra which includes the <code class="docutils literal notranslate"><span class="pre">vortex-data</span></code> dependency:</p>
 <div class="literal-block-wrapper docutils container" id="id1">
 <div class="code-block-caption"><span class="caption-text">examples/guide/datasets/vortex_install.sh</span><a class="headerlink" href="#id1" title="Link to this code">¶</a></div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Zephon with the vortex extra (needs Python 3.11 or newer).</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Zephon with the vortex extra.</span>
 
 pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"zephon[vortex]"</span>
 </pre></div>
