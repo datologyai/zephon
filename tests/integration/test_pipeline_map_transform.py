@@ -1,15 +1,19 @@
 # Copyright 2025 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Integration tests for MapTransform and MapBatchTransform operators in pipeline context."""
+"""Integration tests for pipeline mapping and terminal batch collation."""
 
 import json
+import multiprocessing
+import os
 from pathlib import Path
 
 import pytest
 
+from tests.helpers.work import make_inmem_dataset
 from zephon import Pipeline as PublicPipeline
 from zephon.io import Dataset
+from zephon.types import SampleBatch, SampleRecord
 from zephon.work import MixtureSpec, StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
@@ -412,8 +416,6 @@ def test_pipeline_map_batch_after_batch(tmp_path: Path) -> None:
     )
     jsonl_dataset = Dataset.from_path("demo", str(tmp_path))
 
-    from zephon.types import SampleBatch, SampleRecord
-
     def transform_batch(batch: SampleBatch) -> SampleBatch:
         new_records = []
         for record in batch.records:
@@ -450,3 +452,90 @@ def test_pipeline_map_batch_after_batch(tmp_path: Path) -> None:
                 assert "SAMPLE" in payload.get("text", "")
     finally:
         iterator.close()
+
+
+def _token_batches(context: str | None) -> PublicPipeline:
+    data = make_inmem_dataset("tokens", [{"ids": [i, i + 1]} for i in range(9)])
+    work = StaticMixtureWorkSource(
+        [data],
+        {data.name: 1.0},
+        chunk_size=3,
+        shuffle_shards=False,
+        shuffle_within_shard=False,
+    )
+    return (
+        PublicPipeline(work)
+        .batch(2, drop_last=False)
+        .options(
+            runner="inline",
+            mtp_mode=context is not None,
+            mp_context=context,
+            canonical_replicas=1,
+            prefetch_batches=2,
+            mtp_buffer=2,
+            mtp_prefetch=2,
+        )
+    )
+
+
+@pytest.mark.parametrize("context", [None, "spawn"])
+def test_training_collation_matches_manual_conversion(context: str | None) -> None:
+    options = dict(tokens_field="ids", return_labels=True, dtype=None)
+    expected = [batch.to_training(**options) for batch in _token_batches(None)]
+    assert len(expected) > 1
+    assert list(_token_batches(context).collate(**options)) == expected
+
+
+@pytest.mark.parametrize("context", [None, *multiprocessing.get_all_start_methods()])
+def test_collation_failure_preserves_delivered_prefix(context: str | None) -> None:
+    def convert(batch: SampleBatch, *, fail_at: int | None) -> tuple[int, list[int]]:
+        values = [record.payload["ids"][0] for record in batch.records]
+        if fail_at in values:
+            raise ValueError("bad training batch")
+        return os.getpid(), values
+
+    batches = [
+        values for _, values in _token_batches(None).collate(convert, fail_at=None)
+    ]
+    failing = _token_batches(context).collate(convert, fail_at=batches[1][0])
+    iterator = iter(failing)
+    try:
+        pid, first = next(iterator)
+        assert (pid == os.getpid()) == (context is None)
+        assert first == batches[0]
+        # A checkpoint must still work while failure on the next batch may
+        # already be queued in the engine.
+        failing.checkpoint()
+        with pytest.raises((ValueError, RuntimeError), match="bad training batch"):
+            next(iterator)
+        checkpoint = failing.checkpoint()
+    finally:
+        failing.close()
+    resumed = _token_batches(context).collate(convert, fail_at=None)
+    resumed.restore(checkpoint)
+    assert [values for _, values in resumed] == batches[1:]
+
+
+@pytest.mark.parametrize("context", [None, "spawn"])
+def test_collation_delivers_control_looking_values(context: str | None) -> None:
+    def convert(batch: SampleBatch) -> SampleRecord | None:
+        record = batch.records[0]
+        if record.payload["ids"][0] == 0:
+            return None
+        return SampleRecord(meta=record.meta.with_tombstone(), payload=None)
+
+    expected_count = sum(1 for _ in _token_batches(None))
+    first, *rest = _token_batches(context).collate(convert)
+    assert first is None
+    assert len(rest) == expected_count - 1
+    assert all(record.meta.tombstone for record in rest)
+
+
+def test_default_collation_delivers_training_tensors_from_engine() -> None:
+    torch = pytest.importorskip("torch")
+    expected = [batch.to_training()["input_ids"] for batch in _token_batches(None)]
+    actual = list(_token_batches("spawn").collate())
+    assert len(actual) == len(expected)
+    for mapping, inputs in zip(actual, expected):
+        torch.testing.assert_close(mapping["input_ids"], inputs)
+        assert "labels" not in mapping

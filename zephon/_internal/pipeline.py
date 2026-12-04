@@ -4,9 +4,11 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import inspect
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -180,6 +182,8 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
 
 class Pipeline(_RecordOps):
     """Fluent builder that compiles user ops into an executable pipeline."""
+
+    _collate_fn: Callable[[SampleBatch], Any] | None = None
 
     def __init__(self, work_source: WorkSource) -> None:
         self.ws = work_source
@@ -807,6 +811,53 @@ class Pipeline(_RecordOps):
         self._attach("batch", op, placement=placement, parallelism=None)
         return self
 
+    def collate(
+        self,
+        fn: Callable[..., Any] = SampleBatch.to_training,
+        /,
+        **kwargs: Any,
+    ) -> "Pipeline":
+        """Yield one consumer value per batch, in stream order.
+
+        Call after batching and any batch transforms, before iteration. By
+        default, keyword arguments go directly to SampleBatch.to_training().
+        A custom callable receives the original SampleBatch and those keywords.
+        It must be deterministic for replay and leave the source records intact.
+
+        With MTP the engine process collates before transport, so the callable
+        must serialize with the pipeline and its CPU results must support IPC.
+        Inline iteration calls it in the consumer. Prefetched batches can be
+        collated again after restore; keep external side effects out of fn.
+
+        Example:
+            >>> pipeline.batch(8).collate(return_labels=True)
+        """
+        if self._iterating or self._sp is not None:
+            raise RuntimeError("Configure collate() before starting iteration")
+        if self._collate_fn is not None:
+            raise ValueError("collate() can only be called once per pipeline")
+        if self._find_op(Batch) is None:
+            raise ValueError("collate() requires a preceding batch() operator")
+        collator = partial(fn, **kwargs)
+        # Catch misspelled keywords before starting workers. Some extension
+        # callables do not expose a signature and validate their own arguments.
+        try:
+            signature = inspect.signature(fn, follow_wrapped=False)
+        except (TypeError, ValueError):
+            pass
+        else:
+            signature.bind(object(), **kwargs)
+        self._collate_fn = collator
+        return self
+
+    def _collate_batch(self, item: StreamItem) -> Any:
+        if not isinstance(item, SampleBatch):
+            raise TypeError(
+                "collate() requires the pipeline to emit SampleBatch objects"
+            )
+        assert self._collate_fn is not None
+        return self._collate_fn(item)
+
     def _resolve_pack_groups(
         self,
         homogeneity: Literal["none", "group", "full"],
@@ -1140,6 +1191,10 @@ class Pipeline(_RecordOps):
 
     def _invalidate_plan(self) -> None:
         """Invalidate cached plan and derived state when the graph is mutated."""
+        if self._collate_fn is not None:
+            raise ValueError(
+                "collate() is terminal; finish configuring the graph before calling it"
+            )
         self._plan = None
         self._runtime_spec = None
         self._validated = False
@@ -1565,27 +1620,30 @@ class Pipeline(_RecordOps):
                 sp.close()
                 self._sp = None
 
-    def _yield_while_notifying(
-        self, source: Iterable[StreamItem]
-    ) -> Iterator[StreamItem]:
-        """Wrap an iterable that yields stream elements, notifying the engine.
-
-        Uses the shared ``_notify_item`` helper (also called by the subprocess
-        ACK path) so the bookkeeping logic is never duplicated.
-        """
-        from zephon._internal.notify import _notify_item, is_sentinel, is_tombstone
+    def _yield_while_notifying(self, source: Iterable[StreamItem]) -> Iterator[Any]:
+        """Convert data before committing its delivery; controls stay internal."""
+        from zephon._internal.notify import (
+            _apply_notify_args,
+            _extract_notify_args,
+            _notify_item,
+            is_sentinel,
+            is_tombstone,
+        )
 
         engine = self._engine
         assert engine is not None
         assert self._plan is not None
         use_monotone = self._plan.preserves_cursor_order
         for item in source:
-            sentinel = is_sentinel(item)
-            # Only data and tombstones have real offsets; flush and EOD have dummy cursors.
-            if not sentinel or is_tombstone(item):
-                _notify_item(engine, item, use_monotone)
-            if not sentinel:
-                yield item
+            if is_sentinel(item):
+                if is_tombstone(item):
+                    _notify_item(engine, item, use_monotone)
+                continue
+            notify = _extract_notify_args(item, use_monotone)
+            if self._collate_fn is not None:
+                item = self._collate_batch(item)
+            _apply_notify_args(engine, notify)
+            yield item
 
         # After drain, flush cursor-pinned chunks.  During iteration,
         # notify() pins the record_cursor's chunk to keep it in inflight

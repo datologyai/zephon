@@ -647,3 +647,18 @@ def test_branch_invalidates_the_cached_plan() -> None:
     pipe.branch(_route, {"text": lambda b: b})
 
     assert pipe._plan is None
+
+
+def test_collate_requires_batch_and_is_terminal() -> None:
+    pipe = Pipeline(FakeIndexableWorkSource(make_inmem_dataset("tiny", [{"x": 1}])))
+    with pytest.raises(ValueError, match="preceding batch"):
+        pipe.collate()
+    pipe.batch(2).map_batch(lambda batch: batch)
+    with pytest.raises(TypeError, match="return_lables"):
+        pipe.collate(return_lables=True)
+    pipe.collate()
+    with pytest.raises(ValueError, match="only be called once"):
+        pipe.collate()
+    with pytest.raises(ValueError, match="terminal"):
+        pipe.map_batch(lambda batch: batch)
+    assert pipe.options(mtp_prefetch=1) is pipe
