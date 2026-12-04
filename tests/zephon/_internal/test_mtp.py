@@ -296,6 +296,31 @@ def test_pin_nested_batch_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
     pin.assert_called_once()
 
 
+def test_pin_copies_only_changed_plain_containers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import OrderedDict
+
+    torch = pytest.importorskip("torch")
+    tensor = torch.zeros(1)
+    pinned = tensor.clone()
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pinned)
+    unchanged = {"ids": [1, 2], "label": "cat"}
+    nested = [unchanged, (tensor,)]
+    payload = OrderedDict(samples=nested)
+    # The original container is also visible through the transport metadata.
+    record = SampleRecord(
+        SampleMeta((0, 0, 0), 0, 0, tags={"samples": nested}), payload
+    )
+    mtp._pin_item(record)
+    assert type(record.payload) is OrderedDict
+    assert record.payload["samples"] is not nested
+    assert record.payload["samples"][0] is unchanged
+    assert type(record.payload["samples"][1]) is tuple
+    assert record.payload["samples"][1][0] is pinned
+    assert record.meta.tags["samples"][1][0] is tensor
+
+
 @pytest.mark.parametrize("shuffle", [False, True])
 def test_prefetch_pin_error_preserves_checkpoint(
     monkeypatch: pytest.MonkeyPatch, shuffle: bool

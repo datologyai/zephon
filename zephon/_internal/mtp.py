@@ -94,7 +94,7 @@ from zephon._internal.utils.ipc import (
 from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
-from zephon.types import SampleBatch, SamplePayload, StreamItem
+from zephon.types import SampleBatch, StreamItem
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -182,36 +182,68 @@ def _lower_thread_priority() -> None:
 _SCALAR_TYPES = frozenset({int, bool, float, complex, str, bytes, type(None)})
 
 
-def _is_scalar_sequence(value: Any) -> bool:
-    """Keep token IDs and similar scalar sequences out of the flattened tree."""
-    return type(value) in (list, tuple) and all(type(v) in _SCALAR_TYPES for v in value)
+class _PayloadPinner:
+    """Pin one received item, reusing copies across records in the batch."""
+
+    def __init__(self) -> None:
+        import torch
+
+        self._tensor_type = torch.Tensor
+        self._pinned: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def pin(self, value: Any) -> Any:
+        kind = type(value)
+        if kind is dict:
+            children = value.items()
+        elif kind is list or kind is tuple:
+            # As in SHM input ownership, check *every* element's exact type.
+            # A tensor or a custom leaf can sit between two scalar token IDs.
+            if _SCALAR_TYPES.issuperset(map(type, value)):
+                return value
+            children = enumerate(value)
+        elif isinstance(value, self._tensor_type):
+            if not value.is_cpu:
+                return value
+            key = id(value)
+            entry = self._pinned.get(key)
+            if entry is None:
+                entry = self._pinned[key] = (value, value.pin_memory())
+            return entry[1]
+        elif kind in _SCALAR_TYPES:
+            return value
+        elif optree.tree_is_leaf(value):
+            hook = getattr(value, "pin_memory", None)
+            return hook() if callable(hook) else value
+        else:
+            # Let optree reconstruct named tuples and other registered nodes.
+            # Hand their ordinary containers back to the same fast path.
+            return optree.tree_map(self.pin, value, is_leaf=_is_plain_container)
+
+        # The received payload can share containers with metadata or opaque
+        # objects. Copy on the first replacement to preserve those references.
+        result = None
+        for key, child in children:
+            if type(child) in _SCALAR_TYPES:
+                continue
+            replacement = self.pin(child)
+            if replacement is not child:
+                if result is None:
+                    result = value.copy() if kind is dict else list(value)
+                result[key] = replacement
+        if result is None:
+            return value
+        return tuple(result) if kind is tuple else result
+
+
+def _is_plain_container(value: Any) -> bool:
+    return type(value) in (dict, list, tuple)
 
 
 def _pin_item(item: StreamItem) -> None:
     """Pin tensor leaves in the received payloads before exposing the item."""
-    import torch
-
-    # Repeated references to a tensor in one batch should share one pinned copy.
-    pinned: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
-
-    def pin_leaf(value: Any) -> Any:
-        if isinstance(value, torch.Tensor):
-            if value.device.type != "cpu":
-                return value
-            key = id(value)
-            if key not in pinned:
-                pinned[key] = (value, value.pin_memory())
-            return pinned[key][1]
-        pin = getattr(value, "pin_memory", None)
-        return pin() if callable(pin) else value
-
+    pinner = _PayloadPinner()
     for record in item.records if isinstance(item, SampleBatch) else (item,):
-        record.payload = cast(
-            SamplePayload,
-            optree.tree_map(
-                pin_leaf, cast(Any, record.payload), is_leaf=_is_scalar_sequence
-            ),
-        )
+        record.payload = pinner.pin(record.payload)
 
 
 class _Prefetcher:
