@@ -1080,6 +1080,7 @@ class Pipeline(_RecordOps):
                 payloads between processes or hosts (process and remote
                 stages) measure.
         """
+        self._check_configurable()
         mode = ExecutionTrackingMode.from_value(tracking)
         self._options.execution_tracking = mode
         if measure_bytes is not None:
