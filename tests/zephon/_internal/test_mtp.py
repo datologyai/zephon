@@ -1146,6 +1146,8 @@ def test_close_and_restore_before_consuming_warmed_pipeline() -> None:
         assert pipe.checkpoint() == ckpt
         with pytest.raises(RuntimeError, match="Close"):
             pipe.options(max_workers=2)
+        with pytest.raises(RuntimeError, match="Close"):
+            pipe.enable_observability()
         pipe.close()
         assert not second.is_alive()
         pipe.close()
