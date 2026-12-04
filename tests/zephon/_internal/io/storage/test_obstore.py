@@ -1,6 +1,7 @@
 """Tests for ObstoreBackend's shared behavior against a real obstore store."""
 
 import importlib.util
+import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -159,4 +160,14 @@ def test_missing_obstore_names_the_cloud_extra(backend_cls: type, schemes: str) 
 @pytest.mark.usefixtures("obstore_missing")
 def test_missing_obstore_fails_dataset_discovery_with_install_hint() -> None:
     with pytest.raises(ImportError, match=r"s3://.*zephon\[cloud\]"):
-        Dataset.from_path("web", "s3://example-bucket/web/")
+        len(Dataset.from_path("web", "s3://example-bucket/web/"))
+
+
+def test_metadata_request_records_obstore_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zephon._internal.utils import fork_safety
+
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+    monkeypatch.setattr(fork_safety, "_first_obstore_call", None)
+    backend = _MemoryBackend()
+    assert not backend.exists("mem://b/missing")
+    assert fork_safety._obstore_pid == os.getpid()

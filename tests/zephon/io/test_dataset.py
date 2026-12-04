@@ -144,8 +144,9 @@ def test_dataset_from_path_discovers_the_canonical_root(
     monkeypatch.setattr(RouterStorageBackend, "canonical_root", canonical_root)
     dataset = Dataset.from_path("pinned", "s3://bucket/alias", fmt="jsonl")
 
-    assert seen == [("s3://bucket/alias", "jsonl")]
+    assert seen == []
     assert dataset.path == "s3://bucket/pinned"
+    assert seen == [("s3://bucket/alias", "jsonl")]
     assert counts_dict(dataset) == {0: 2}
 
 
@@ -295,3 +296,32 @@ def test_index_payload_classified_by_data_file_suffix(
     from zephon.io.dataset import _classify_index_payload
 
     assert _classify_index_payload({"shards": [first_shard]}) == expected
+
+
+def test_unresolved_dataset_survives_pickle_and_retries_discovery(
+    tmp_path: Path,
+) -> None:
+    import pickle
+
+    root = tmp_path / "later"
+    dataset = Dataset.from_path("events", str(root))
+    assert str(root) in repr(dataset)
+    restored = pickle.loads(pickle.dumps(dataset))
+    with pytest.raises(FileNotFoundError):
+        len(restored)
+    root.mkdir()
+    (root / "0.jsonl").write_text('{"x":1}\n')
+    assert len(restored) == 1
+
+
+def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
+    import pickle
+
+    (tmp_path / "records.jsonl").write_text('{"x": 1}\n')
+    ds = Dataset.from_path("x", str(tmp_path))
+    assert len(ds) == 1
+    from dataclasses import replace
+
+    assert replace(ds, name="alias").path == ds.path
+    assert pickle.loads(pickle.dumps(ds)) == ds
+    assert Dataset.from_path("x", str(tmp_path)) == ds

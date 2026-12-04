@@ -446,3 +446,15 @@ def test_jsonl_emits_partial_final_chunk_xfail(tmp_path: Path) -> None:
     # And the last even (256) should be present.
     values = [v for _, v in out]
     assert 256 in values, "final remainder sample (256) should not be dropped"
+
+
+def test_pipeline_reads_dataset_created_after_configuration(tmp_path: Path) -> None:
+    root = tmp_path / "events"
+    dataset = Dataset.from_path("events", str(root))
+    source = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    pipeline = (
+        PublicPipeline(source).decode_text().options(runner="inline", mtp_mode=False)
+    )
+    root.mkdir()
+    (root / "0.jsonl").write_text('{"text":"ready"}\n')
+    assert [row.payload["text"] for row in pipeline] == ["ready"]

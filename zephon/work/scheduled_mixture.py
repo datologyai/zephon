@@ -436,6 +436,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         # validates and then publishes rounds and layout together; any other
         # layout is rejected.
         with _BIND_LOCK:
+            self._ensure_cursors()
             if self._compiled_for is not None:
                 if self._compiled_for != layout:
                     raise RuntimeError(
@@ -674,6 +675,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     @property
     def total_samples(self) -> int | float:
         """``float("inf")`` when unbounded; otherwise undefined for a schedule."""
+        self._ensure_cursors()
         if self._total_samples is None or not self._repeat_covers_remaining_schedule():
             raise RuntimeError(
                 "total_samples is unavailable for a scheduled work source: its "

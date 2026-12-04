@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import threading
 import urllib.parse
+from _thread import LockType
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,7 +47,49 @@ from zephon.io.memory import InMemoryShard
 
 
 @dataclass(frozen=True)
-class Dataset:
+class _DatasetMetadata:
+    backend: Mapping[str, object]
+    path: str | None
+    handle: _ShardCatalogHandle | None = field(default=None, compare=False)
+    ids: np.ndarray | None = field(default=None, compare=False, repr=False)
+    counts: np.ndarray | None = field(default=None, compare=False, repr=False)
+
+
+class _DatasetDiscovery:
+    """Process-local discovery state behind the public descriptor fields."""
+
+    _source: tuple[str, str | None] | None = None
+    _metadata: _DatasetMetadata | None = None
+    _lock: LockType | None = None
+
+    def _resolve(self) -> _DatasetMetadata:
+        raise NotImplementedError
+
+    @property
+    def backend(self) -> Mapping[str, object]:
+        """Resolved backend configuration, discovering file-backed sources on demand."""
+        return self._resolve().backend
+
+    @property
+    def path(self) -> str | None:
+        """Resolved and version-pinned path for a file-backed source."""
+        return self._resolve().path
+
+    @property
+    def _catalog_handle(self) -> _ShardCatalogHandle | None:
+        return self._resolve().handle
+
+    @property
+    def _ids(self) -> np.ndarray | None:
+        return self._resolve().ids
+
+    @property
+    def _counts(self) -> np.ndarray | None:
+        return self._resolve().counts
+
+
+@dataclass(frozen=True, init=False, repr=False)
+class Dataset(_DatasetDiscovery):
     """Descriptor for a dataset with index and backend info.
 
     Instances are created via ``from_path`` (file-backed) or ``from_dict``
@@ -56,7 +100,7 @@ class Dataset:
     - ``path``: original filesystem path if file-backed, otherwise ``None``
 
     File-backed datasets also carry a few-KB handle to the node-local shard
-    catalog (set by ``from_path``); this is what travels in ctx, not
+    catalog after discovery; this is what travels in ctx, not
     ``shard_meta``.
 
     Shard counts are not stored as a mapping; read them via :meth:`ids` /
@@ -72,22 +116,44 @@ class Dataset:
     to an internal shard store owned by the FetchOp.
     """
 
+    # field() leaves the inherited metadata properties in place while preserving
+    # the public dataclass layout, including equality, hash and dataclasses.replace.
     name: str
-    backend: Mapping[str, object]
-    path: str | None = None
-    # Node-local shard-catalog handle (file-backed datasets only); set by
-    # from_path(), not a constructor argument.
-    _catalog_handle: _ShardCatalogHandle | None = field(
-        default=None, compare=False, init=False
-    )
-    # _ids/_counts are constructor-seeded discovery output, not a cache: at
-    # planning time the catalog doesn't exist yet (preflight builds it once per
-    # node, later), so they are the only copy the driver can read. Pickling
-    # drops them: by spawn time the catalog exists, and attach() maps pages
-    # shared node-wide where pickled arrays would be a private copy per worker
-    # (in-memory datasets re-derive from the shipped shards). Reads stay uncached.
-    _ids: np.ndarray | None = field(default=None, compare=False, repr=False)
-    _counts: np.ndarray | None = field(default=None, compare=False, repr=False)
+    backend: Mapping[str, object] = field()
+    path: str | None = field()
+    _catalog_handle: _ShardCatalogHandle | None = field(init=False, compare=False)
+    _ids: np.ndarray | None = field(compare=False, repr=False)
+    _counts: np.ndarray | None = field(compare=False, repr=False)
+
+    def _resolve(self) -> _DatasetMetadata:
+        metadata = self._metadata
+        if metadata is None:
+            assert self._lock is not None
+            with self._lock:
+                metadata = self._metadata
+                if metadata is None:
+                    assert self._source is not None
+                    metadata = _discover(self.name, *self._source)
+                    object.__setattr__(self, "_metadata", metadata)
+        return metadata
+
+    def __repr__(self) -> str:
+        source = self._source[0] if self._source is not None else self.path
+        return f"Dataset(name={self.name!r}, path={source!r})"
+
+    def __init__(
+        self,
+        name: str,
+        backend: Mapping[str, object],
+        path: str | None = None,
+        _ids: np.ndarray | None = None,
+        _counts: np.ndarray | None = None,
+    ) -> None:
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "_lock", threading.Lock())
+        object.__setattr__(
+            self, "_metadata", _DatasetMetadata(backend, path, None, _ids, _counts)
+        )
 
     def _inmem_shards(self) -> Mapping[int, InMemoryShard]:
         shards = self.backend.get("shards")
@@ -99,7 +165,7 @@ class Dataset:
         if self._ids is not None:
             return self._ids
         if self._catalog_handle is not None:
-            return self._catalog_handle.attach().ids()
+            return self._catalog_handle.ensure_attached().ids()
         return _inmem_ids_counts(self._inmem_shards())[0]
 
     def counts(self) -> np.ndarray:
@@ -107,7 +173,7 @@ class Dataset:
         if self._counts is not None:
             return self._counts
         if self._catalog_handle is not None:
-            return self._catalog_handle.attach().num_rows()
+            return self._catalog_handle.ensure_attached().num_rows()
         return _inmem_ids_counts(self._inmem_shards())[1]
 
     def raw_bytes(self) -> np.ndarray:
@@ -137,13 +203,30 @@ class Dataset:
         return self.total()
 
     def __getstate__(self) -> dict[str, object]:
-        # Counts never travel — see the _ids/_counts field comment.
+        metadata = self._metadata
+        if metadata is None:
+            return {"name": self.name, "_source": self._source}
         return {
             "name": self.name,
-            "backend": self.backend,
-            "path": self.path,
-            "_catalog_handle": self._catalog_handle,
+            "backend": metadata.backend,
+            "path": metadata.path,
+            "_catalog_handle": metadata.handle,
         }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        object.__setattr__(self, "name", state["name"])
+        object.__setattr__(self, "_lock", threading.Lock())
+        if "_source" in state:
+            object.__setattr__(self, "_source", state["_source"])
+        else:
+            # The same representation as eager Dataset pickles from older releases.
+            object.__setattr__(
+                self,
+                "_metadata",
+                _DatasetMetadata(
+                    state["backend"], state.get("path"), state.get("_catalog_handle")
+                ),
+            )
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "Dataset":
         # Share, don't copy: a base-WorkSource deepcopy-clone must not duplicate
@@ -155,11 +238,9 @@ class Dataset:
     def from_path(cls, name: str, path: str, *, fmt: str | None = None) -> "Dataset":
         """Construct a file-backed dataset descriptor.
 
-        Performs a *count-only* discovery: it obtains ``shard_id`` + ``num_rows``
-        as small numpy arrays (the work source's input) without materializing the
-        per-shard ``shard_meta`` graph. The full columnar catalog is built once
-        per node later, by the Engine's ``finalize()`` (or lazily by the store
-        builder for Engine-less use).
+        Store the location without reading it. Pipeline startup (or the first
+        explicit metadata access, including len(dataset)) resolves and pins the
+        source. Missing paths and invalid formats are reported at that point.
 
         Args:
             name: Logical dataset name used in mixtures and debugging.
@@ -196,59 +277,15 @@ class Dataset:
           resolved commit, source and config.
 
         Returns:
-            Dataset: a descriptor populated with shard counts and a catalog
-            handle for later IO.
+            Dataset: a descriptor for later discovery.
 
-        Raises:
-            FileNotFoundError: if ``path`` does not exist.
-            ValueError: if ``path`` is not a directory or format unsupported.
+        Discovery raises FileNotFoundError for a missing path and ValueError for
+        an invalid dataset directory or unsupported format.
         """
-        url = urllib.parse.urlparse(path)
-        is_remote = bool(url.scheme)
-
-        root_path: Path | None = None
-        if not is_remote:
-            root_path = Path(path)
-            if not root_path.exists():
-                raise FileNotFoundError(f"Dataset path does not exist: {root_path}")
-            # A Lance manifest is the one file that names a dataset root: it
-            # pins a version.
-            if not root_path.is_dir() and not _is_lance_manifest(str(root_path)):
-                raise ValueError(f"Dataset path must be a directory: {root_path}")
-            root_path = root_path.resolve()
-            root_str = str(root_path)
-        else:
-            root_str = path.rstrip("/") or path
-
-        storage = _RouterStorageBackend()
-        root_str = storage.canonical_root(root_str, fmt=fmt)
-        kind = fmt
-        if kind is None:
-            kind = _auto_detect_format(storage, root_str, root_path)
-        if kind is None:
-            raise ValueError(f"Unsupported dataset format at path: {root_str}")
-
-        _ensure_builtin_formats(required={kind})
-        handler = _get_format(kind)
-        root_str = handler.resolve_root(root_str, storage)
-        ids, counts = _discover_counts(handler, root_str, storage)
-        # ids()/counts() hand these arrays out shared (the work-source cursor
-        # gathers from them in place); freeze them so an in-place edit fails loud.
-        ids.setflags(write=False)
-        counts.setflags(write=False)
-
-        backend = {"kind": kind, "path": root_str}
-        header = _DatasetHeader(name=name, root=root_str, format=kind, path=root_str)
-        handle = _ShardCatalogHandle(dataset=header)
-        dataset = cls(
-            name=name,
-            backend=backend,
-            path=root_str,
-            _ids=ids,
-            _counts=counts,
-        )
-        # Non-init private field: set on the frozen instance post-construction.
-        object.__setattr__(dataset, "_catalog_handle", handle)
+        # Anchor relative paths now so changing directory cannot change the dataset.
+        source = path if "://" in path else str(Path(path).absolute())
+        dataset = object.__new__(cls)
+        dataset.__setstate__({"name": name, "_source": (source, fmt)})
         return dataset
 
     @classmethod
@@ -258,6 +295,47 @@ class Dataset:
         backend: Mapping[str, object] = {"kind": "inmem", "shards": norm}
         ids, counts = _inmem_ids_counts(norm)
         return cls(name=name, backend=backend, path=None, _ids=ids, _counts=counts)
+
+
+def _discover(name: str, path: str, fmt: str | None) -> _DatasetMetadata:
+    url = urllib.parse.urlparse(path)
+    is_remote = bool(url.scheme)
+
+    root_path: Path | None = None
+    if not is_remote:
+        root_path = Path(path)
+        if not root_path.exists():
+            raise FileNotFoundError(f"Dataset path does not exist: {root_path}")
+        # A Lance manifest is the one file that names a dataset root: it
+        # pins a version.
+        if not root_path.is_dir() and not _is_lance_manifest(str(root_path)):
+            raise ValueError(f"Dataset path must be a directory: {root_path}")
+        root_path = root_path.resolve()
+        root_str = str(root_path)
+    else:
+        root_str = path.rstrip("/") or path
+
+    storage = _RouterStorageBackend()
+    root_str = storage.canonical_root(root_str, fmt=fmt)
+    kind = fmt
+    if kind is None:
+        kind = _auto_detect_format(storage, root_str, root_path)
+    if kind is None:
+        raise ValueError(f"Unsupported dataset format at path: {root_str}")
+
+    _ensure_builtin_formats(required={kind})
+    handler = _get_format(kind)
+    root_str = handler.resolve_root(root_str, storage)
+    ids, counts = _discover_counts(handler, root_str, storage)
+    # ids()/counts() hand these arrays out shared (the work-source cursor
+    # gathers from them in place); freeze them so an in-place edit fails loud.
+    ids.setflags(write=False)
+    counts.setflags(write=False)
+
+    backend = {"kind": kind, "path": root_str}
+    header = _DatasetHeader(name=name, root=root_str, format=kind, path=root_str)
+    handle = _ShardCatalogHandle(dataset=header)
+    return _DatasetMetadata(backend, root_str, handle, ids, counts)
 
 
 def _inmem_ids_counts(

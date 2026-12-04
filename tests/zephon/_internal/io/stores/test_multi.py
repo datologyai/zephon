@@ -203,10 +203,16 @@ def test_finalize_dataset_catalogs_skips_inmem() -> None:
     assert ds._catalog_handle is None
 
 
-def test_build_catalog_set_cross_checks_counts(tmp_path: Path) -> None:
+def test_build_catalog_set_cross_checks_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A discover_counts()/discover() divergence must fail loud, not mis-map."""
     ds = _mk_jsonl_dataset(tmp_path)
-    object.__setattr__(ds, "_counts", np.array([99, 99], dtype=np.int64))
+    monkeypatch.setattr(
+        JsonlFormat,
+        "discover_counts",
+        lambda *args: (np.array([0, 1]), np.array([99, 99])),
+    )
     with pytest.raises(RuntimeError, match="disagrees with count-only"):
         build_catalog_set({0: ds})
 

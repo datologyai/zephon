@@ -1304,3 +1304,22 @@ def test_prime_token_ratios_measure_callable_skips_replay(
     )
     assert ratios["b"].source == "measured"
     assert seen["pre_tokenize_replay"] is None
+
+
+def test_census_propagates_start_guard_instead_of_falling_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from multiprocessing.context import BaseContext
+
+    from zephon.io import StoreOptions
+
+    def reject(ctx: BaseContext) -> None:
+        assert ctx.get_start_method() == "spawn"
+        raise RuntimeError("unsafe start")
+
+    monkeypatch.setattr(token_estimation, "check_before_start", reject)
+    ds = make_inmem_dataset("tiny", 1, 1)
+    with pytest.raises(RuntimeError, match="unsafe start"):
+        token_estimation._run_census(
+            {0: ds}, StoreOptions(), TokenEstimation(), None, 0, "spawn"
+        )
