@@ -106,7 +106,8 @@ from zephon._internal.utils.shm_coalesce import (
 )
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.ops.base import BaseOp, OpContext, StageInfo
-from zephon.types import StreamItem
+from zephon.ops.children import tombstones_for_record
+from zephon.types import SampleRecord, StreamItem
 
 Q = TypeVar("Q")
 
@@ -1418,6 +1419,10 @@ class ProcessStageRunner(
                     self._exhaust_seq(state, seq, pid, exitcode)
                     continue
                 state.retry_counts[seq] = attempts
+            elif state.retry_counts.get(seq, 0) > self._max_worker_retries:
+                # Exhausted, and its result waits for the pump (see
+                # _exhaust_seq): running it again would kill another worker.
+                continue
             to_resubmit.append(seq)
 
         # Deterministic mode only: post a ``_RelaxSignal`` so the pump
@@ -1529,17 +1534,28 @@ class ProcessStageRunner(
         Non-deterministic mode: drop the sample silently (log loudly).
         Downstream ordering is not a contract, so consumers see a
         pipeline that simply skipped a poisoned sample. A branch op still
-        reports the dropped batch, as an empty result: the merge waits for
-        every piece of a slice.
+        reports the dropped batch, as a result that holds only tombstones
+        for the dropped records: the merge waits for every piece of a slice,
+        and the tombstones let the engine release the records' chunks.
         """
         if state.in_branch and not state.deterministic:
-            # The command stays pending, so the pump takes the empty result
-            # as the batch's first arrival before it can see the op idle.
+            # The command stays pending, so the pump takes this result as the
+            # batch's first arrival before it can see the op idle.
+            cmd = state.pending_commands.get(seq)
+            tombstones: list[StreamItem] = [
+                tombstone
+                for item in (cmd.batch if cmd is not None else [])
+                if isinstance(item, SampleRecord) and not item.meta.is_sentinel
+                for tombstone in tombstones_for_record(item)
+            ]
+            # Until the pump takes the result, the seq is still pending: a
+            # bystander when another worker dies, which must not run it again.
+            state.retry_counts[seq] = self._max_worker_retries + 1
             try:
                 state.result_queue.put(
                     RunnerResult(
                         seq=seq,
-                        payload=[],
+                        payload=tombstones,
                         wait_ns=0,
                         consumed_elements=0,
                         consumed_bytes=0,
@@ -2286,24 +2302,29 @@ class ProcessStageRunner(
                 # If queue is full, workers may be blocked on semaphores
                 # Try draining results to release semaphores
                 if state is not None and context is not None:
-                    try:
-                        # Drain a few results to release semaphores
-                        next_queue = self._next_queue_for(state)
-                        for _ in range(3):
-                            try:
-                                item = self._get_result(state)
-                                state.pump_timer.note("batches_completed")
-                                with state.pump_timer.measure("result_handle"):
-                                    self._handle_result(
-                                        state, item, next_queue, context
-                                    )
-                            except queue.Empty:
-                                break
-                        if context.stop_event.is_set():
-                            return
-                    except Exception:
-                        # If draining fails, continue retrying
-                        pass
+                    # Drain a few results to release semaphores
+                    next_queue = self._next_queue_for(state)
+                    for _ in range(3):
+                        try:
+                            item = self._get_result(state)
+                        except (
+                            queue.Empty,
+                            ValueError,
+                            OSError,
+                            EOFError,
+                            QueueTransportError,
+                        ):
+                            # Nothing to read, or the queue closed or broke:
+                            # keep retrying the put.
+                            break
+                        state.pump_timer.note("batches_completed")
+                        # A result that fails here, such as one the merge
+                        # rejects, propagates to the pump's error handler,
+                        # as it does from the pump's own drain.
+                        with state.pump_timer.measure("result_handle"):
+                            self._handle_result(state, item, next_queue, context)
+                    if context.stop_event.is_set():
+                        return
                 continue
         # Only reached when block_on_exhaustion=False
         print(

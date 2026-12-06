@@ -2891,6 +2891,54 @@ def test_process_runner_drops_open_groups_when_a_pump_raises(
     assert point.aggregator.open_groups == 0
 
 
+class _FullFor:
+    """A task queue that reports itself full for ``seconds``, then takes puts."""
+
+    def __init__(self, inner: Any, seconds: float) -> None:
+        self._inner = inner
+        self._until = time.monotonic() + seconds
+        self.full = 0
+
+    def put(self, item: Any, timeout: float | None = None) -> None:
+        if time.monotonic() < self._until:
+            self.full += 1
+            time.sleep(timeout or 0)
+            raise queue.Full
+        self._inner.put(item, timeout=timeout)
+
+
+@pytest.mark.timeout(60)
+def test_process_runner_fails_on_a_merge_error_met_while_a_task_queue_is_full(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The branch op's second batch finds its task queue full, so its pump
+    # drains results while it retries the put, and meets the op's first
+    # result there: a record that is none of its inputs. The merge error
+    # must fail the run from there too, and the open groups must be dropped.
+    runner = processes(
+        _branched_stage({"text": _Stray(), "chat": None}, u=_mark("u", max_batch=1))
+    )
+    (point,) = runner._points
+    text = point.ops["text"]
+    send = runner._send_command
+    full: list[_FullFor] = []
+
+    def send_command(queue_: Any, command: Any, **kwargs: Any) -> None:
+        if kwargs.get("state") is text and command.kind == "batch" and command.seq:
+            full.append(_FullFor(queue_, seconds=10))
+            queue_ = full[-1]
+        send(queue_, command, **kwargs)
+
+    monkeypatch.setattr(runner, "_send_command", send_command)
+
+    with pytest.raises(RuntimeError, match="branch ops must be record-local") as caught:
+        list(runner.run(iter(_branch_recs(["text", "text"]))))
+
+    assert full and full[0].full
+    assert "_send_command" in {entry.name for entry in caught.traceback}
+    assert point.aggregator.open_groups == 0
+
+
 @pytest.mark.timeout(60)
 def test_process_runner_holds_u_back_while_a_branch_op_holds_a_group(
     processes: MakeProcesses, tmp_path: Path
@@ -2945,7 +2993,14 @@ def test_process_runner_closes_cleanly_while_u_waits_for_room(
     contexts = _remember_contexts(runner, monkeypatch)
     stream = runner.run(iter(_branch_recs(["other", "held"] + ["other"] * 198)))
     first = next(stream)
-    time.sleep(0.5)  # U fills the window behind the held record.
+    # U fills the window behind the held record, then waits for room.
+    (point,) = runner._points
+    deadline = time.monotonic() + 30
+    while point.aggregator.open_groups < point.window() and (
+        time.monotonic() < deadline
+    ):
+        time.sleep(0.01)
+    assert point.aggregator.open_groups == point.window()
 
     closer = threading.Thread(target=stream.close)
     closer.start()
@@ -3044,7 +3099,8 @@ def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_o
 ) -> None:
     # Record 3 kills every worker of its branch op. Without determinism its
     # batch is dropped once its retries run out, as in a chain, and the
-    # branch op still reports it, so its group closes and the run goes on.
+    # branch op still reports it, with a tombstone for the record, so its
+    # group closes and the run goes on.
     stage = _branched_stage(
         {"text": MapTransform(_crash_on_three, max_batch=1), "chat": None},
         u=_mark("u", max_batch=1),
@@ -3055,10 +3111,12 @@ def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_o
 
     out = list(runner.run(iter(_branch_recs(kinds))))
 
-    assert sorted(_paths(out)) == [
+    assert sorted(_paths(r for r in out if not r.meta.tombstone)) == [
         (0, ("u", "text")),
         (1, ("u",)),
         (2, ("u", "text")),
         (4, ("u",)),
         (5, ("u", "text")),
     ]
+    # The dropped record becomes a tombstone, so its chunk can be released.
+    assert [r.meta.chunk_offset for r in out if r.meta.tombstone] == [3]
