@@ -46,7 +46,9 @@ EXPECTED_PUBLIC_MODULES = {
     "zephon.validation",
     "zephon.work",
     "zephon.work.base",
+    "zephon.work.curriculum",
     "zephon.work.mixture",
+    "zephon.work.scheduled_mixture",
     "zephon.work.static_mixture",
     "zephon.work.token_estimation",
 }
@@ -88,10 +90,16 @@ EXPECTED_ALL = {
     ],
     "zephon.work": [
         "ComponentOrder",
+        "ConstantSchedule",
         "MixtureReadConfig",
         "MixtureReadMode",
+        "MixtureSchedule",
         "MixtureSpec",
+        "PiecewiseConstantSchedule",
+        "PiecewiseLinearSchedule",
+        "ScheduledMixtureWorkSource",
         "StaticMixtureWorkSource",
+        "StepMixturePlan",
         "TokenEstimation",
         "WorkChunk",
         "WorkSource",
@@ -272,8 +280,18 @@ EXPECTED_ALL = {
         "WorkChunk",
         "WorkSource",
     ],
+    "zephon.work.curriculum": [
+        "ConstantSchedule",
+        "MixtureSchedule",
+        "PiecewiseConstantSchedule",
+        "PiecewiseLinearSchedule",
+        "StepMixturePlan",
+    ],
     "zephon.work.mixture": [
         "MixtureSpec",
+    ],
+    "zephon.work.scheduled_mixture": [
+        "ScheduledMixtureWorkSource",
     ],
     "zephon.work.static_mixture": [
         "ShuffleBlockSpec",

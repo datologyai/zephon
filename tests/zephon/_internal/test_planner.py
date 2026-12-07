@@ -140,6 +140,40 @@ def test_planner_marks_plan_non_cursor_order_when_any_op_reorders() -> None:
     assert plan.preserves_cursor_order is False
 
 
+class _RecordsOp(_OrderedOp):
+    def __init__(self, preserves_records: bool | None) -> None:
+        super().__init__()
+        self._preserves_records = preserves_records
+
+    def traits(self) -> OpTraits:
+        return OpTraits(
+            preserves_cursor_order=True, preserves_records=self._preserves_records
+        )
+
+
+@pytest.mark.parametrize(
+    "declared,preserves,changed,undeclared",
+    [
+        ((True, True), True, (), ()),
+        ((True, None), None, (), ("b",)),
+        ((None, False), False, ("b",), ("a",)),
+    ],
+)
+def test_planner_combines_preserves_records(
+    declared: tuple[bool | None, bool | None],
+    preserves: bool | None,
+    changed: tuple[str, ...],
+    undeclared: tuple[str, ...],
+) -> None:
+    g = Graph()
+    a = g.add("a", _RecordsOp(declared[0]))
+    g.add("b", _RecordsOp(declared[1]), a)
+    plan = Planner().make_plan(g)
+    assert plan.preserves_records is preserves
+    assert plan.records_changed_by == changed
+    assert plan.records_undeclared_by == undeclared
+
+
 def test_optraits_requires_preserves_cursor_order() -> None:
     """OpTraits enforces the trait declaration at construction time."""
     with pytest.raises(TypeError):

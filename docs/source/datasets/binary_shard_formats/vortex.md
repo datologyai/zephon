@@ -10,8 +10,7 @@ read more about the Vortex format's structure in the
 [project's documentation](https://docs.vortex.dev/).
 
 **Preparing Vortex shards.** To use the Vortex format with Zephon, install the project
-with the `vortex` extra which includes the `vortex-data` dependency (note that Vortex
-requires Python >= 3.11):
+with the `vortex` extra which includes the `vortex-data` dependency:
 
 ```{literalinclude} ../../../../examples/guide/datasets/vortex_install.sh
 :language: bash

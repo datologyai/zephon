@@ -1127,6 +1127,8 @@ class TokenizeChat(TokenizeBase):
             calibration_replayable=True,
             indexable=True,
             preserves_cursor_order=True,
+            # Degenerate, unsupervised, and content-loss samples are dropped.
+            preserves_records=False,
             parallelism=4,
         )
 

@@ -6,7 +6,7 @@
 import copy
 from abc import ABC
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Iterator, Mapping, MutableMapping, Sequence
 
 from zephon._internal.checkpoint import (
@@ -25,14 +25,14 @@ SourcedSampleId = tuple[SampleId, MixtureComponent]
 SamplesPerComponent = MutableMapping[MixtureComponent, list[SampleId]]
 
 
-class MixtureReadMode(str, Enum):
+class MixtureReadMode(StrEnum):
     """Supported sampling strategies when iterating over a ``WorkChunk``."""
 
     WEIGHTED_RANDOM = "weighted_random"
     WEIGHTED_ROUND_ROBIN = "weighted_round_robin"
 
 
-class ComponentOrder(str, Enum):
+class ComponentOrder(StrEnum):
     """How to traverse samples within an individual mixture component."""
 
     AS_IS = "as_is"
@@ -341,6 +341,10 @@ class WorkChunk:
                 f"computed={chunk._total_samples}"
             )
 
+        if ckpt.target_mixture is not None:
+            # The saved target is already normalized; normalizing it again can
+            # move it by an ulp and change which component wins a replay tie.
+            chunk.target_mixture = dict(ckpt.target_mixture)
         return chunk
 
 
@@ -473,6 +477,37 @@ class WorkSource(ABC):
         Used for deterministic resume validation. Default None.
         """
         return None
+
+    def _validate_execution(
+        self,
+        *,
+        deterministic: bool,
+        output_batch_size: int | None,
+        preserves_cursor_order: bool,
+        global_batch_size: int | None,
+        records_changed_by: tuple[str, ...],
+        records_undeclared_by: tuple[str, ...],
+    ) -> None:
+        """Reject a pipeline this source cannot run under.
+
+        The engine calls this for every pipeline, before binding the layout.
+        """
+        del deterministic, output_batch_size, preserves_cursor_order, global_batch_size
+        del records_changed_by, records_undeclared_by
+
+    def _bind_execution_layout(
+        self, *, canonical_replicas: int, global_batch_size: int | None
+    ) -> None:
+        """Bind configuration that depends on the resolved execution topology.
+
+        The engine calls this after validation and before it creates lane clones.
+        """
+        del canonical_replicas, global_batch_size
+
+    @property
+    def _has_schedule(self) -> bool:
+        """Whether a curriculum schedule drives this source's per-chunk mixture."""
+        return False
 
 
 __all__ = [

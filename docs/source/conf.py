@@ -145,3 +145,23 @@ intersphinx_mapping = {
 
 # Suppress warnings for missing references to optional dependencies
 nitpicky = False
+
+
+def _public_bases(bases: list[type]) -> list[type]:
+    public: list[type] = []
+    for base in bases:
+        if base.__name__.startswith("_"):
+            public.extend(_public_bases(list(base.__bases__)))
+        elif base not in public:
+            public.append(base)
+    return public
+
+
+def _hide_private_bases(app, name, obj, options, bases) -> None:
+    # Show a private implementation base, such as the machinery the mixture
+    # work sources share, as the public classes it builds on.
+    bases[:] = _public_bases(bases)
+
+
+def setup(app):
+    app.connect("autodoc-process-bases", _hide_private_bases)

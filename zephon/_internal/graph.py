@@ -146,6 +146,16 @@ class Plan:
     indexable: bool
     preserves_cursor_order: bool
     batch_size_hint: int | None = None
+    # Nodes whose preserves_records trait is False / None.
+    records_changed_by: tuple[str, ...] = ()
+    records_undeclared_by: tuple[str, ...] = ()
+
+    @property
+    def preserves_records(self) -> bool | None:
+        """Whether every op keeps each record exactly once; None if some op is silent."""
+        if self.records_changed_by:
+            return False
+        return None if self.records_undeclared_by else True
 
     # --- Deterministic identity helpers ---
     def _freeze(self, value: Any) -> Any:

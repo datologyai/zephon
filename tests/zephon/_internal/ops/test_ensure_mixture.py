@@ -3,7 +3,9 @@
 
 """Unit tests for the streaming EnsureMixture operator."""
 
+import itertools
 import logging
+import warnings
 from typing import Any
 
 import pytest
@@ -1717,6 +1719,45 @@ class TestEnsureMixtureOperator:
         # Explicit mixture override should be stored by name
         assert op._config.mixture_override == {"code": 0.3, "text": 0.7}
 
+    def test_mixture_override_with_curriculum_raises_in_setup(self) -> None:
+        op = EnsureMixture(mixture_override={"a": 1.0})
+        ctx = OpContext({"curriculum_active": True})
+
+        with pytest.raises(ValueError, match="curriculum"):
+            op.setup(ctx)
+
+    def test_mixture_override_with_curriculum_raises_in_accumulator(self) -> None:
+        # Workers build accumulators from a pickled op that never ran setup().
+        op = EnsureMixture(mixture_override={"a": 1.0})
+
+        with pytest.raises(ValueError, match="curriculum"):
+            op.accumulator(deterministic=True, ctx={"curriculum_active": True})
+
+    def test_mixture_override_without_curriculum_ok(self) -> None:
+        op = EnsureMixture(mixture_override={"a": 1.0})
+        ctx = OpContext(
+            {"curriculum_active": False, "get_component_id": lambda name: 0}
+        )
+
+        op.setup(ctx)
+
+        assert op._config.mixture_override_by_id == {0: 1.0}
+
+    def test_curriculum_without_override_ok(self) -> None:
+        op = EnsureMixture()
+        ctx = OpContext({"curriculum_active": True})
+        op.setup(ctx)
+
+        acc = op.accumulator(
+            deterministic=True,
+            ctx={
+                "curriculum_active": True,
+                "get_chunk_mixture": lambda lane, chunk: {0: 0.5, 1: 0.5},
+            },
+        )
+
+        assert isinstance(acc, EnsureMixtureAccumulator)
+
     def test_setup_with_context_services(self) -> None:
         """Test setup with context services from engine.
 
@@ -2666,3 +2707,127 @@ def test_bounded_mode_passes_balanced_stream_through() -> None:
     # SWRR is always happy on a balanced stream: everything emits, in order.
     assert len(out) == 16
     assert not acc.has_pending_data()
+
+
+def _switch_90_10_to_10_90(targets_change_by_design: bool) -> list[tuple[int, int]]:
+    """Emit chunk 0 at 90/10 then chunk 1 at 10/90; return (chunk, component)."""
+    targets = {0: {0: 0.9, 1: 0.1}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=200),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=targets_change_by_design,
+    )
+    ready = []
+    index = 0
+    for chunk, counts in ((0, {0: 90, 1: 10}), (1, {0: 10, 1: 90})):
+        # Each chunk arrives grouped by component, as a reordering op upstream
+        # could leave it.
+        records = []
+        for component_id, count in counts.items():
+            for _ in range(count):
+                records.append(_rec(index, component_id=component_id, chunk=chunk))
+                index += 1
+        ready.extend(acc.push_many(records))
+    ready.extend(acc.flush())
+    return [(r.meta.chunk_id, _get_component(r.meta)) for r in _flatten_ready(ready)]
+
+
+def _longest_run(components: list[int]) -> int:
+    return max(len(list(run)) for _, run in itertools.groupby(components))
+
+
+def test_scheduled_target_changes_apply_going_forward() -> None:
+    emitted = _switch_90_10_to_10_90(targets_change_by_design=True)
+    chunks = [chunk for chunk, _ in emitted]
+    # Chunk 0 finishes under its own target before chunk 1 starts.
+    assert chunks == sorted(chunks)
+    second = [component for chunk, component in emitted if chunk == 1]
+    # 10/90 interleaves one 0 per nine 1s instead of first repaying chunk 0's
+    # 80-record surplus with an unbroken run of 1s.
+    assert _longest_run(second) <= 10
+
+
+def test_unscheduled_targets_balance_over_the_whole_history() -> None:
+    # Per-chunk targets of a fixed mixture are noisy counts of one mixture, so
+    # they keep balancing against everything already emitted.
+    emitted = _switch_90_10_to_10_90(targets_change_by_design=False)
+    assert _longest_run([component for _, component in emitted]) > 50
+
+
+def _a_only_chunks(targets_change_by_design: bool) -> list[SampleRecord]:
+    """Ten one-record chunks of component 0 under a constant 50/50 target."""
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: {0: 0.5, 1: 0.5},
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=targets_change_by_design,
+    )
+    ready = []
+    for chunk in range(10):
+        # Component 1 was filtered out upstream.
+        ready.extend(acc.push_many([_rec(chunk, component_id=0, chunk=chunk)]))
+    ready.extend(acc.flush())
+    return _flatten_ready(ready)
+
+
+def test_unchanged_scheduled_target_buffers_like_a_fixed_target() -> None:
+    scheduled = _a_only_chunks(targets_change_by_design=True)
+    fixed = _a_only_chunks(targets_change_by_design=False)
+    assert [(r.meta.chunk_id, r.meta.tombstone) for r in scheduled] == [
+        (r.meta.chunk_id, r.meta.tombstone) for r in fixed
+    ]
+    assert sum(not r.meta.tombstone for r in scheduled) == 1
+
+
+def test_strict_mode_discards_leftovers_at_a_scheduled_target_change() -> None:
+    targets = {0: {0: 0.5, 1: 0.5}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    first = _flatten_ready(acc.push_many([_rec(i, component_id=0) for i in range(4)]))
+    assert sum(not r.meta.tombstone for r in first) == 1
+    # Chunk 1 changes the target: chunk 0's three surplus records are discarded,
+    # not emitted ahead of the new phase.
+    switch = _flatten_ready(acc.push_many([_rec(4, component_id=1, chunk=1)]))
+    assert [r.meta.tombstone for r in switch if r.meta.chunk_id == 0] == [True] * 3
+
+
+@pytest.mark.parametrize("one_call", [True, False], ids=["one-call", "split"])
+def test_a_target_change_emits_what_the_old_target_accepts(one_call: bool) -> None:
+    targets = {0: {0: 0.5, 1: 0.5}, 1: {0: 0.0, 1: 1.0}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=None),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    first = [_rec(0, component_id=0), _rec(1, component_id=1)]
+    second = [_rec(i, component_id=1, chunk=1) for i in range(2, 8)]
+    batches = [first + second] if one_call else [first, second]
+    out = [r for batch in batches for r in _flatten_ready(acc.push_many(batch))]
+    out += _flatten_ready(acc.flush())
+    assert sum(not r.meta.tombstone for r in out) == 8
+
+
+def test_scheduled_target_change_restarts_ratio_warmup() -> None:
+    targets = {0: {0: 0.9, 1: 0.1}, 1: {0: 0.1, 1: 0.9}}
+    acc = EnsureMixtureAccumulator(
+        _make_config(max_buffer_size=200, warn_tolerance=0.05, warn_warmup=100),
+        get_chunk_mixture=lambda lane_id, chunk_id: targets[chunk_id],
+        get_source_exhaustion=_ExhaustionContext(),
+        targets_change_by_design=True,
+    )
+    index = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for chunk, minority in ((0, 1), (1, 0)):
+            # Perfectly balanced at the chunk's own target: one minority record
+            # per nine of the majority.
+            for i in range(100):
+                component = minority if i % 10 == 9 else 1 - minority
+                acc.push_many([_rec(index, component_id=component, chunk=chunk)])
+                index += 1

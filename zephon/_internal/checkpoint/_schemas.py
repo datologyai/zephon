@@ -35,9 +35,17 @@ import types
 import typing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, TypeAlias, TypeVar, Union, cast, get_args, get_origin
-
-from typing_extensions import Self  # typing.Self is 3.11+; project supports 3.10
+from typing import (
+    Any,
+    ClassVar,
+    Self,
+    TypeAlias,
+    TypeVar,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 _V = TypeVar("_V")
 # Engine checkpoints write integer lane IDs; JSON restores supply string keys.
@@ -372,7 +380,7 @@ class WorkChunkStateV3(WorkChunkStateV2):
 # Component: StaticMixtureWorkSource
 # ---------------------------------------------------------------------------
 
-STATIC_MIXTURE_VERSION = 6
+STATIC_MIXTURE_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -837,6 +845,25 @@ class StaticMixtureStateV6(StaticMixtureStateV5):
     # Compatibility state, not a user knob: only the v5 -> v6 migration sets it.
     _legacy_repeat_skip_tail: bool
     version: int = 6
+
+
+@dataclass(frozen=True, kw_only=True)
+class StaticMixtureStateV7(StaticMixtureStateV6):
+    """Mixture checkpoint schema that records the schedule driving the weights.
+
+    ``schedule`` is the schedule's ``to_dict()`` for a
+    ``ScheduledMixtureWorkSource`` and ``None`` for a
+    ``StaticMixtureWorkSource``. Like the other configuration fields it is
+    stored verbatim; a restore rejects a work source built differently.
+    ``schedule_state`` is the schedule's progress, for schedules positioned in
+    estimated tokens; the work source validates it.
+    """
+
+    schedule: dict[str, Any] | None
+    schedule_state: dict[str, Any] | None
+    # v6 preserved survivor balances when the retiring dataset had zero debt.
+    _legacy_retirement_rounding: bool
+    version: int = 7
 
 
 # ---------------------------------------------------------------------------

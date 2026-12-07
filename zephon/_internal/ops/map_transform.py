@@ -28,6 +28,7 @@ class _BaseMapTransform(BaseOp):
         transform_fn: Callable,
         *,
         drop_none: bool = True,
+        preserves_records: bool | None,
         max_batch: int = 64,
         max_latency_ms: Optional[int] = 3,
     ) -> None:
@@ -37,11 +38,17 @@ class _BaseMapTransform(BaseOp):
             raise TypeError("transform_fn must be callable")
         self.transform_fn = transform_fn
         self.drop_none = drop_none
+        self._preserves_records = preserves_records
         self._max_batch = max_batch
         self._max_latency_ms = max_latency_ms
 
     def traits(self) -> OpTraits:
-        return OpTraits(indexable=True, preserves_cursor_order=True, parallelism=4)
+        return OpTraits(
+            indexable=True,
+            preserves_cursor_order=True,
+            preserves_records=self._preserves_records,
+            parallelism=4,
+        )
 
     def _tombstones_for(self, elem: SampleRecord | SampleBatch) -> list[SampleRecord]:
         """Emit tombstone records for every closing contributor in *elem*."""
@@ -100,6 +107,7 @@ class MapTransform(_BaseMapTransform):
             self,
             transform_fn,
             drop_none=drop_none,
+            preserves_records=not drop_none,
             max_batch=max_batch,
             max_latency_ms=max_latency_ms,
         )
@@ -188,13 +196,21 @@ class MapBatchTransform(_BaseMapTransform):
         transform_fn: Callable[[SampleBatch], SampleBatch | None],
         *,
         drop_none: bool = True,
+        preserves_records: bool | None = None,
         max_batch: int = 64,
         max_latency_ms: Optional[int] = 3,
     ) -> None:
+        # A batch callback can rewrite records freely, so only its author
+        # can promise that it keeps them; dropping a None batch would not.
+        if preserves_records and drop_none:
+            raise ValueError(
+                "map_batch(preserves_records=True) requires drop_none=False"
+            )
         _BaseMapTransform.__init__(
             self,
             transform_fn,
             drop_none=drop_none,
+            preserves_records=preserves_records,
             max_batch=max_batch,
             max_latency_ms=max_latency_ms,
         )

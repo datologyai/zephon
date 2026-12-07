@@ -37,6 +37,7 @@ class DelayById(BaseOp):
             calibration_replayable=True,
             indexable=True,
             preserves_cursor_order=True,
+            preserves_records=True,
             parallelism=8,
         )
 

@@ -8,12 +8,13 @@ import warnings
 from collections import Counter
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
 
 from tests.zephon.work.test_token_estimation import make_inmem_dataset
+from zephon._internal.checkpoint import StaticMixtureStateV6
 from zephon._internal.token_counting import TextTokenCountingSpec
 from zephon.io import Dataset, InMemoryShard
 from zephon.types import SampleId
@@ -4588,20 +4589,28 @@ def test_state_dict_writes_current_version_with_lane_assignment() -> None:
         ).clone_for_lane(0, canonical_replicas=2)
         _drain_chunks(ws, limit=3)
         state = ws.state_dict()
-        assert state["version"] == 6
+        assert state["version"] == 7
         assert state["lane_assignment"] == mode
 
 
-def test_permute_partitions_every_block() -> None:
-    # Each block of `canon` consecutive chunks hands every lane exactly one
-    # chunk — same load balance / exactly-once property as plain modulo.
+@pytest.mark.parametrize("mode", ["modulo", "permute"])
+@pytest.mark.parametrize("canon", [1, 3, 7, 16])
+def test_every_lane_gets_one_chunk_per_round(
+    mode: Literal["modulo", "permute"], canon: int
+) -> None:
+    # Schedules index by chunk round, which is each lane's chunk position only
+    # because every block of `canon` chunks hands each lane exactly one.
     ds = make_dataset("a", 50)
     ws = StaticMixtureWorkSource(
-        [ds], {"a": 1.0}, chunk_size=4, lane_assignment="permute"
-    ).clone_for_lane(0, canonical_replicas=16)
-    for block in range(50):
-        lanes = {ws._lane_for_chunk(block * 16 + slot) for slot in range(16)}
-        assert lanes == set(range(16))
+        [ds], {"a": 1.0}, chunk_size=4, lane_assignment=mode
+    ).clone_for_lane(0, canonical_replicas=canon)
+    assert isinstance(ws, StaticMixtureWorkSource)
+    position = [0] * canon
+    for g in range(50 * canon):
+        lane = ws._lane_for_chunk(g)
+        assert ws._chunk_round(g) == position[lane]
+        position[lane] += 1
+    assert position == [50] * canon
 
 
 def test_permute_deterministic_across_instances_and_lanes() -> None:
@@ -4740,7 +4749,7 @@ def test_permute_checkpoint_restore_matches_baseline(canonical_replicas: int) ->
         prefix = _drain_chunks(ws_save, limit=2)
         state = ws_save.state_dict()
         assert state["lane_assignment"] == "permute"
-        assert state["version"] == 6
+        assert state["version"] == 7
 
         ws_load = StaticMixtureWorkSource(**kwargs).clone_for_lane(
             lane, canonical_replicas=canonical_replicas
@@ -5283,7 +5292,7 @@ def test_token_mode_checkpoint_round_trip_is_bit_identical() -> None:
     for _ in range(7):
         lane.next_chunk()
     state = lane.state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
     assert state["allocation_mode"] == "token_aware"
     assert set(state["token_deficits"]) == {"short", "long"}
     assert set(state["token_ratios"]) == {"short", "long"}
@@ -5340,7 +5349,7 @@ def test_sample_checkpoint_into_token_mode_errors() -> None:
     ds = make_token_dataset("a", 10)
     sample_ws = StaticMixtureWorkSource([ds], {"a": 1.0}, chunk_size=16)
     state = sample_ws.clone_for_lane(0, canonical_replicas=1).state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
 
     token_lane = make_token_ws([ds], {"a": 1.0}, chunk_size=16).clone_for_lane(
         0, canonical_replicas=1
@@ -5353,7 +5362,7 @@ def test_sample_mode_state_carries_inert_token_fields() -> None:
     ds = make_token_dataset("a", 10)
     ws = StaticMixtureWorkSource([ds], {"a": 1.0}, chunk_size=16)
     state = ws.clone_for_lane(0, canonical_replicas=1).state_dict()
-    assert state["version"] == 6
+    assert state["version"] == 7
     assert state["allocation_mode"] == "accumulator"
     assert state["token_deficits"] is None
     assert state["token_ratios"] is None
@@ -5728,3 +5737,78 @@ def test_pre_v6_checkpoint_resumes_onto_its_original_stream(mode: str) -> None:
 
     assert resumed == golden["next"]
     assert restored.state_dict()["_legacy_repeat_skip_tail"] is True
+
+
+@pytest.mark.parametrize(
+    ("fixture", "c_size", "weights", "chunk_size"),
+    [
+        pytest.param(
+            "golden_static_mixture_v6.json", 1, (1, 2, 2), 1, id="after-nonzero-debt"
+        ),
+        pytest.param(
+            "golden_static_mixture_v6_before_retirement.json",
+            2,
+            (3, 1, 4),
+            2,
+            id="before-zero-debt",
+        ),
+    ],
+)
+def test_v6_checkpoint_resumes_onto_its_original_stream(
+    fixture: str, c_size: int, weights: tuple[int, int, int], chunk_size: int
+) -> None:
+    # main recorded these on either side of retirement. With zero debt on c,
+    # the surviving components keep their earned fractions across that boundary.
+    golden = json.loads(Path(__file__).with_name(fixture).read_text())
+    state = golden["state"]
+    work = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
+            for name, size in (("a", 4), ("b", 5), ("c", c_size))
+        ],
+        dict(zip(("a", "b", "c"), weights)),
+        chunk_size=chunk_size,
+        seed=3,
+        exhausted_policy="redistribute",
+    )
+    restored = work.clone_for_lane(0, 1)
+    restored.load_state_dict(state)
+    for cut in range(len(golden["next"]) + 1):
+        saved_again = work.clone_for_lane(0, 1)
+        saved_again.load_state_dict(restored.state_dict())
+        resumed = [
+            {k: [list(s) for s in v] for k, v in sorted(chunk.components.items())}
+            for chunk in iter(saved_again.next_chunk, None)
+        ]
+        assert resumed == golden["next"][cut:]
+        if cut < len(golden["next"]):
+            assert restored.next_chunk() is not None
+
+
+def test_v6_normalizes_three_survivors_with_the_original_sum() -> None:
+    weights = {"a": 1.0, "b": 2.0, "c": 2.0, "d": 6.0}
+    work = StaticMixtureWorkSource(
+        [
+            Dataset.from_dict(name, {0: InMemoryShard(list(range(size)))})
+            for name, size in (("a", 8), ("b", 8), ("c", 8), ("d", 1))
+        ],
+        weights,
+        chunk_size=2,
+        exhausted_policy="redistribute",
+    )
+    lane = work.clone_for_lane(0, 1)
+    initial = StaticMixtureStateV6.from_dict({**lane.state_dict(), "version": 6})
+    lane.load_state_dict(initial.to_dict())
+    assert lane.next_chunk() is not None  # d retires with nonzero debt.
+    chunk = lane.next_chunk()
+    assert chunk is not None
+
+    # Main used the interpreter's sum. On Python 3.10/3.11 fsum differs by
+    # one ulp here, enough to change the subsequent record sequence.
+    survivors = {n: initial.weights[n] for n in ("a", "b", "c")}
+    total = sum(survivors.values())
+    expected = {
+        n: weight / total * 2 - len(chunk.components.get(n, []))
+        for n, weight in survivors.items()
+    }
+    assert lane.state_dict()["accumulators"] == {**expected, "d": 0.0}

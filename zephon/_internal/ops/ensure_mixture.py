@@ -187,9 +187,12 @@ class _LaneState:
     swrr: SmoothWeightedRoundRobin[int] | None = None
     # Highest chunk id adopted this epoch; late records cannot restore older targets.
     target_chunk_id: int | None = None
+    # The target that chunk requested, before exhausted components are removed.
+    requested_target: dict[int, float] | None = None
     # Track total samples currently buffered (for max_buffer_size check)
     total_buffered: int = 0
-    # Warmup spans target changes, including temporary absence of a target.
+    # Warmup spans target changes, including temporary absence of a target,
+    # unless a scheduled change also clears the emission history.
     total_emitted: float = 0.0
     # Counter for obsolete interleaving: counts emissions since last obsolete drain
     emissions_since_obsolete_drain: int = 0
@@ -217,8 +220,14 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
         | None = None,
         get_component_name: Callable[[ComponentId], str | None] | None = None,
         get_source_exhaustion: Callable[[LaneId], SourceExhaustion] | None = None,
+        targets_change_by_design: bool = False,
     ) -> None:
         self._config = config
+        # A scheduled source changes chunk targets on purpose: a new target
+        # applies to what comes next, not to records already emitted. Otherwise
+        # targets are per-chunk realizations of one mixture, and balancing over
+        # the whole history is what smooths them.
+        self._targets_change_by_design = targets_change_by_design
         self._get_chunk_mixture = get_chunk_mixture
         self._get_component_name = get_component_name
         self._get_source_exhaustion = get_source_exhaustion
@@ -338,6 +347,19 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
 
             # Targets are per chunk. Reordering must not restore older targets.
             if state.target_chunk_id is None or chunk_id > state.target_chunk_id:
+                if (
+                    self._targets_change_by_design
+                    and state.total_buffered
+                    and state.target_chunk_id is not None
+                    and self._requested_target(lane_id, chunk_id)
+                    != state.requested_target
+                ):
+                    # Finish the earlier chunks under their own target before
+                    # adopting a new one: emit what that target still accepts,
+                    # then flush the leftovers, which would otherwise queue
+                    # ahead of the next phase's records.
+                    ready.extend(self._emit_ready(lane_id, state))
+                    ready.extend(self.flush(lane_id=lane_id))
                 self._update_lane_swrr(lane_id, chunk_id, state)
                 state.target_chunk_id = chunk_id
 
@@ -542,6 +564,12 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
             return exhaustion.continuing - {exhaustion.final_component}
         return exhaustion.continuing
 
+    def _requested_target(self, lane_id: int, chunk_id: int) -> dict[int, float] | None:
+        target = self._config.mixture_override_by_id
+        if not target and self._get_chunk_mixture is not None:
+            target = self._get_chunk_mixture(lane_id, chunk_id)
+        return dict(target) if target else None
+
     def _update_lane_swrr(self, lane_id: int, chunk_id: int, state: _LaneState) -> None:
         """Adopt the operator override, or the chunk target if no override is set."""
         if state.removed_by_exhaustion is None:
@@ -550,10 +578,19 @@ class EnsureMixtureAccumulator(Accumulator[SampleRecord]):
                 if self._get_source_exhaustion is not None
                 else frozenset()
             )
-        target = self._config.mixture_override_by_id
-        if not target and self._get_chunk_mixture is not None:
-            target = self._get_chunk_mixture(lane_id, chunk_id)
-        self._set_target(state, target or None)
+        target = self._requested_target(lane_id, chunk_id)
+        state.requested_target = target
+        previous = state.swrr.target_ratios if state.swrr is not None else None
+        self._set_target(state, target)
+        if (
+            self._targets_change_by_design
+            and state.swrr is not None
+            and previous is not None
+            and state.swrr.target_ratios != previous
+        ):
+            state.swrr.forget_history()
+            # Warm up again: the drift warning compares against this target only.
+            state.total_emitted = 0.0
 
     def _set_target(self, state: _LaneState, target: dict[int, float] | None) -> None:
         """Filter out exhausted components and update buffer eligibility."""
@@ -967,6 +1004,8 @@ class EnsureMixture(BaseOp):
         mixture_override: Explicit mixture target {component_name: float}. If None,
             derived from chunk mixture via engine context. Names are converted to
             component IDs. EOD sentinel handling also applies to this override.
+            Not allowed with a ``ScheduledMixtureWorkSource``, whose schedule it
+            would replace.
         parallelism: Parallelism level for this operator.
     """
 
@@ -1031,6 +1070,7 @@ class EnsureMixture(BaseOp):
             calibration_replayable=self._config.max_buffer_size is not None,
             indexable=False,
             preserves_cursor_order=False,
+            preserves_records=False,
             batch_shape_sensitive=False,
             requires_serial_state=False,
             parallelism=self._parallelism,
@@ -1046,6 +1086,7 @@ class EnsureMixture(BaseOp):
             get_chunk_mixture=ctx.get("get_chunk_mixture"),
             get_component_name=ctx.get("get_component_name"),
             get_source_exhaustion=ctx.get("get_source_exhaustion"),
+            targets_change_by_design=bool(ctx.get("curriculum_active")),
         )
 
     def _populate_config_from_ctx(self, ctx: dict[str, Any]) -> None:
@@ -1055,6 +1096,14 @@ class EnsureMixture(BaseOp):
         the operator is pickled for worker processes (which creates a fresh
         config without mixture_override_by_id populated).
         """
+        if self._config.mixture_override and ctx.get("curriculum_active"):
+            raise ValueError(
+                "EnsureMixture(mixture_override=...) cannot be combined with a "
+                "curriculum schedule: the override would replace the scheduled "
+                "mixture. Drop mixture=; EnsureMixture follows each chunk's "
+                "scheduled mixture on its own."
+            )
+
         # Convert explicit mixture override from names to IDs (idempotent)
         if (
             self._config.mixture_override

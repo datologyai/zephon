@@ -307,6 +307,9 @@ class Engine:
         base_ctx["get_chunk_mixture"] = self._get_chunk_mixture
         base_ctx["get_component_name"] = self._get_component_name
         base_ctx["get_component_id"] = self._get_component_id
+        # Lets EnsureMixture reject a mixture_override, which would silently
+        # replace the schedule.
+        base_ctx["curriculum_active"] = work._has_schedule
         self._replay_config = ReplayConfigService()
         self._ctx = base_ctx
         self._ctx["replay_state_service"] = self._replay_config
@@ -317,6 +320,18 @@ class Engine:
         # metadata copy.
         if datasets_by_id := self._ctx["datasets_by_id"]:
             finalize_dataset_catalogs(datasets_by_id, opts.io_options)
+        work._validate_execution(
+            deterministic=self._opts.deterministic,
+            output_batch_size=self._plan.batch_size_hint,
+            preserves_cursor_order=self._preserves_cursor_order,
+            global_batch_size=self._opts.global_batch_size,
+            records_changed_by=self._plan.records_changed_by,
+            records_undeclared_by=self._plan.records_undeclared_by,
+        )
+        work._bind_execution_layout(
+            canonical_replicas=self._world.canonical_replicas,
+            global_batch_size=self._opts.global_batch_size,
+        )
         self.inflight_chunks_per_lane: dict[LaneId, dict[ChunkId, Any]] = defaultdict(
             dict
         )

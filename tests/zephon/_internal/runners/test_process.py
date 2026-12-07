@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
@@ -1514,6 +1514,50 @@ class _CrashNTimes(BaseOp):
         return out
 
 
+class _CrashFirstCommands(BaseOp):
+    """Segfault on any item until *fail_count* crashes have happened.
+
+    Each worker therefore dies on the first command it takes until the
+    budget is spent, so a replacement worker can die before it frees more
+    than one task-queue slot.  Marker files count crashes across workers.
+    The first crash waits for the ``QUEUE_FULL`` marker, which the test's
+    input iterator writes once the feeder has queued the next command.
+    """
+
+    QUEUE_FULL = "queue_full"
+
+    def __init__(self, *, fail_count: int, marker_dir: str) -> None:
+        super().__init__()
+        self._fail_count = fail_count
+        self._marker_dir = marker_dir
+
+    def traits(self) -> OpTraits:
+        return OpTraits(indexable=True, preserves_cursor_order=True, parallelism=1)
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[StreamItem]:
+        return CountingAccumulator[StreamItem](max_batch=1, max_latency_ms=None)
+
+    def process_one(self, elem: StreamItem) -> list[StreamItem]:
+        return self.process_many([elem])
+
+    def process_many(self, elems: list[StreamItem]) -> list[StreamItem]:
+        marker_dir = Path(self._marker_dir)
+        existing = len(list(marker_dir.glob("crash_*")))
+        if existing < self._fail_count:
+            if existing == 0:
+                queue_full = marker_dir / self.QUEUE_FULL
+                deadline = time.monotonic() + 30.0
+                while not queue_full.exists():
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("feeder never queued the next command")
+                    time.sleep(0.01)
+            (marker_dir / f"crash_{existing}").touch()
+            _segfault_self()
+        return list(elems)
+
+
 def _segfault_self() -> None:  # pragma: no cover - terminates the worker
     # We're about to terminate this process via SIGSEGV.  Disable
     # corefile writing for *just this process* before signaling — the
@@ -1556,7 +1600,13 @@ def _mk_resilience_stage(op: Any, *, parallelism: int = 1) -> Stage:
 
 def _run_flat(runner: ProcessStageRunner, values: list[int]) -> list[int]:
     """Run values through runner and flatten any microbatch output."""
-    records = _mk_records(values)
+    return _run_records_flat(runner, _mk_records(values))
+
+
+def _run_records_flat(
+    runner: ProcessStageRunner, records: Iterable[SampleRecord]
+) -> list[int]:
+    """Run records through runner and flatten any microbatch output."""
     out = list(runner.run(iter(records)))
     flat: list[SampleRecord] = []
     for item in out:
@@ -1757,6 +1807,56 @@ class TestResilientWorkers:
         assert set(out) == {1, 2, 3}
         assert 42 not in out
         assert elapsed < 30.0, f"non-det drop path took too long: {elapsed:.1f}s"
+
+    @pytest.mark.timeout(90)
+    @pytest.mark.parametrize("deterministic", [False, True], ids=["nondet", "det"])
+    def test_resubmit_survives_replacement_dying_on_full_task_queue(
+        self, tmp_path: Path, deterministic: bool
+    ) -> None:
+        """A replacement that dies at once must not wedge the watchdog's resubmit.
+
+        With ``queue_capacity=1`` the task queue holds one command.  The
+        first worker holds seq 0 until the feeder has queued seq 1, then
+        dies, so the watchdog resubmits at least seqs 0 and 1 into a full
+        queue.  The replacement dies on the first command it takes, seq 1,
+        which frees a single slot.  A blocking ``put`` for the next resubmit
+        then waits forever with ``_shutdown_lock`` held: the watchdog never
+        sees the second death, and the run and ``close()`` hang until
+        pytest-timeout.  Instead the watchdog must give up on the dead
+        replacement; its next poll handles that death and resubmits what is
+        still pending to a third worker, which processes everything.
+
+        One retry suffices because each seq crashes at most once; a
+        different queue order would exhaust it and fail the run loudly.
+        """
+        op = _CrashFirstCommands(fail_count=2, marker_dir=str(tmp_path))
+        runner = ProcessStageRunner(
+            _mk_resilience_stage(op, parallelism=1),
+            ctx_services=_ctx_services(),
+            max_workers=1,
+            queue_capacity=1,
+            deterministic=deterministic,
+            stage_output_mode="stream_items",
+            max_worker_retries=1,
+            mp_context=_fast_spawn_ctx(),
+        )
+        values = list(range(8))
+
+        def records() -> Iterator[SampleRecord]:
+            for i, record in enumerate(_mk_records(values)):
+                if i == 2:
+                    # The feeder asks for a third record only after its put
+                    # of seq 1 returned; the first worker still holds seq 0,
+                    # so seq 1 fills the task queue.
+                    (tmp_path / _CrashFirstCommands.QUEUE_FULL).touch()
+                yield record
+
+        out = _run_records_flat(runner, records())
+        assert len(list(tmp_path.glob("crash_*"))) == 2
+        # Blind resubmits duplicate some seqs; the pump drops the extras.
+        assert sorted(out) == values
+        if deterministic:
+            assert out == values
 
     def test_fork_mp_context_downgrades_when_retries_enabled(self) -> None:
         """Fork + retries warns and silently disables resilience.
