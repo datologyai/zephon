@@ -715,6 +715,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         aggregator = point.aggregator
         for group in point.edge.route(cast(Sequence[SampleRecord], items)):
             if not aggregator.wait_for_room(context.stop_event.is_set):
+                # The edge already numbered the groups given up here, so a
+                # later header would come out of order. The run is ending,
+                # and no open group will complete: drop them all.
+                aggregator.abort()
                 return
             aggregator.register(group.header)
             for part in group.parts:

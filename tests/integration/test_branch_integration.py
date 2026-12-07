@@ -31,7 +31,7 @@ from zephon.work.static_mixture import StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
 
-RUNNERS = ["inline", "threads"]
+RUNNERS = ["inline", "threads", "process"]
 
 _ROWS = 96
 _SHARDS = 4
@@ -44,11 +44,43 @@ _CHATS: tuple[tuple[tuple[str, ...], tuple[tuple[int, tuple[int, ...]], ...]], .
     (("assistant", "user"), ()),
 )
 _CHILDREN = dict(_CHATS)
+_PREFETCHES = {"no-prefetch": (0, 0), "prefetch": (4, 16)}
 _PREFETCH = pytest.mark.parametrize(
-    "prefetch", [(0, 0), (4, 16)], ids=["no-prefetch", "prefetch"]
+    "prefetch", list(_PREFETCHES.values()), ids=list(_PREFETCHES)
 )
 # A record as its id, message count and lineage.
 Summary = list[tuple[int, int, tuple[int, ...]]]
+
+
+def _runner_and_prefetch(*lanes: int) -> pytest.MarkDecorator:
+    """Parametrize ``runner`` and ``prefetch``, and ``lanes`` if any are given.
+
+    The process runner starts worker processes for each run, which takes
+    seconds on CI. In the largest matrices it runs with prefetch and the most
+    lanes only; the other runners run every combination.
+    """
+    most_lanes = max(lanes, default=None)
+    cases = []
+    for runner in RUNNERS:
+        for lane_count in lanes or (None,):
+            for name, prefetch in _PREFETCHES.items():
+                if runner == "process" and (
+                    name != "prefetch" or lane_count != most_lanes
+                ):
+                    continue
+                if lane_count is None:
+                    cases.append(pytest.param(runner, prefetch, id=f"{runner}-{name}"))
+                else:
+                    cases.append(
+                        pytest.param(
+                            runner,
+                            lane_count,
+                            prefetch,
+                            id=f"{runner}-{lane_count}-{name}",
+                        )
+                    )
+    names = ("runner", "lanes", "prefetch") if lanes else ("runner", "prefetch")
+    return pytest.mark.parametrize(names, cases)
 
 
 def _chat(i: int, roles: tuple[str, ...]) -> dict[str, Any]:
@@ -341,7 +373,7 @@ def _oldest_in_flight(checkpoint: Any) -> dict[int, int | None]:
     }
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@_runner_and_prefetch(1, 4)
 @pytest.mark.parametrize(
     "u",
     [
@@ -355,8 +387,6 @@ def _oldest_in_flight(checkpoint: Any) -> dict[int, int | None]:
         "map-joins-branches",
     ],
 )
-@pytest.mark.parametrize("lanes", [1, 4])
-@_PREFETCH
 @pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
 def test_branches_match_one_if_else_map(
     runner: str,
@@ -394,7 +424,7 @@ def test_branches_match_one_if_else_map(
         assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@_runner_and_prefetch()
 @pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
 @pytest.mark.parametrize(
     ("fraction", "ahead"),
@@ -412,7 +442,6 @@ def test_branches_match_one_if_else_map(
         pytest.param(0.75, 0, id="three-quarters"),
     ],
 )
-@_PREFETCH
 def test_branches_resume_from_a_checkpoint(
     runner: str,
     after: str,
