@@ -663,6 +663,14 @@ class _ProcessOperatorState(QueueDrainOperatorState["RunnerResult | _RelaxSignal
         # note that this is just a temporary q regular queue that we will replace with a proper mp.Queue
         self.result_queue = queue.Queue[RunnerResult | _RelaxSignal](maxsize=1)
 
+    def start_run(self) -> None:
+        """Also drop sentinel results a pump that raised left unhandled.
+
+        ``_launch_workers`` gives each run a new ``result_queue``.
+        """
+        super().start_run()
+        self._local_results.clear()
+
     def _own_retained_inputs(self, items: list[RunnerStreamIn]) -> None:
         # When the accumulator only reads metadata, keep copies inline through
         # pickling so the worker can resolve them after dequeue.

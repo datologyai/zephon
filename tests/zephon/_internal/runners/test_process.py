@@ -58,7 +58,11 @@ from zephon._internal.ops.delay import DelayById
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners import process as process_mod
 from zephon._internal.runners.branching import BRANCH_TAG
-from zephon._internal.runners.concurrent import ConcurrentRunContext, WorkerCrashed
+from zephon._internal.runners.concurrent import (
+    ConcurrentRunContext,
+    RunnerResult,
+    WorkerCrashed,
+)
 from zephon._internal.runners.process import ProcessStageRunner, _WorkerCommand
 from zephon._internal.stream import LazyPayload
 from zephon._internal.utils import cleanup, shm_coalesce
@@ -114,6 +118,42 @@ def test_process_runner_emits_in_input_order_when_deterministic() -> None:
     )
     data = list(range(30))
     assert _collect(runner, data) == data
+
+
+def test_process_op_state_forgets_the_last_run_when_a_run_starts() -> None:
+    # A second run on one ProcessStageRunner fails anyway: the end of a run
+    # closes its service queue. This checks the state the next run starts from.
+    runner = ProcessStageRunner(
+        _probe_stage("probe"),
+        ctx_services=_ctx_services(),
+        max_workers=1,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    try:
+        (state,) = runner.ops
+        left = RunnerResult(
+            seq=3,
+            payload=_mk_records([3]),
+            wait_ns=0,
+            consumed_elements=1,
+            consumed_bytes=0,
+            queue_depth_snapshot=-1,
+            proc_ns=0,
+        )
+        state.next_seq, state.emit_seq = 4, 2
+        state.pending_results[3] = left
+        state._local_results.append(left)
+        state.input_queue.put(_mk_records([4]))
+
+        state.start_run()
+
+        assert (state.next_seq, state.emit_seq) == (0, 0)
+        assert not state.pending_results
+        assert not state._local_results
+        assert state.input_queue.empty()
+    finally:
+        runner.close()
 
 
 def test_process_run_one_returns_through_single_op_stage() -> None:
