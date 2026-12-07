@@ -2654,12 +2654,6 @@ def _with_tensor(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "path": (*payload["path"], "u"), "data": data}
 
 
-# A task queue with room for every resubmission. The watchdog resubmits a
-# dead worker's batches with a put that blocks while the task queue is full,
-# so a replacement worker that dies at once would leave it blocked for good.
-_ROOM_FOR_RESUBMITS = 256
-
-
 def _crash_on_three(payload: dict[str, Any]) -> dict[str, Any]:
     """Kill the worker on record 3; mark every other record "text"."""
     if payload["id"] == 3:
@@ -3213,12 +3207,7 @@ def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_o
         parallelism=1,
     )
     kinds = ["text", "chat", "text", "text", "chat", "text"]
-    runner = processes(
-        stage,
-        deterministic=False,
-        max_worker_retries=1,
-        queue_capacity=_ROOM_FOR_RESUBMITS,
-    )
+    runner = processes(stage, deterministic=False, max_worker_retries=1)
 
     out = list(runner.run(iter(_branch_recs(kinds))))
 
@@ -3272,12 +3261,7 @@ def test_process_runner_posts_a_dropped_branch_batch_again_when_a_worker_dies(
         u=_mark("u", max_batch=1),
         parallelism=1,
     )
-    runner = processes(
-        stage,
-        deterministic=False,
-        max_worker_retries=1,
-        queue_capacity=_ROOM_FOR_RESUBMITS,
-    )
+    runner = processes(stage, deterministic=False, max_worker_retries=1)
     posted: list[int] = []
     if lost:
         post = runner._post_dropped_branch_batch
