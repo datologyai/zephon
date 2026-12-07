@@ -99,6 +99,33 @@ def _make_stage(
     )
 
 
+def _fails_once_stage(marker: Path, *, num_ops: int = 2) -> Stage:
+    """A plain chain whose first op fails on its first call only.
+
+    The first call creates ``marker``, so the op fails once, whichever worker
+    thread or process makes it. Each batch holds one record and two run at
+    once, so another is in flight when the first fails; the delay ops after it
+    finish batches out of order.
+    """
+    from zephon._internal.ops.map_transform import MapTransform
+
+    def fail_once(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            return payload
+        raise ValueError("op failed once")
+
+    flaky = Node(name="flaky", op=MapTransform(fail_once, max_batch=1), parallelism=2)
+    delays = _make_stage(num_ops=num_ops - 1).nodes
+    return Stage(
+        name="fails_once",
+        nodes=[flaky, *delays],
+        placement="auto",
+        break_reason="test",
+    )
+
+
 class _StageInfoProbe(BaseOp):
     def __init__(self, key: str = "stage_info") -> None:
         super().__init__()

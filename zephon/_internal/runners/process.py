@@ -893,9 +893,7 @@ class ProcessStageRunner(
         process_factory = cast(ProcessFactory, getattr(ctx, "Process"))
         self._semaphore_factory: SemaphoreFactory = semaphore_factory
         self._process_factory: ProcessFactory = process_factory
-        self._service_queue = cast(
-            _ClosableQueue[_ServiceRequest | None], self._make_ipc_queue("service")
-        )
+        self._service_queue = self._make_service_queue()
         self._service_thread: threading.Thread | None = None
         self._service_stop = threading.Event()
         self._service_responses: dict[int, _ClosableQueue[tuple[bool, Any]]] = {}
@@ -962,6 +960,12 @@ class ProcessStageRunner(
                 transport=self._ipc_transport,
                 buffer_bytes=self._ipc_buffer_bytes,
             ),
+        )
+
+    def _make_service_queue(self) -> _ClosableQueue[_ServiceRequest | None]:
+        """Make the queue workers send context-service requests on."""
+        return cast(
+            _ClosableQueue[_ServiceRequest | None], self._make_ipc_queue("service")
         )
 
     @staticmethod
@@ -1037,6 +1041,11 @@ class ProcessStageRunner(
         super()._start_operator_threads(context)
 
     def _before_run(self, context: ConcurrentRunContext) -> None:
+        if self._workers_shutdown:
+            # The last run's shutdown closed the service queue and released
+            # its semaphores; this run's workers need a live one. Each run's
+            # _launch_workers makes the other queues and semaphores anew.
+            self._service_queue = self._make_service_queue()
         # Reset shutdown flag for runner reuse (start -> stop -> start)
         self._workers_shutdown = False
         self._service_cancelled.value = 0

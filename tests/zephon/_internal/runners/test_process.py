@@ -46,6 +46,8 @@ from tests.zephon._internal.runners._branch_helpers import (
 from tests.zephon._internal.runners._helpers import (
     _ctx_services,
     _extract_values,
+    _fails_once_stage,
+    _make_stage,
     _mk_record,
     _mk_records,
     _probe_stage,
@@ -120,9 +122,56 @@ def test_process_runner_emits_in_input_order_when_deterministic() -> None:
     assert _collect(runner, data) == data
 
 
+# One op runs on the direct-IPC feeder; a chain runs on pump threads.
+_RERUN_OPS = pytest.mark.parametrize("num_ops", [1, 2], ids=["one_op", "chain"])
+
+
+@pytest.mark.timeout(120)
+@_RERUN_OPS
+def test_process_runner_runs_again_after_a_run(num_ops: int) -> None:
+    # The end of a run shuts its workers and their IPC queues down; the next
+    # run on the same runner needs new ones.
+    runner = ProcessStageRunner(
+        _make_stage(num_ops=num_ops),
+        ctx_services=_ctx_services(),
+        max_workers=4,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    data = list(range(30))
+    try:
+        assert _collect(runner, data) == data
+        assert _collect(runner, data) == data
+    finally:
+        runner.close()
+
+
+@pytest.mark.timeout(120)
+@_RERUN_OPS
+def test_process_runner_runs_afresh_after_a_failed_run(
+    tmp_path: Path, num_ops: int
+) -> None:
+    # The failed run leaves seqs it never released and input it never read;
+    # the next run must not wait for those seqs or read that input.
+    runner = ProcessStageRunner(
+        _fails_once_stage(tmp_path / "failed", num_ops=num_ops),
+        ctx_services=_ctx_services(),
+        max_workers=4,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    data = list(range(40))
+    try:
+        with pytest.raises(WorkerCrashed, match="op failed once"):
+            _collect(runner, data)
+
+        assert _collect(runner, data) == data
+    finally:
+        runner.close()
+
+
 def test_process_op_state_forgets_the_last_run_when_a_run_starts() -> None:
-    # A second run on one ProcessStageRunner fails anyway: the end of a run
-    # closes its service queue. This checks the state the next run starts from.
+    # The rerun tests above run end to end; this checks the state a run starts from.
     runner = ProcessStageRunner(
         _probe_stage("probe"),
         ctx_services=_ctx_services(),
