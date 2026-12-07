@@ -91,6 +91,88 @@ def test_runner_emits_in_input_order_when_deterministic() -> None:
     assert sorted(out_nondet) == sorted(data)
 
 
+def _fails_once_stage(marker: Path) -> Stage:
+    """A plain chain whose first op fails on its first call only.
+
+    The first call creates ``marker``, so the op fails once, whichever worker
+    makes it. Each batch holds one record and two run at once, so another is
+    in flight when the first fails; the second op finishes batches out of
+    order.
+    """
+
+    def fail_once(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            return payload
+        raise ValueError("op failed once")
+
+    flaky = MapTransform(fail_once, max_batch=1)
+    nodes = [
+        Node(name="flaky", op=flaky, parallelism=2),
+        Node(name="delay", op=DelayById(max_delay_ms=1.0), parallelism=2),
+    ]
+    return Stage(name="fails_once", nodes=nodes, placement="auto", break_reason="test")
+
+
+@pytest.mark.timeout(60)
+def test_thread_runner_runs_afresh_after_a_failed_run(tmp_path: Path) -> None:
+    # The failed run leaves seqs it never released and input it never read;
+    # the next run must not wait for those seqs or read that input.
+    runner = ThreadStageRunner(
+        _fails_once_stage(tmp_path / "failed"),
+        _ctx_services(),
+        max_workers=4,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    data = list(range(40))
+    try:
+        with pytest.raises(ValueError, match="op failed once"):
+            _collect(runner, data)
+
+        assert _collect(runner, data) == data
+    finally:
+        runner.close()
+
+
+def test_thread_op_state_drops_results_no_pump_handled_when_a_run_starts() -> None:
+    # A pump that raised stops reading its result queue.
+    runner = ThreadStageRunner(
+        _probe_stage("probe"),
+        _ctx_services(),
+        max_workers=1,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    try:
+        (state,) = runner.ops
+        left = RunnerResult(
+            seq=3,
+            payload=_mk_records([3]),
+            wait_ns=0,
+            consumed_elements=1,
+            consumed_bytes=0,
+            queue_depth_snapshot=-1,
+            proc_ns=0,
+        )
+        state.next_seq, state.emit_seq = 4, 2
+        state.pending_results[3] = left
+        state.result_queue.put(left)
+        state._local_results.append(left)
+        state.input_queue.put(_mk_records([4]))
+
+        state.start_run()
+
+        assert (state.next_seq, state.emit_seq) == (0, 0)
+        assert not state.pending_results
+        assert state.result_queue.empty()
+        assert not state._local_results
+        assert state.input_queue.empty()
+    finally:
+        runner.close()
+
+
 def test_run_one_returns_through_single_op_stage() -> None:
     # Single-op stage: DelayById is identity on payloads; run_one should pass through
     op = DelayById(max_delay_ms=0.0)
@@ -1148,18 +1230,19 @@ def test_thread_runner_runs_a_branch_point_whose_branches_are_all_passthrough(
     assert _paths(out) == [(0, ("u", "j")), (1, ("u", "j"))]
 
 
-# The engine builds new runners for each run, so the thread runner is not run
-# again after an error: with or without branches, its seq counters carry over.
-def test_thread_runner_drops_open_groups_when_a_branch_op_fails(
+@pytest.mark.timeout(60)
+def test_thread_runner_drops_a_failed_group_and_runs_the_next_run_afresh(
     threads: MakeThreads,
 ) -> None:
     runner = threads(_failing_stage())
-
     with pytest.raises(ValueError, match="branch op failed"):
         list(runner.run(iter(_branch_recs(["text", "chat"]))))
-
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+    out = list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    assert _paths(out) == [(0, ("u", "text")), (1, ("u",))]
 
 
 def test_thread_runner_builds_the_aggregator_when_a_run_starts(

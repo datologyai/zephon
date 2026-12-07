@@ -88,6 +88,15 @@ class _Stop:
 StopToken = _Stop
 
 
+def _discard_queued(q: _QueueLike[Any]) -> None:
+    """Drop whatever ``q`` holds now, without waiting."""
+    while True:
+        try:
+            q.get_nowait()
+        except _EMPTY_EXCEPTIONS:
+            return
+
+
 class _InflightCounter:
     """Track how many tasks are currently executing for an operator."""
 
@@ -211,6 +220,20 @@ class ConcurrentOperatorState(BaseOperatorState):
             stage_name=self.stage_name,
             op_name=self.node.name,
         )
+
+    def start_run(self) -> None:
+        """Forget the last run: seqs restart at 0 and no input is queued.
+
+        A run that failed or closed early can end before it released every
+        seq, with results parked behind a gap and input nobody read. The next
+        run would wait for that gap forever and read the old input. Results
+        that hold resources are released by the runner when a run ends; the
+        runner calls this before the run's threads start.
+        """
+        self.next_seq = 0
+        self.emit_seq = 0
+        self.pending_results.clear()
+        _discard_queued(self.input_queue)
 
     @property
     def all_completions_observed(self) -> bool:
@@ -1191,6 +1214,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         try:
             self._start_branch_points(context)
             self._before_run(context)
+            # After _before_run, which may give an op new queues.
+            for state in self.ops:
+                state.start_run()
             self._start_operator_threads(context)
             self._start_feeder(upstream, context)
 
