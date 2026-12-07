@@ -1422,6 +1422,9 @@ class ProcessStageRunner(
             elif state.retry_counts.get(seq, 0) > self._max_worker_retries:
                 # Exhausted, and its result waits for the pump (see
                 # _exhaust_seq): running it again would kill another worker.
+                # Post the result again instead: with one worker, the result
+                # queue was just replaced, and the old one may still hold it.
+                self._post_dropped_branch_batch(state, seq)
                 continue
             to_resubmit.append(seq)
 
@@ -1540,33 +1543,11 @@ class ProcessStageRunner(
         """
         if state.in_branch and not state.deterministic:
             # The command stays pending, so the pump takes this result as the
-            # batch's first arrival before it can see the op idle.
-            cmd = state.pending_commands.get(seq)
-            tombstones: list[StreamItem] = [
-                tombstone
-                for item in (cmd.batch if cmd is not None else [])
-                if isinstance(item, SampleRecord) and not item.meta.is_sentinel
-                for tombstone in tombstones_for_record(item)
-            ]
-            # Until the pump takes the result, the seq is still pending: a
-            # bystander when another worker dies, which must not run it again.
+            # batch's first arrival before it can see the op idle. Until it
+            # does, the seq is a bystander when another worker dies, which
+            # must not run it again (see _handle_dead_worker).
             state.retry_counts[seq] = self._max_worker_retries + 1
-            try:
-                state.result_queue.put(
-                    RunnerResult(
-                        seq=seq,
-                        payload=tombstones,
-                        wait_ns=0,
-                        consumed_elements=0,
-                        consumed_bytes=0,
-                        queue_depth_snapshot=-1,
-                        proc_ns=0,
-                        collect_metrics=False,
-                        ack=None,
-                    )
-                )
-            except Exception:  # noqa: BLE001 - queue closed during shutdown
-                pass
+            self._post_dropped_branch_batch(state, seq)
             self._log_dropped_seq(state, seq)
             return
         state.pending_commands.pop(seq, None)
@@ -1611,6 +1592,39 @@ class ProcessStageRunner(
             # to observe this — we adjust the counter directly.
             state.inflight.try_decrement()
             self._log_dropped_seq(state, seq)
+
+    def _post_dropped_branch_batch(
+        self, state: "_ProcessOperatorState", seq: int
+    ) -> None:
+        """Report a branch op's dropped batch: a tombstone for each record.
+
+        The merge waits for every piece of a slice, and the tombstones let
+        the engine release the records' chunks. The pump drops a second copy
+        of the result, as it does any result whose seq is no longer pending.
+        """
+        cmd = state.pending_commands.get(seq)
+        tombstones: list[StreamItem] = [
+            tombstone
+            for item in (cmd.batch if cmd is not None else [])
+            if isinstance(item, SampleRecord) and not item.meta.is_sentinel
+            for tombstone in tombstones_for_record(item)
+        ]
+        try:
+            state.result_queue.put(
+                RunnerResult(
+                    seq=seq,
+                    payload=tombstones,
+                    wait_ns=0,
+                    consumed_elements=0,
+                    consumed_bytes=0,
+                    queue_depth_snapshot=-1,
+                    proc_ns=0,
+                    collect_metrics=False,
+                    ack=None,
+                )
+            )
+        except Exception:  # noqa: BLE001 - queue closed during shutdown
+            pass
 
     def _log_dropped_seq(self, state: "_ProcessOperatorState", seq: int) -> None:
         print(

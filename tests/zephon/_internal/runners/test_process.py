@@ -2554,6 +2554,12 @@ def _with_tensor(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "path": (*payload["path"], "u"), "data": data}
 
 
+# A task queue with room for every resubmission. The watchdog resubmits a
+# dead worker's batches with a put that blocks while the task queue is full,
+# so a replacement worker that dies at once would leave it blocked for good.
+_ROOM_FOR_RESUBMITS = 256
+
+
 def _crash_on_three(payload: dict[str, Any]) -> dict[str, Any]:
     """Kill the worker on record 3; mark every other record "text"."""
     if payload["id"] == 3:
@@ -3107,7 +3113,12 @@ def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_o
         parallelism=1,
     )
     kinds = ["text", "chat", "text", "text", "chat", "text"]
-    runner = processes(stage, deterministic=False, max_worker_retries=1)
+    runner = processes(
+        stage,
+        deterministic=False,
+        max_worker_retries=1,
+        queue_capacity=_ROOM_FOR_RESUBMITS,
+    )
 
     out = list(runner.run(iter(_branch_recs(kinds))))
 
@@ -3119,4 +3130,77 @@ def test_process_runner_without_determinism_closes_a_group_whose_batch_ran_out_o
         (5, ("u", "text")),
     ]
     # The dropped record becomes a tombstone, so its chunk can be released.
+    assert [r.meta.chunk_offset for r in out if r.meta.tombstone] == [3]
+
+
+def _crash_on_three_then_once_more(crashes: Path) -> Callable[..., dict[str, Any]]:
+    """Kill the worker on record 3, and once more after record 3 killed two."""
+
+    def crash(payload: dict[str, Any]) -> dict[str, Any]:
+        on_three = sorted(crashes.glob("three-*"))
+        if payload["id"] == 3:
+            (crashes / f"three-{len(on_three)}").touch()
+            _segfault_self()
+        if len(on_three) >= 2 and not (crashes / "once-more").exists():
+            (crashes / "once-more").touch()
+            _segfault_self()
+        return {**payload, "path": (*payload["path"], "text")}
+
+    return crash
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("lost", [False, True], ids=["kept", "lost"])
+def test_process_runner_posts_a_dropped_branch_batch_again_when_a_worker_dies(
+    processes: MakeProcesses,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    lost: bool,
+) -> None:
+    # Record 3's batch is dropped once its retries run out, then another
+    # worker dies. With one worker, the watchdog replaces the result queue on
+    # that death, and the dropped batch's result may still be in the old one
+    # ("lost"). The watchdog posts it again instead of running the batch
+    # again, and the pump takes it once.
+    crashes = tmp_path / "crashes"
+    crashes.mkdir()
+    stage = _branched_stage(
+        {
+            "text": MapTransform(_crash_on_three_then_once_more(crashes), max_batch=1),
+            "chat": None,
+        },
+        u=_mark("u", max_batch=1),
+        parallelism=1,
+    )
+    runner = processes(
+        stage,
+        deterministic=False,
+        max_worker_retries=1,
+        queue_capacity=_ROOM_FOR_RESUBMITS,
+    )
+    posted: list[int] = []
+    if lost:
+        post = runner._post_dropped_branch_batch
+
+        def lose_the_first(state: Any, seq: int) -> None:
+            posted.append(seq)
+            if len(posted) > 1:
+                post(state, seq)
+
+        monkeypatch.setattr(runner, "_post_dropped_branch_batch", lose_the_first)
+    out: list[Any] = []
+    consumer = threading.Thread(
+        target=lambda: out.extend(runner.run(iter(_branch_recs(["text"] * 24)))),
+        daemon=True,
+    )
+    consumer.start()
+    consumer.join(60)
+
+    assert not consumer.is_alive(), "the merge still waits for the dropped batch"
+    assert (crashes / "once-more").exists()
+    if lost:
+        assert len(posted) > 1 and set(posted) == {posted[0]}
+    assert sorted(_paths(r for r in out if not r.meta.tombstone)) == [
+        (i, ("u", "text")) for i in range(24) if i != 3
+    ]
     assert [r.meta.chunk_offset for r in out if r.meta.tombstone] == [3]
