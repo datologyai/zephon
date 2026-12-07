@@ -1492,6 +1492,42 @@ class _CrashNTimes(BaseOp):
         return out
 
 
+class _CrashFirstCommands(BaseOp):
+    """Segfault on any item until *fail_count* crashes have happened.
+
+    Each worker therefore dies on the first command it takes until the
+    budget is spent, so a replacement worker can die before it frees more
+    than one task-queue slot.  The first crash waits a moment so the feeder
+    can refill the task queue behind it.  Marker files count crashes across
+    workers.
+    """
+
+    def __init__(self, *, fail_count: int, marker_dir: str) -> None:
+        super().__init__()
+        self._fail_count = fail_count
+        self._marker_dir = marker_dir
+
+    def traits(self) -> OpTraits:
+        return OpTraits(indexable=True, preserves_cursor_order=True, parallelism=1)
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[StreamItem]:
+        return CountingAccumulator[StreamItem](max_batch=1, max_latency_ms=None)
+
+    def process_one(self, elem: StreamItem) -> list[StreamItem]:
+        return self.process_many([elem])
+
+    def process_many(self, elems: list[StreamItem]) -> list[StreamItem]:
+        existing = len(list(Path(self._marker_dir).glob("crash_*")))
+        if existing < self._fail_count:
+            if existing == 0:
+                time.sleep(0.5)
+            (Path(self._marker_dir) / f"crash_{existing}").touch()
+            _segfault_self()
+        return list(elems)
+
+
 def _segfault_self() -> None:  # pragma: no cover - terminates the worker
     # We're about to terminate this process via SIGSEGV.  Disable
     # corefile writing for *just this process* before signaling — the
@@ -1735,6 +1771,46 @@ class TestResilientWorkers:
         assert set(out) == {1, 2, 3}
         assert 42 not in out
         assert elapsed < 30.0, f"non-det drop path took too long: {elapsed:.1f}s"
+
+    @pytest.mark.timeout(60)
+    @pytest.mark.parametrize("deterministic", [False, True], ids=["nondet", "det"])
+    def test_resubmit_survives_replacement_dying_on_full_task_queue(
+        self, tmp_path: Path, deterministic: bool
+    ) -> None:
+        """A replacement that dies at once must not wedge the watchdog's resubmit.
+
+        With ``queue_capacity=1`` the task queue holds one command and the
+        feeder keeps it full.  The first worker dies on seq 0 with seq 1
+        queued, so the watchdog resubmits at least seqs 0 and 1.  The
+        replacement dies on the first command it takes, which frees a
+        single slot.  A blocking ``put`` for the next resubmit then waits
+        forever with ``_shutdown_lock`` held: the watchdog never sees the
+        second death, and the run and ``close()`` hang until pytest-timeout.
+        Instead the watchdog must give up on the dead replacement; its next
+        poll handles that death and resubmits what is still pending to a
+        third worker, which processes everything.
+
+        Two retries keep the run passing if a slow feeder leaves seq 0 at
+        the head of the queue, so that the replacement crashes on it again.
+        """
+        op = _CrashFirstCommands(fail_count=2, marker_dir=str(tmp_path))
+        runner = ProcessStageRunner(
+            _mk_resilience_stage(op, parallelism=1),
+            ctx_services=_ctx_services(),
+            max_workers=1,
+            queue_capacity=1,
+            deterministic=deterministic,
+            stage_output_mode="stream_items",
+            max_worker_retries=2,
+            mp_context=_fast_spawn_ctx(),
+        )
+        values = list(range(8))
+        out = _run_flat(runner, values)
+        assert len(list(tmp_path.glob("crash_*"))) == 2
+        # Blind resubmits duplicate some seqs; the pump drops the extras.
+        assert sorted(out) == values
+        if deterministic:
+            assert out == values
 
     def test_fork_mp_context_downgrades_when_retries_enabled(self) -> None:
         """Fork + retries warns and silently disables resilience.

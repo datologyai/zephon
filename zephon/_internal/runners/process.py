@@ -125,6 +125,9 @@ _SHUTDOWN_WATCHDOG_TIMEOUT = float(os.environ.get("ZEPHON_SHUTDOWN_WATCHDOG", "0
 #: to tighten resubmit-round-trip latency.
 _WATCHDOG_POLL_S = float(os.environ.get("ZEPHON_WATCHDOG_POLL_S", "5.0"))
 _SERVICE_POLL_S = 0.1
+#: How often the watchdog, waiting for room to resubmit a dead worker's
+#: command, checks that the replacement worker is alive and the run continues.
+_RESUBMIT_POLL_S = 0.1
 #: How often a worker waiting for a command or a result permit checks that the
 #: process owning it is still alive.
 _PARENT_POLL_S = 1.0
@@ -1423,27 +1426,68 @@ class ProcessStageRunner(
         # Non-det mode doesn't deadlock this way — permits are released
         # on arrival already via ``_forward_ready_result``, so workers
         # never back up against a stuck emit.  Skip the signal.
+        #
+        # The result queue is unbounded, so this put never waits for room.
         if state.deterministic and to_resubmit:
             try:
                 state.result_queue.put(_RelaxSignal(frozenset(to_resubmit)))
-            except ValueError:
-                # Queue closed mid-shutdown.  Pipeline is tearing down;
-                # skipping the signal is the right call.
+            except (ValueError, QueueTransportError):
+                # Queue closed mid-shutdown or aborted.  Pipeline is tearing
+                # down; skipping the signal is the right call.
                 return
 
-        # Resubmit.  The fresh worker is already draining ``task_queue`` so
-        # these puts can't deadlock.
+        # Resubmit.  The replacement drains ``task_queue``, but it can die as
+        # well (e.g. on the first command it takes), and then nothing frees
+        # room in a full queue.  ``_resubmit`` gives up instead of waiting
+        # forever with ``_shutdown_lock`` held; the next poll handles that
+        # death and resubmits whatever is still pending.
         task_queue = state.task_queue
         if task_queue is not None:
             for seq in to_resubmit:
                 cmd = state.pending_commands.get(seq)
                 if cmd is None:
                     continue
-                try:
-                    task_queue.put(cmd)
-                except ValueError:
-                    # Queue closed mid-shutdown.
+                if not self._resubmit(task_queue, cmd, proc):
                     return
+
+    def _resubmit(
+        self,
+        task_queue: _QueueLike[_WorkerCommand],
+        cmd: _WorkerCommand,
+        replacement: BaseProcess,
+    ) -> bool:
+        """Put a dead worker's command back on ``task_queue``.
+
+        The watchdog calls this with ``_shutdown_lock`` held, so it waits for
+        room in short steps and gives up once nothing will make room: the
+        replacement worker died, the run is stopping, or the queue is closed.
+
+        Args:
+            task_queue: The op's task queue.
+            cmd: The command to resubmit.
+            replacement: The worker just spawned in the dead worker's slot.
+
+        Returns:
+            Whether ``cmd`` was queued.  On False the caller stops
+            resubmitting; if the replacement died, the watchdog's next poll
+            handles that death and resubmits every command still pending.
+        """
+        while True:
+            try:
+                task_queue.put(cmd, timeout=_RESUBMIT_POLL_S)
+                return True
+            except queue.Full:
+                pass
+            except (ValueError, QueueTransportError):
+                # Queue closed mid-shutdown or aborted.
+                return False
+            context = self._active_context
+            if (
+                not replacement.is_alive()
+                or self._watchdog_stop.is_set()
+                or (context is not None and context.stop_event.is_set())
+            ):
+                return False
 
     def _log_worker_death(
         self,
