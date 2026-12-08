@@ -228,7 +228,10 @@ class Pipeline(_RecordOps):
 
         Args:
             parallelism: Number of parallel fetch workers. If None, uses default from traits.
-            max_batch: Maximum batch size for fetch accumulator. If None, uses default (64).
+            max_batch: Maximum batch size for fetch accumulator. If None, uses
+                default (64), or, when ``branch()`` reads fetch, the sum of the
+                branch ops' batch sizes (see ``branch()``). A value given here
+                is always used as is.
         """
         if parallelism is None:
             parallelism = max(1, self._fetch_node.op.traits().parallelism)
@@ -240,6 +243,7 @@ class Pipeline(_RecordOps):
             if max_batch < 1:
                 raise ValueError("Fetch max_batch must be >= 1.")
             self._fetch_node.op._max_batch = max_batch
+            self._fetch_node.op._max_batch_explicit = True
 
         return self
 
@@ -250,7 +254,9 @@ class Pipeline(_RecordOps):
 
         Args:
             parallelism: Number of parallel fetch workers. If None, uses default.
-            max_batch: Maximum batch size for fetch accumulator. If None, uses default (64).
+            max_batch: Maximum batch size for fetch accumulator. If None, uses
+                default (64), or the size ``branch()`` picks (see
+                ``fetch_parallelism``).
         """
         return self.fetch_parallelism(parallelism, max_batch)
 
@@ -352,6 +358,19 @@ class Pipeline(_RecordOps):
         placement any of them asks for; two different placements raise. The op
         before the branch takes that placement too when its own is "auto", so
         it runs in the branch ops' stage.
+
+        The runner cuts each batch of the op before the branch (U) into one
+        slice per branch, and each branch op runs each slice as a batch. So
+        that a branch op gets about a full batch, not U's batch over the
+        number of branches, a ``branch()`` that reads fetch batches fetch at
+        the sum of the branch ops' ``max_batch`` (with two branch ops of 64,
+        fetch batches 128), unless ``fetch(max_batch=...)`` set fetch's size.
+        A branch op then runs each slice whole up to twice its own
+        ``max_batch``, which it reaches only when records split unevenly.
+        This changes no output: fetch and every branch op are record-local,
+        and the merge restores input order. ``explain()`` shows the sizes as
+        ``max_batch=``. To keep fetch's and every branch op's own sizes, set
+        ``fetch(max_batch=...)``.
 
         ``explain()`` and errors number the ``branch()`` calls from 0: call
         ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops
