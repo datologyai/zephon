@@ -73,7 +73,11 @@ from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
-from zephon._internal.runners.branching import tag_branches
+from zephon._internal.runners.branching import (
+    output_counts,
+    split_branches,
+    tag_branches,
+)
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
@@ -410,8 +414,14 @@ class _ProcessWorkerConfig:
     spawn_wall_ns: int = 0  # Main process wall-clock time at spawn start
     memory_policy: PayloadMemoryPolicy | None = DEFAULT_PAYLOAD_MEMORY_POLICY
     #: When the op is U, its split's router and name, serialized with
-    #: cloudpickle like the op: the worker tags each output with its branch.
+    #: cloudpickle like the op: the worker routes each output.
     route_bytes: bytes | None = None
+    #: With ``route_bytes``: cut each result by branch (``split_branches``)
+    #: instead of tagging its records, because the merge runs in this stage.
+    route_split: bool = False
+    #: When the op is a branch op: count what each input of a batch gave
+    #: (``output_counts``), so the merge need not match records.
+    count_outputs: bool = False
 
 
 QueueFactory = Callable[..., _ClosableQueue[Any]]
@@ -515,6 +525,8 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
                 hard_cleanup = command.kind == "stop_hard"
                 _debug(f"worker[{config.worker_index}] received stop, exiting cleanly")
                 break
+            route_codes: bytes | None = None
+            counts: tuple[int, ...] | None = None
             if command.kind == "batch":
                 # Announce seq so the watchdog can attribute a crash to
                 # this batch (see ``worker_seq_slots`` field docstring).
@@ -527,9 +539,18 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
                 resolve_lazy_payloads(batch)
                 start_ns = time.perf_counter_ns() if command.collect_metrics else 0
                 outputs = op_instance.process_many(batch)
-                if route is not None:
-                    # U's work, done while its outputs are decoded.
+                # U's work, done while its outputs are decoded.
+                if route is not None and config.route_split:
+                    routed, route_codes = split_branches(outputs, *route)
+                    outputs = list[StreamItem](routed)
+                elif route is not None:
                     outputs = list[StreamItem](tag_branches(outputs, *route))
+                elif config.count_outputs:
+                    # A branch op's work: what each record gave, for the merge.
+                    counts = output_counts(
+                        cast(list[SampleRecord], batch),
+                        cast(list[SampleRecord], outputs),
+                    )
                 proc_ns = (
                     time.perf_counter_ns() - start_ns if command.collect_metrics else 0
                 )
@@ -552,6 +573,8 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
                 proc_ns=proc_ns,
                 collect_metrics=command.collect_metrics and command.kind == "batch",
                 ack=config.worker_index,
+                route_codes=route_codes,
+                output_counts=counts,
             )
             config.result_queue.put(result)
             # Announce "idle" after handing off the result.  If we die
@@ -1951,6 +1974,8 @@ class ProcessStageRunner(
             route_bytes=(
                 None if route is None else cloudpickle.dumps((route.router, route.name))
             ),
+            route_split=self._splits_in_workers(state),
+            count_outputs=state.in_branch,
         )
         proc: BaseProcess = self._process_factory(
             target=_process_worker_main,
