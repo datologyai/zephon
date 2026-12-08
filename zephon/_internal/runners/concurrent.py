@@ -8,11 +8,12 @@ U's results by branch (``split_branches``), so U's pump only slices it into
 groups with the routing edge, registers each group with the
 ``BranchAggregator`` and puts each slice on its branch op's queue; when U ran
 in an earlier stage, its workers tagged its records and the feeder does this.
-Each branch op's pump turns a slice into batches, and each batch's worker
-counts how many records each input gave (``output_counts``). The pump
-deposits each batch's result as one part with those counts. Whichever pump
-completes a group forwards it to the op after the merge (J), or out of the
-stage.
+Each branch op's pump turns a slice, together with the slices already queued
+behind it that fit in one batch, into batches, and each batch's worker counts
+how many records each input gave (``output_counts``). The pump cuts each
+batch's result back into one part per group, with those counts. Whichever
+pump completes a group forwards it to the op after the merge (J), or out of
+the stage.
 """
 
 import queue
@@ -59,6 +60,7 @@ from zephon._internal.stream import (
 )
 from zephon._internal.utils import buffered_iterable
 from zephon.observability.stats import BackpressureDelta, NodeMetricsDelta
+from zephon.ops.accumulators.counting import CountingAccumulator
 from zephon.types import SampleBatch, SampleRecord
 
 S = TypeVar("S", bound="ConcurrentOperatorState")
@@ -219,6 +221,9 @@ class ConcurrentOperatorState(BaseOperatorState):
     next_seq: int = field(init=False, default=0)
     emit_seq: int = field(init=False, default=0)
     pending_results: dict[int, RunnerResult] = field(init=False, default_factory=dict)
+    # What a branch op's pump took off its queue while it combined slices but
+    # could not combine; the pump handles it next.
+    held_input: Any = field(init=False, default=None)
     inflight: _InflightCounter = field(init=False)
     input_queue: _QueueLike[Sequence[RunnerStreamIn] | StopToken] = field(init=False)
     pump_timer: PumpTimer = field(init=False)
@@ -246,6 +251,7 @@ class ConcurrentOperatorState(BaseOperatorState):
         self.next_seq = 0
         self.emit_seq = 0
         self.pending_results.clear()
+        self.held_input = None
         _discard_queued(self.input_queue)
 
     @property
@@ -278,16 +284,20 @@ class ConcurrentRunContext:
     stop_sent: bool = False
 
 
-class _BranchBatch(NamedTuple):
-    """A batch a branch op runs: piece ``index`` of ``count`` of group ``k``.
+_Run = tuple[int, int, int, int]
+"""Part of a branch op's batch: group k, piece index, piece count, input count."""
 
-    ``inputs`` holds the batch's data records, so the pump can count what each
-    gave when the worker did not; ``None`` for a sentinel's batch.
+
+class _BranchBatch(NamedTuple):
+    """A batch a branch op runs, and the pieces of groups it holds.
+
+    ``runs`` cuts the batch's inputs, in order, into one run per group: piece
+    ``index`` of ``count`` of group ``k``, of ``size`` inputs. ``inputs`` holds
+    the batch's data records, so the pump can count what each gave when the
+    worker did not; ``None`` for a sentinel's batch, which is one run.
     """
 
-    k: int
-    index: int
-    count: int
+    runs: tuple[_Run, ...]
     inputs: list[SampleRecord] | None
 
 
@@ -803,45 +813,124 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     def _take_slice(
         self, state: S, piece: Slice, context: ConcurrentRunContext
     ) -> list[tuple[list[RunnerStreamIn], int]]:
-        """Cut a slice into batches and note which piece of its group each is.
+        """Cut a slice, and the slices queued behind it that fit, into batches.
 
-        The slice is flushed, so a group never waits for a later one, and the
-        batches get the next seqs. A slice that gives no batch, such as a
-        source-exhaustion notice the op already heard, is an empty part.
+        A data slice takes along the data slices already on the op's queue
+        while their records fit in one batch (:meth:`_combine_slices`); it
+        never waits for more. The slices are flushed, so a group never waits
+        for a later one, and the batches get the next seqs; each notes which
+        piece of which group each of its runs of inputs is. Inputs left in no
+        batch, as when the accumulator drops a partial batch, make an empty
+        piece of their group, and so does a source-exhaustion notice the op
+        already heard.
 
         Raises:
-            RuntimeError: If the op's accumulator put the slice's records out
-                of order across its batches.
+            RuntimeError: If the op's accumulator put the records out of order
+                across its batches.
         """
         point, branch = self._branch_of[state.op_index]
-        records = piece.records
-        # A slice holds data records, or one flush or end-of-data sentinel.
-        data = not records[0].meta.is_sentinel
-        ready = state.enqueue(records, force=True)
-        if not ready:
-            counts = (0,) * len(records) if data else None
-            point.aggregator.put(Part(piece.k, branch, 0, 1, [], counts))
-            return ready
         parts = point.parts[branch]
+        if piece.records[0].meta.is_sentinel:
+            # A sentinel's slice holds the sentinel alone.
+            ready = state.enqueue(piece.records, force=True)
+            if not ready:
+                point.aggregator.put(Part(piece.k, branch, 0, 1, []))
+            for index in range(len(ready)):
+                run = (piece.k, index, len(ready), 0)
+                parts[state.next_seq + index] = _BranchBatch((run,), None)
+            return ready
+        slices = self._combine_slices(state, piece)
+        if len(slices) == 1:
+            records = piece.records
+        else:
+            records = [record for each in slices for record in each.records]
+        ready = state.enqueue(records, force=True)
+        # Cut the records, in order, into runs by group: (slice, piece, inputs).
+        pieces = [0] * len(slices)
+        group = 0
+        left = len(slices[0].records)
+
+        def cut(size: int) -> list[tuple[int, int, int]]:
+            nonlocal group, left
+            runs: list[tuple[int, int, int]] = []
+            while size:
+                while not left:
+                    group += 1
+                    left = len(slices[group].records)
+                take = min(size, left)
+                runs.append((group, pieces[group], take))
+                pieces[group] += 1
+                size -= take
+                left -= take
+            return runs
+
+        cuts: list[list[tuple[int, int, int]]] = []
         start = 0
-        for index, (batch, _) in enumerate(ready):
+        for batch, _ in ready:
             end = start + len(batch)
-            if data and (
-                batch[0] is not records[start] or batch[-1] is not records[end - 1]
+            if (
+                end > len(records)
+                or batch[0] is not records[start]
+                or batch[-1] is not records[end - 1]
             ):
                 # Each batch keeps input order, so checking its ends checks
-                # that the batches cut the slice in order.
+                # that the batches cut the records in order.
                 raise RuntimeError(
                     f"{state.node.name!r} in branch {branch!r} of "
-                    f"{point.split.name} batched group {piece.k} out of input "
-                    "order; a branch op's batches must keep it"
+                    f"{point.split.name} batched group {slices[group].k} out of "
+                    "input order; a branch op's batches must keep it"
                 )
-            inputs = cast(list[SampleRecord], batch) if data else None
-            parts[state.next_seq + index] = _BranchBatch(
-                piece.k, index, len(ready), inputs
-            )
+            cuts.append(cut(len(batch)))
             start = end
+        # An accumulator that drops a partial batch (drop_last) leaves the last
+        # records in no batch: each run of them is a piece that gave nothing.
+        dropped = cut(len(records) - start)
+        for offset, ((batch, _), runs) in enumerate(zip(ready, cuts)):
+            parts[state.next_seq + offset] = _BranchBatch(
+                tuple(
+                    (slices[at].k, index, pieces[at], size) for at, index, size in runs
+                ),
+                cast(list[SampleRecord], batch),
+            )
+        for at, index, size in dropped:
+            point.aggregator.put(
+                Part(slices[at].k, branch, index, pieces[at], [], (0,) * size)
+            )
         return ready
+
+    def _combine_slices(self, state: S, piece: Slice) -> list[Slice]:
+        """Take the data slices queued behind ``piece`` that fit in its batch.
+
+        Only an op whose accumulator is a ``CountingAccumulator`` that keeps
+        partial batches combines: its ``max_batch`` bounds the records taken,
+        and the slices must share ``piece``'s lane, as its batches do. Branch
+        ops are record-local and not batch-shape-sensitive, so combining
+        changes no output. The first item that is not such a slice, or does
+        not fit, is held for the pump's next turn.
+        """
+        accumulator = state.accumulator_impl
+        if type(accumulator) is not CountingAccumulator or accumulator._drop_last:
+            return [piece]
+        limit = accumulator._max_batch
+        total = len(piece.records)
+        lane = piece.records[0].meta.lane_id
+        slices = [piece]
+        while total < limit:
+            try:
+                item = self._queue_get_nowait(state.input_queue)
+            except queue.Empty:
+                break
+            if not isinstance(item, Slice) or (
+                total + len(item.records) > limit
+                or item.records[0].meta.is_sentinel
+                or item.records[0].meta.lane_id != lane
+            ):
+                state.held_input = item
+                break
+            state.pump_timer.note("items_consumed")
+            slices.append(item)
+            total += len(item.records)
+        return slices
 
     def _deposit(
         self, state: S, result: RunnerResult, context: ConcurrentRunContext
@@ -865,21 +954,34 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 + f"returned batch {result.seq}, which came from no slice"
             )
         records = cast(list[SampleRecord], result.payload)
-        counts = None
+        aggregator = point.aggregator
+        runs = found.runs
         inputs = found.inputs
-        if inputs is not None:
-            counts = result.output_counts
-            if (
-                counts is None
-                or len(counts) != len(inputs)
-                or sum(counts) != len(records)
-            ):
-                counts = count_outputs_or_raise(
-                    point.merge.name, branch, [(found.k, len(inputs))], inputs, records
-                )
-        point.aggregator.put(
-            Part(found.k, branch, found.index, found.count, records, counts)
-        )
+        if inputs is None:
+            ((k, index, count, _),) = runs
+            aggregator.put(Part(k, branch, index, count, records))
+            return
+        counts = result.output_counts
+        if counts is None or len(counts) != len(inputs) or sum(counts) != len(records):
+            counts = count_outputs_or_raise(
+                point.merge.name,
+                branch,
+                [(k, size) for k, _, _, size in runs],
+                inputs,
+                records,
+            )
+        if len(runs) == 1:
+            ((k, index, count, _),) = runs
+            aggregator.put(Part(k, branch, index, count, records, counts))
+            return
+        first = 0
+        taken = 0
+        for k, index, count, size in runs:
+            given = counts[first : first + size]
+            end = taken + sum(given)
+            aggregator.put(Part(k, branch, index, count, records[taken:end], given))
+            first += size
+            taken = end
 
     def _record_result_metrics(self, state: S, result: RunnerResult) -> None:
         if not result.collect_metrics or result.error is not None:
@@ -1007,7 +1109,11 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 # Try non-blocking get first so we don't stall for 50 ms
                 # when input is already available.
                 try:
-                    item = self._queue_get_nowait(state.input_queue)
+                    if state.held_input is not None:
+                        item = state.held_input
+                        state.held_input = None
+                    else:
+                        item = self._queue_get_nowait(state.input_queue)
                 except queue.Empty:
                     self._drain_results(state, next_queue, context)
                     try:
