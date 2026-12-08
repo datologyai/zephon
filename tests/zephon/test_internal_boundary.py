@@ -80,16 +80,6 @@ _ALLOWED_INTERNAL_TEST_IMPORTS: dict[str, frozenset[str]] = {
             "zephon._internal.io.types:ShardLocator",
         }
     ),
-    # Split/merge graph setup shared by graph, planner, engine and runner tests.
-    "tests/helpers/branching.py": frozenset(
-        {
-            "zephon._internal.branching:Router",
-            "zephon._internal.graph:Graph",
-            "zephon._internal.graph:Merge",
-            "zephon._internal.graph:Node",
-            "zephon._internal.graph:Split",
-        }
-    ),
     # Engine fixtures shared by engine unit tests and coordination integration.
     "tests/helpers/engine.py": frozenset(
         {

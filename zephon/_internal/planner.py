@@ -5,8 +5,7 @@
 
 import dataclasses
 
-from zephon._internal.branching import stateless_violation
-from zephon._internal.graph import Graph, Merge, Node, Plan, Split, Stage, Vertex
+from zephon._internal.graph import Graph, Node, Plan, Stage
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
 from zephon._internal.ops.replay_filter import ReplayFilter
@@ -44,11 +43,8 @@ class Planner:
         `Engine` consumes these annotations to pick stage runners and expose
         diagnostics for the data-loading plan.
         """
-        branch_ops = self._branch_ops(graph)
         nodes = self._with_replay_filters(graph)
         self._validate_map_batch_ordering(nodes)
-        self._validate_branch_ops(graph.merges, branch_ops)
-        branch_placement = self._branch_placements(graph.merges, branch_ops)
 
         stages: list[Stage] = []
         current_nodes: list[Node] = []
@@ -77,19 +73,19 @@ class Planner:
             # traits = node.op.traits()
             # Right now, we fuse everything, unless we want to have a new placement (e.g. remote -> local)
             barrier = False
-            placement = branch_placement.get(id(node), node.placement)
             placement_change = (
-                current_nodes and current_placement != placement and placement != "auto"
+                current_nodes
+                and current_placement != node.placement
+                and node.placement != "auto"
             )
             if barrier or placement_change:
                 flush("barrier" if barrier else "placement-hint")
             current_nodes.append(node)
-            if placement != "auto":
-                current_placement = placement
+            if node.placement != "auto":
+                current_placement = node.placement
         flush("end")
 
         stages = self._split_batch_stages(stages)
-        self._place_branch_points(stages, graph.merges, branch_ops)
 
         indexable = True
         preserves_cursor_order = True
@@ -115,7 +111,7 @@ class Planner:
 
         explain_lines = []
         for idx, stage in enumerate(stages):
-            ops = self._explain_stage(stage, branch_ops)
+            ops = [f"{nd.name}@p{nd.parallelism}" for nd in stage.nodes]
             explain_lines.append(
                 f"Stage[{idx}] place={stage.placement} break='{stage.break_reason}' ops={ops}"
             )
@@ -128,273 +124,6 @@ class Planner:
             records_changed_by=tuple(records_changed_by),
             records_undeclared_by=tuple(records_undeclared_by),
         )
-
-    @staticmethod
-    def _explain_stage(
-        stage: Stage, branch_ops: dict[int, dict[str, list[Node]]]
-    ) -> list[str]:
-        """Describe a stage's ops for ``Plan.explain``.
-
-        Branch ops carry their split and branch name, as in
-        ``[split0.text]``. Each split shows up before its first branch op and
-        each merge after its last one. When every branch is a passthrough, the
-        split and merge show up right after the op they read.
-        """
-        position = {id(node): index for index, node in enumerate(stage.nodes)}
-        branch_of: dict[int, str] = {}
-        before: dict[int, list[str]] = {}
-        after: dict[int, list[str]] = {}
-        for merge in stage.merges:
-            split = merge.split
-            opened = f"{split.name}({', '.join(split.router.branches)})"
-            ops: list[Node] = []
-            for name, chain in branch_ops[id(merge)].items():
-                for node in chain:
-                    branch_of[id(node)] = f"{split.name}.{name}"
-                    ops.append(node)
-            if not ops:
-                after.setdefault(id(split.input), []).extend([opened, merge.name])
-                continue
-            ops.sort(key=lambda node: position[id(node)])
-            before.setdefault(id(ops[0]), []).append(opened)
-            after.setdefault(id(ops[-1]), []).append(merge.name)
-
-        entries: list[str] = []
-        for node in stage.nodes:
-            entries.extend(before.get(id(node), []))
-            text = f"{node.name}@p{node.parallelism}"
-            branch = branch_of.get(id(node))
-            entries.append(text if branch is None else f"[{branch}] {text}")
-            entries.extend(after.get(id(node), []))
-        return entries
-
-    def _branch_ops(self, graph: Graph) -> dict[int, dict[str, list[Node]]]:
-        """Check every split and merge pair and return each merge's branch ops.
-
-        Each split needs exactly one merge with the same branches, must come
-        before any Batch (a split routes records, not batches), and feeds only
-        the first op of each branch. An op that reads a split or merge reads
-        nothing else, and only the next op in its branch or the merge reads a
-        branch op.
-
-        Returns:
-            For each merge (keyed by ``id``), branch name to that branch's ops,
-            from the op that reads the split to the merge's tail. A
-            passthrough branch has none.
-        """
-        position = {id(node): index for index, node in enumerate(graph.nodes)}
-        first_batch = next(
-            (
-                index
-                for index, node in enumerate(graph.nodes)
-                if isinstance(node.op, Batch)
-            ),
-            None,
-        )
-        merges_of: dict[int, list[Merge]] = {id(split): [] for split in graph.splits}
-        for merge in graph.merges:
-            if id(merge.split) not in merges_of:
-                raise ValueError(
-                    f"merge {merge.name!r} rejoins split {merge.split.name!r}, "
-                    "which is not in the graph"
-                )
-            merges_of[id(merge.split)].append(merge)
-        for split in graph.splits:
-            count = len(merges_of[id(split)])
-            if count != 1:
-                raise ValueError(
-                    f"split {split.name!r} has {count} merges; it needs exactly one"
-                )
-            if id(split.input) not in position:
-                raise ValueError(
-                    f"split {split.name!r} reads {split.input.name!r}, which is "
-                    "not in the graph"
-                )
-            if first_batch is not None and position[id(split.input)] >= first_batch:
-                raise ValueError(
-                    "branch() cannot come after batch(): a branch routes records, "
-                    "but after batch() the stream carries batches. Call branch() "
-                    "before batch()."
-                )
-
-        readers: dict[int, list[Node]] = {}
-        for node in graph.nodes:
-            for inp in node.inputs:
-                if isinstance(inp, (Split, Merge)):
-                    if len(node.inputs) != 1:
-                        raise ValueError(
-                            f"op {node.name!r} reads {inp.name!r} and other "
-                            "inputs; an op after a split or merge reads only it"
-                        )
-                    readers.setdefault(id(inp), []).append(node)
-
-        result: dict[int, dict[str, list[Node]]] = {}
-        next_op: dict[int, Node | None] = {}
-        for merge in graph.merges:
-            split = merge.split
-            if tuple(merge.branches) != split.router.branches:
-                raise ValueError(
-                    f"merge {merge.name!r} rejoins branches {list(merge.branches)}, "
-                    f"but split {split.name!r} routes to {list(split.router.branches)}"
-                )
-            chains = {name: self._walk_branch(merge, name) for name in merge.branches}
-            firsts = [chain[0] for chain in chains.values() if chain]
-            split_readers = readers.get(id(split), [])
-            if len(split_readers) != len(firsts) or {id(n) for n in split_readers} != {
-                id(n) for n in firsts
-            }:
-                raise ValueError(
-                    f"split {split.name!r} must feed the first op of each of its "
-                    "branches and nothing else"
-                )
-            if len(readers.get(id(merge), [])) > 1:
-                raise ValueError(f"merge {merge.name!r} feeds more than one op")
-            for chain in chains.values():
-                for node, after in zip(chain, [*chain[1:], None]):
-                    next_op[id(node)] = after
-            result[id(merge)] = chains
-
-        for node in graph.nodes:
-            for inp in node.inputs:
-                if id(inp) in next_op and next_op[id(inp)] is not node:
-                    raise ValueError(
-                        f"op {node.name!r} reads branch op {inp.name!r} directly; "
-                        "ops after the branches read their merge"
-                    )
-        return result
-
-    @staticmethod
-    def _walk_branch(merge: Merge, name: str) -> list[Node]:
-        """Return branch ``name``'s ops, from the op that reads the split to its tail.
-
-        A passthrough branch, which the merge maps to the split, has no ops.
-        """
-        tail = merge.branches[name]
-        if tail is merge.split:
-            return []
-        if not isinstance(tail, Node):
-            raise ValueError(
-                f"branch {name!r} of merge {merge.name!r} reads split "
-                f"{tail.name!r}, not its own split {merge.split.name!r}"
-            )
-        chain: list[Node] = [tail]
-        while len(chain[-1].inputs) == 1:
-            (inp,) = chain[-1].inputs
-            if inp is merge.split:
-                return chain[::-1]
-            if not isinstance(inp, Node):
-                break
-            chain.append(inp)
-        raise ValueError(
-            f"branch {name!r} of merge {merge.name!r} does not lead back to "
-            f"split {merge.split.name!r}"
-        )
-
-    @staticmethod
-    def _validate_branch_ops(
-        merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
-    ) -> None:
-        """Reject branch ops that are not stateless and record-local.
-
-        The runner flushes a branch op after every slice of the split's
-        output, so its output must not depend on how its input is cut into
-        batches.
-        """
-        for merge in merges:
-            for branch, chain in branch_ops[id(merge)].items():
-                for node in chain:
-                    reason = stateless_violation(node)
-                    if reason is not None:
-                        raise ValueError(
-                            f"op {node.name!r} in branch {branch!r} of "
-                            f"{merge.split.name} cannot run in a branch: {reason}. "
-                            "Branches take only stateless, record-local ops; add "
-                            "this op after the branch() call."
-                        )
-
-    @staticmethod
-    def _branch_placements(
-        merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
-    ) -> dict[int, str]:
-        """Return the placement each branch op and U is staged with, keyed by ``id``.
-
-        A split's branch ops run in one stage, but stage breaks follow node
-        order and an "auto" op joins the stage before it. So every branch op
-        takes the one placement its split's ops ask for; otherwise whether the
-        branches fit in one stage would depend on the order they are listed in.
-
-        An "auto" U, the op the split reads, takes that placement too, so it
-        runs in the branch ops' stage rather than leaving them a stage of their
-        own. A U that asks for another placement stays in its own stage, which
-        then routes records for the next one.
-
-        Raises:
-            ValueError: If a split's branch ops ask for different placements.
-        """
-        placements: dict[int, str] = {}
-        for merge in merges:
-            chains = branch_ops[id(merge)]
-            asked = [
-                (branch, node)
-                for branch, chain in chains.items()
-                for node in chain
-                if node.placement != "auto"
-            ]
-            if len({node.placement for _, node in asked}) > 1:
-                listed = ", ".join(
-                    f"[{merge.split.name}.{branch}] {node.name}={node.placement!r}"
-                    for branch, node in asked
-                )
-                raise ValueError(
-                    f"the branches of {merge.split.name} (after "
-                    f"{merge.split.input.name!r}) ask for different placements: "
-                    f"{listed}. They run in one stage, so give their ops the "
-                    "same placement or 'auto'."
-                )
-            if asked:
-                placement = asked[0][1].placement
-                for chain in chains.values():
-                    for node in chain:
-                        placements[id(node)] = placement
-                upstream = merge.split.input
-                if placements.get(id(upstream), upstream.placement) == "auto":
-                    placements[id(upstream)] = placement
-        return placements
-
-    @staticmethod
-    def _place_branch_points(
-        stages: list[Stage],
-        merges: list[Merge],
-        branch_ops: dict[int, dict[str, list[Node]]],
-    ) -> None:
-        """Put each split and merge in the stage that runs their branch ops.
-
-        When every branch is a passthrough, that is the stage of the op the
-        split reads. Each split also goes in ``routes`` of the stage that runs
-        that op, U, because U's workers call the split's router.
-        """
-        stage_of = {id(node): stage for stage in stages for node in stage.nodes}
-        for merge in merges:
-            stage_of[id(merge.split.input)].routes.append(merge.split)
-            homes = [
-                (f"[{merge.split.name}.{branch}] {node.name}", stage_of[id(node)])
-                for branch, chain in branch_ops[id(merge)].items()
-                for node in chain
-            ]
-            if not homes:
-                home = stage_of[id(merge.split.input)]
-                home.splits.append(merge.split)
-                home.merges.append(merge)
-                continue
-            first = homes[0][1]
-            if any(home is not first for _, home in homes):
-                listed = ", ".join(f"{label} in {home.name!r}" for label, home in homes)
-                raise ValueError(
-                    f"the branch ops of {merge.split.name} landed in different "
-                    f"stages ({listed}); they must run in one stage"
-                )
-            first.splits.append(merge.split)
-            first.merges.append(merge)
 
     def _validate_map_batch_ordering(self, nodes: list[Node]) -> None:
         """Ensure map operators appear on the correct side of Batch."""
@@ -527,7 +256,7 @@ class Planner:
         replaced: dict[int, Node] = {}
         for original in graph.nodes:
             node = original
-            inputs: list[Vertex] = [replaced.get(id(inp), inp) for inp in node.inputs]
+            inputs: list[Node] = [replaced.get(id(inp), inp) for inp in node.inputs]
             if isinstance(node.op, Batch):
                 has_batch = True
                 # ReplayFilter must be single-threaded per stage to maintain per-lane equality replay semantics.
@@ -550,27 +279,16 @@ class Planner:
             nodes.append(node)
 
         if not has_batch and nodes:
-            tail = self._tail(graph)
+            tail = nodes[-1]
             # Keep replay filtering single-threaded at the tail.
             dop = 1
             filter_node = Node(
                 name=f"{tail.name}_replay_filter",
                 op=ReplayFilter(),
                 inputs=[tail],
-                placement=nodes[-1].placement,
+                placement=tail.placement,
                 parallelism=dop,
             )
             nodes.append(filter_node)
 
         return nodes
-
-    @staticmethod
-    def _tail(graph: Graph) -> Node | Merge:
-        """Return the vertex the pipeline ends with.
-
-        That is the last op, unless the pipeline ends right after
-        ``branch()``: then it is the merge nothing reads.
-        """
-        read = {id(inp) for node in graph.nodes for inp in node.inputs}
-        unread = [merge for merge in graph.merges if id(merge) not in read]
-        return unread[-1] if unread else graph.nodes[-1]

@@ -3,12 +3,9 @@
 
 """Tests for RuntimeSpec dataclasses and resolve_runtime_spec."""
 
-from typing import Any
-
 import pytest
 
-from tests.helpers.branching import branch_point, router
-from zephon._internal.graph import Graph, Plan
+from zephon._internal.graph import Graph
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.planner import Planner
 from zephon._internal.runtime_spec import (
@@ -181,134 +178,6 @@ def test_explain_contains_bookkeeping():
     spec = resolve_runtime_spec(plan, RuntimeOptions())
     text = spec.explain(plan)
     assert "Bookkeeping=" in text
-
-
-def _explain_ops(plan: Plan, stage_index: int, **options: Any) -> list[str]:
-    """Return the lines ``RuntimeSpec.explain`` prints for one stage's ops."""
-    spec = resolve_runtime_spec(plan, RuntimeOptions(op_queue_capacity=8, **options))
-    lines = spec.explain(plan).splitlines()
-    header = f"Stage[{stage_index}] "
-    start = next(i for i, line in enumerate(lines) if line.startswith(header))
-    end = next(i for i in range(start, len(lines)) if lines[i].startswith("  --["))
-    return lines[start + 1 : end]
-
-
-@pytest.mark.parametrize(
-    ("runner", "connector"), [("threads", " -[in_q=8]-> "), ("inline", " -> ")]
-)
-def test_explain_prints_an_unbranched_stage_as_one_chain(
-    runner: str, connector: str
-) -> None:
-    graph = Graph()
-    graph.add("b", DelayById(), graph.add("a", DelayById(), parallelism=2))
-
-    plan = Planner().make_plan(graph)
-
-    assert _explain_ops(plan, 0, runner=runner) == [
-        "  " + connector.join(["a@p2", "b@p8", "b_replay_filter@p1"])
-    ]
-
-
-def test_explain_shows_each_branch_under_its_split() -> None:
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    _, merge = branch_point(graph, upstream, {"text": DelayById(), "chat": DelayById()})
-    graph.add("j", DelayById(), merge)
-
-    plan = Planner().make_plan(graph)
-
-    # No queue before the split: U's workers route each record.
-    assert _explain_ops(plan, 0, runner="threads") == [
-        "  u@p8 -> split0(text, chat)",
-        "    [split0.text] -[in_q=8]-> text@p8",
-        "    [split0.chat] -[in_q=8]-> chat@p8",
-        "  merge0 -[in_q=8]-> j@p8 -[in_q=8]-> j_replay_filter@p1",
-    ]
-
-
-def test_explain_shows_passthrough_branches() -> None:
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    _, merge = branch_point(graph, upstream, {"text": None, "chat": DelayById()})
-    graph.add("j", DelayById(), merge)
-
-    plan = Planner().make_plan(graph)
-
-    assert _explain_ops(plan, 0, runner="inline") == [
-        "  u@p8 -> split0(text, chat)",
-        "    [split0.text] passthrough",
-        "    [split0.chat] -> chat@p8",
-        "  merge0 -> j@p8 -> j_replay_filter@p1",
-    ]
-
-
-def test_explain_starts_a_stage_at_the_split_when_u_runs_upstream() -> None:
-    graph = Graph()
-    # U asks for a placement of its own, so it keeps its stage.
-    upstream = graph.add("u", DelayById(), placement="local")
-    _, merge = branch_point(
-        graph,
-        upstream,
-        {"text": None, "chat": DelayById()},
-        placements={"chat": "remote"},
-    )
-    graph.add("j", DelayById(), merge)
-
-    plan = Planner().make_plan(graph)
-
-    # U's stage holds no branch op, so it prints as before.
-    assert _explain_ops(plan, 0, runner="inline") == ["  u@p8"]
-    assert _explain_ops(plan, 1, runner="inline") == [
-        "  split0(text, chat)",
-        "    [split0.text] passthrough",
-        "    [split0.chat] -> chat@p8",
-        "  merge0 -> j@p8 -> j_replay_filter@p1",
-    ]
-
-
-def test_explain_ends_a_stage_at_the_merge_when_the_next_op_runs_downstream() -> None:
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    _, merge = branch_point(graph, upstream, {"text": DelayById(), "chat": None})
-    graph.add("j", DelayById(), merge, placement="local2")
-
-    plan = Planner().make_plan(graph)
-
-    assert _explain_ops(plan, 0, runner="threads") == [
-        "  u@p8 -> split0(text, chat)",
-        "    [split0.text] -[in_q=8]-> text@p8",
-        "    [split0.chat] passthrough",
-        "  merge0",
-    ]
-    assert _explain_ops(plan, 1, runner="threads") == [
-        "  j@p8 -[in_q=8]-> j_replay_filter@p1"
-    ]
-
-
-def test_explain_walks_two_branch_points_and_a_branch_of_two_ops() -> None:
-    graph = Graph()
-    split = graph.add_split("split0", graph.add("u", DelayById()), router("a", "b"))
-    first = graph.add("a1", DelayById(), split)
-    merge = graph.add_merge(
-        "merge0", split, {"a": graph.add("a2", DelayById(), first), "b": split}
-    )
-    between = graph.add("j", DelayById(), merge)
-    _, merge1 = branch_point(
-        graph, between, {"c": DelayById(), "d": DelayById()}, index=1
-    )
-    graph.add("k", DelayById(), merge1)
-
-    plan = Planner().make_plan(graph)
-
-    assert _explain_ops(plan, 0, runner="inline") == [
-        "  u@p8 -> split0(a, b)",
-        "    [split0.a] -> a1@p8 -> a2@p8",
-        "    [split0.b] passthrough",
-        "  merge0 -> j@p8 -> split1(c, d)",
-        "    [split1.c] -> c@p8",
-        "    [split1.d] -> d@p8",
-        "  merge1 -> k@p8 -> k_replay_filter@p1",
-    ]
 
 
 # ---------------------------------------------------------------------------

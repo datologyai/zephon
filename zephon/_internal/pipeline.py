@@ -23,7 +23,6 @@ from typing import (
     overload,
 )
 
-from zephon._internal.branching import Router
 from zephon._internal.checkpoint._aggregation import (
     aggregate_checkpoint,
     requires_aggregation,
@@ -31,7 +30,7 @@ from zephon._internal.checkpoint._aggregation import (
 from zephon._internal.coordination import CheckpointCoordinator, make_coordinator
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
-from zephon._internal.graph import Graph, Merge, Node, Plan, Split
+from zephon._internal.graph import Graph, Node, Plan
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
@@ -42,7 +41,7 @@ from zephon._internal.ops.prefetch import PrefetchOp
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
 from zephon._internal.ops.tokenize_base import TokenizeBase
 from zephon._internal.planner import Planner
-from zephon._internal.record_ops import Branch, _BranchOp, _mutates_graph, _RecordOps
+from zephon._internal.record_ops import _mutates_graph, _RecordOps
 from zephon._internal.runtime_spec import (
     RuntimeSpec,
     resolve_mtp_buffer,
@@ -65,7 +64,7 @@ from zephon.ops.base import BaseOp
 from zephon.ops.config import PackingAlgorithm
 from zephon.ops.grouping import DomainGroups
 from zephon.options import RuntimeOptions
-from zephon.types import SampleBatch, SampleId, SamplePayload, SampleRecord, StreamItem
+from zephon.types import SampleBatch, SampleId, SampleRecord, StreamItem
 from zephon.validation import ValidationError, preflight_tokenizers
 from zephon.work import WorkSource
 from zephon.work.token_estimation import _PreTokenizeReplay, _UnreplayableOp
@@ -201,9 +200,7 @@ class Pipeline(_RecordOps):
         self._fetch_node: Node[FetchOp] = self._graph.add(
             "fetch", FetchOp(), placement="local"
         )
-        # The vertex the next op takes as input: the last op, or the merge right
-        # after branch().
-        self._tail: Node[Any] | Merge = self._fetch_node
+        self._tail: Node[Any] = self._fetch_node
         # Optional prefetch node inserted before fetch
         self._prefetch_node: Node[PrefetchOp] | None = None
 
@@ -328,113 +325,6 @@ class Pipeline(_RecordOps):
         # Update fetch node to depend on prefetch
         self._fetch_node.inputs = [prefetch_node]
 
-        return self
-
-    @_mutates_graph
-    def branch(
-        self,
-        by: Callable[[SamplePayload], str],
-        branches: Mapping[str, Callable[["Branch"], "Branch"]],
-        *,
-        default: str | None = None,
-    ) -> "Pipeline":
-        """Route each record to one branch, then merge the branches back.
-
-        ``by`` picks a branch for each record from its payload. Each branch
-        holds at most one stateless, record-local op (``map_transform``,
-        ``add_op``, ``decode_text``, ``tokenize``, ``tokenize_chat`` or
-        ``expand_chat``); ``lambda b: b`` is a passthrough branch with no op,
-        whose records go straight to the merge.
-        The branches merge back in input order before the next op, so the
-        output is the same as a chain whose op picks per record with an
-        if/else. Branches route records, so call ``branch()`` before
-        ``batch()``. The branch ops run in one stage, so they all take the
-        placement any of them asks for; two different placements raise. The op
-        before the branch takes that placement too when its own is "auto", so
-        it runs in the branch ops' stage.
-
-        ``explain()`` and errors number the ``branch()`` calls from 0: call
-        ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops
-        show as ``[split{i}.<branch>] <op>``.
-
-        Args:
-            by: Returns a branch name for a record's payload. It runs in the
-                workers of the op before the branch, right after that op, so
-                it must be deterministic and read only the payload. The
-                process and Ray runners send it to their workers with
-                cloudpickle, as they do ops, so a lambda works.
-            branches: Branch name to a function that receives an empty
-                `Branch` and returns it, with at most one op added.
-            default: Branch for keys that name no branch. Without it, an
-                unknown key raises while the pipeline runs.
-
-        Returns:
-            Self for method chaining.
-
-        Raises:
-            ValueError: On an empty or invalid branch name, an unknown
-                ``default``, a branch with more than one op, or a ``branch()``
-                right after another one.
-            TypeError: If ``by`` is not callable or a branch function does not
-                return the `Branch` it was given.
-
-        Example:
-            >>> pipeline.branch(
-            ...     by=lambda p: "chat" if "messages" in p else "text",
-            ...     branches={
-            ...         "text": lambda b: b.tokenize(tokenizer_id="gpt2", field="text"),
-            ...         "chat": lambda b: b.tokenize_chat(tokenizer_id="gpt2"),
-            ...     },
-            ... )
-        """
-        if not callable(by):
-            raise TypeError(f"branch() needs a callable `by`, got {type(by).__name__}")
-        if isinstance(self._tail, Merge):
-            raise ValueError(
-                "branch() cannot follow another branch() directly; add an op "
-                "after the first one to merge its branches"
-            )
-        upstream = self._tail
-        if not branches:
-            raise ValueError("branch() needs at least one branch")
-        for name in branches:
-            if not isinstance(name, str) or not name:
-                raise ValueError(
-                    f"branch names must be non-empty strings, got {name!r}"
-                )
-        if default is not None and default not in branches:
-            raise ValueError(
-                f"default={default!r} names no branch; branches: {list(branches)}"
-            )
-
-        # Build every branch before touching the graph, so a failing branch
-        # function leaves the pipeline as it was.
-        index = len(self._graph.splits)
-        held: dict[str, _BranchOp | None] = {}
-        for name, build in branches.items():
-            builder = Branch(name)
-            if build(builder) is not builder:
-                raise TypeError(
-                    f"branch {name!r} of split{index}: the function must return "
-                    "the Branch it received, e.g. `lambda b: b.tokenize(...)`"
-                )
-            held[name] = builder._held
-        router = Router(by=by, branches=tuple(held), default=default)
-        split = self._graph.add_split(f"split{index}", upstream, router)
-        # A passthrough branch has no op, so the merge reads the split for it.
-        branch_ops: dict[str, Node[Any] | Split] = {
-            name: split
-            if op is None
-            else self._graph.add(
-                op.name,
-                op.op,
-                split,
-                placement=op.placement,
-                parallelism=op.parallelism,
-            )
-            for name, op in held.items()
-        }
-        self._tail = self._graph.add_merge(f"merge{index}", split, branch_ops)
         return self
 
     @_mutates_graph

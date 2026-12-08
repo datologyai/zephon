@@ -1,17 +1,11 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Record-level builder methods shared by `Pipeline` and `Branch`.
-
-``Pipeline`` appends each op these methods build to its graph. ``Branch``
-holds one of them until ``Pipeline.branch()`` wires it after the op before the
-branches.
-"""
+"""Record-level operator builders for Pipeline."""
 
 import functools
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import Any, Callable, Optional, Self, TypeVar, Union, cast, overload
 
 from zephon._internal.functional_op import _FunctionalOp
@@ -55,12 +49,7 @@ def _mutates_graph(method: _PipelineMethod) -> _PipelineMethod:
 
 
 class _RecordOps:
-    """Record-level builder methods shared by `Pipeline` and `Branch`.
-
-    Each method builds one stateless, record-local op and hands it to
-    ``_attach``: `Pipeline` appends it to the graph, while `Branch` holds it
-    until ``Pipeline.branch()`` wires it after U.
-    """
+    """Build record-level operators and attach them to the pipeline."""
 
     def _invalidate_plan(self) -> None:
         raise NotImplementedError
@@ -597,52 +586,3 @@ class _RecordOps:
             parallelism=parallelism,
         )
         return self
-
-
-@dataclass(frozen=True)
-class _BranchOp:
-    """The op a `Branch` holds until ``Pipeline.branch()`` adds it."""
-
-    name: str
-    op: BaseOp
-    placement: str
-    parallelism: Optional[int]
-
-
-class Branch(_RecordOps):
-    """Builds one branch of ``Pipeline.branch()``.
-
-    A branch function receives an empty ``Branch`` and returns it. Call one
-    record-level method on it to add that branch's op, or none to pass records
-    through. A branch holds at most one op for now; steps that follow go on
-    the pipeline after the ``branch()`` call.
-    """
-
-    def __init__(self, name: str) -> None:
-        """Start an empty branch called ``name``."""
-        self._name = name
-        self._held: _BranchOp | None = None
-
-    def __repr__(self) -> str:
-        """Describe the branch and the op it holds."""
-        held = self._held.name if self._held is not None else "passthrough"
-        return f"Branch({self._name!r}, {held})"
-
-    def _invalidate_plan(self) -> None:
-        """Do nothing: a branch caches no plan; ``Pipeline.branch()`` does."""
-
-    def _attach(
-        self,
-        name: str,
-        op: BaseOp,
-        *,
-        placement: str,
-        parallelism: Optional[int],
-    ) -> None:
-        if self._held is not None:
-            raise ValueError(
-                f"branch {self._name!r} already holds {self._held.name!r}; a "
-                "branch holds at most one op for now, so add later steps after "
-                "the branch() call"
-            )
-        self._held = _BranchOp(name, op, placement, parallelism)

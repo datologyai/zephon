@@ -1,16 +1,7 @@
 # Copyright 2025 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Inline stage runner that executes operators synchronously.
-
-The runner walks its stage along the graph's edges. A plain op feeds the next
-one. A branch point (a split, the ops of its branches and its merge) runs as
-one step: the routing edge cuts the output of the op before the branches (U)
-into groups, each slice runs through its branch's ops, and the
-``BranchAggregator`` rebuilds every group in input order for the op after the
-merge (J). When U runs in this stage, it tags each record with its branch
-right after ``process_many``.
-"""
+"""Inline stage runner that executes operators synchronously."""
 
 import threading
 from contextlib import contextmanager
@@ -18,20 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any, Generator, Iterable, Iterator, Literal, Sequence, cast
 
 from zephon._internal.flush_context import shutdown_flush
-from zephon._internal.graph import Merge, Node, Stage
+from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
-from zephon._internal.runners.base import (
-    BaseOperatorState,
-    BranchStep,
-    StageRunnerBase,
-)
-from zephon._internal.runners.branching import (
-    BranchAggregator,
-    Part,
-    RoutingEdge,
-    tag_branches,
-)
+from zephon._internal.runners.base import BaseOperatorState, StageRunnerBase
 from zephon._internal.stream import (
     Microbatch,
     RunnerStageIn,
@@ -43,7 +24,7 @@ from zephon._internal.utils.cleanup import cleanup_budget, remaining_cleanup_tim
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
 from zephon.ops.base import BaseOp
-from zephon.types import SampleRecord, StreamItem
+from zephon.types import StreamItem
 
 
 @dataclass
@@ -54,47 +35,6 @@ class _InlineOperatorState(BaseOperatorState):
         instance = self.instances[self.rr_cursor]
         self.rr_cursor = (self.rr_cursor + 1) % len(self.instances)
         return instance
-
-
-class _BranchPoint(BranchStep[_InlineOperatorState]):
-    """A branch point with its routing edge and aggregator.
-
-    Each group finishes before :meth:`InlineStageRunner._run_branch_point`
-    returns, so the aggregator holds no group between calls and needs no
-    stops: the stream ends when ``run()`` does.
-    """
-
-    def __init__(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
-    ) -> None:
-        super().__init__(merge, chains)
-        self._rebuilt: list[SampleRecord] = []
-        self.edge, self.aggregator = self._join()
-
-    def reset(self) -> None:
-        """Start a run: group numbers restart at 0 and nothing is pending."""
-        self._rebuilt = []
-        self.edge, self.aggregator = self._join()
-
-    def _join(self) -> tuple[RoutingEdge, BranchAggregator]:
-        aggregator = BranchAggregator(
-            self.merge.name,
-            self.split.router.branches,
-            (self.split.name,),
-            # Groups complete in k order here, so this costs nothing.
-            deterministic=True,
-            forward=self._forward,
-            forward_stop=lambda: None,
-        )
-        return RoutingEdge.for_merge(self.merge), aggregator
-
-    def _forward(self, records: list[SampleRecord]) -> None:
-        self._rebuilt.extend(records)
-
-    def take_rebuilt(self) -> list[SampleRecord]:
-        """Return the records the aggregator forwarded since the last call."""
-        rebuilt, self._rebuilt = self._rebuilt, []
-        return rebuilt
 
 
 class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
@@ -132,12 +72,6 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             measure_bytes=measure_bytes,
             stage_output_mode=stage_output_mode,
         )
-        self._points = [step for step in self._steps if isinstance(step, _BranchPoint)]
-
-    def _branch_step(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
-    ) -> _BranchPoint:
-        return _BranchPoint(merge, chains)
 
     def _make_operator_state(
         self,
@@ -212,12 +146,6 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         start_ns = self._node_sw.start()
         try:
             outputs: Microbatch = instance.process_many(batch)
-            if state.route is not None:
-                # U's work, done while its outputs are decoded.
-                outputs = cast(
-                    Microbatch,
-                    tag_branches(outputs, state.route.router, state.route.name),
-                )
         finally:
             proc_ns = self._node_sw.elapsed(start_ns)
 
@@ -251,42 +179,18 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         force: bool,
     ) -> Microbatch:
         current: Sequence[RunnerStreamIn] = list(payloads)
-        for step in self._steps:
-            if isinstance(step, BranchStep):
-                current = self._run_branch_point(cast(_BranchPoint, step), current)
-            else:
-                current = self._apply_operator_state(step, current, force=force)
+        for state in self.ops:
+            current = self._apply_operator_state(state, current, force=force)
         return cast(Microbatch, current)
 
     def _finalize_pipeline(self) -> Microbatch:
-        return self._process_pipeline((), force=True)
-
-    def _run_branch_point(
-        self, point: _BranchPoint, inputs: Sequence[RunnerStreamIn]
-    ) -> Microbatch:
-        """Route U's output, run each slice through its branch, and rebuild it.
-
-        Each slice is flushed through its branch's ops, so a group never waits
-        for a later one. The planner admits only branch ops whose output does
-        not depend on how their input is cut into batches.
-        """
-        aggregator = point.aggregator
-        try:
-            records = cast(Sequence[SampleRecord], inputs)
-            for group in point.edge.route(records):
-                aggregator.register(group.header)
-                for part in group.parts:
-                    aggregator.put(part)
-                for branch, piece in group.slices.items():
-                    current: Sequence[RunnerStreamIn] = piece.records
-                    for state in point.chains[branch]:
-                        current = self._apply_operator_state(state, current, force=True)
-                    outputs = cast(list[SampleRecord], current)
-                    aggregator.put(Part(group.header.k, branch, 0, 1, outputs))
-        except BaseException:
-            aggregator.abort()
-            raise
-        return cast(Microbatch, point.take_rebuilt())
+        if not self.ops:
+            return []
+        pending: Sequence[RunnerStreamIn] = ()
+        for state in self.ops:
+            outputs = self._apply_operator_state(state, pending, force=True)
+            pending = outputs
+        return cast(Microbatch, pending)
 
     def _cancel_upstream(self, upstream_iter: Iterator[RunnerStageIn] | None) -> None:
         if upstream_iter is None:
@@ -313,16 +217,12 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
             upstream_iter = iter(upstream)
             upstream_holder["iter"] = upstream_iter
             try:
-                # A branch point whose branches are all passthrough has no
-                # ops but still routes.
-                if not self._steps:
+                if not self.ops:
                     yield from self._run_passthrough(upstream_iter, stop_event)
                     return
 
                 for state in self.ops:
                     state.reset_buffers()
-                for point in self._points:
-                    point.reset()
 
                 for elem in upstream_iter:
                     if stop_event.is_set():

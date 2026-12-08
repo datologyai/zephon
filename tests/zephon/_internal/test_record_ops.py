@@ -1,79 +1,11 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""The `Branch` builder, the `_RecordOps` base and the `_mutates_graph` decorator.
-
-The record-level methods themselves are tested through `Pipeline` in
-``tests/zephon/test_pipeline*.py`` and per op under ``tests/zephon/_internal/ops``.
-"""
-
-from __future__ import annotations
-
-from typing import Any
+"""Tests for record-level pipeline builders and plan invalidation."""
 
 import pytest
 
-from zephon._internal.ops.decode_text import DecodeText
-from zephon._internal.ops.map_transform import MapTransform
-from zephon._internal.record_ops import Branch, _mutates_graph, _RecordOps
-
-
-def _identity(payload: Any) -> Any:
-    return payload
-
-
-def test_branch_holds_the_op_its_method_builds() -> None:
-    branch = Branch("text")
-
-    assert branch.map_transform(_identity, placement="remote", parallelism=3) is branch
-    held = branch._held
-    assert held is not None
-    assert (held.name, held.placement, held.parallelism) == (
-        "map_transform",
-        "remote",
-        3,
-    )
-    assert isinstance(held.op, MapTransform)
-
-
-def test_branch_keeps_the_placement_a_method_forces() -> None:
-    held = Branch("text").decode_text()._held
-
-    assert held is not None and isinstance(held.op, DecodeText)
-    assert held.placement == "local"
-
-
-def test_branch_holds_at_most_one_op() -> None:
-    branch = Branch("chat").expand_chat()
-
-    with pytest.raises(
-        ValueError,
-        match="branch 'chat' already holds 'expand_chat'; a branch holds at most one op",
-    ):
-        branch.map_transform(_identity)
-    assert branch._held is not None and branch._held.name == "expand_chat"
-
-
-def test_branch_repr_names_its_op_or_passthrough() -> None:
-    branch = Branch("text")
-    assert repr(branch) == "Branch('text', passthrough)"
-
-    branch.decode_text()
-    assert repr(branch) == "Branch('text', decode_text)"
-
-
-def test_branch_offers_only_record_level_methods() -> None:
-    for name in (
-        "decode_text",
-        "map_transform",
-        "add_op",
-        "tokenize",
-        "expand_chat",
-        "tokenize_chat",
-    ):
-        assert callable(getattr(Branch, name))
-    for name in ("branch", "batch", "shuffle", "pack_flat", "ensure_mixture"):
-        assert not hasattr(Branch, name)
+from zephon._internal.record_ops import _mutates_graph, _RecordOps
 
 
 def test_record_ops_leaves_plan_and_attach_to_subclasses() -> None:

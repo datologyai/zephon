@@ -159,7 +159,6 @@ EXPECTED_ALL = {
         "PrefetchTimingTotals",
     ],
     "zephon.pipeline": [
-        "Branch",
         "Pipeline",
     ],
     "zephon.build_index": [
@@ -341,3 +340,9 @@ def test_all_symbols_are_importable():
         mod = importlib.import_module(name)
         for sym in expected:
             assert hasattr(mod, sym), f"{name}.{sym} declared in __all__ but missing"
+
+
+def test_pipeline_excludes_branching_api() -> None:
+    pipeline_module = importlib.import_module("zephon.pipeline")
+    assert not hasattr(pipeline_module, "Branch")
+    assert not hasattr(zephon.Pipeline, "branch")

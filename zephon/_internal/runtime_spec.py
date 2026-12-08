@@ -20,7 +20,7 @@ import math
 import os
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from zephon._internal.utils.ipc import DEFAULT_IPC_BUFFER_BYTES, DEFAULT_IPC_TRANSPORT
 from zephon._internal.utils.shm_coalesce import (
@@ -30,7 +30,7 @@ from zephon._internal.utils.shm_coalesce import (
 from zephon.options import IpcTransport
 
 if TYPE_CHECKING:
-    from zephon._internal.graph import Merge, Node, Plan, Stage
+    from zephon._internal.graph import Plan, Stage
     from zephon.options import RuntimeOptions
 
 
@@ -77,9 +77,7 @@ class RuntimeSpec:
         """ASCII execution graph matching ``Engine.explain()`` format.
 
         Reads from :class:`StageRuntimeSpec` fields instead of live runner
-        attributes, so no Engine is required. A stage that runs a
-        ``Pipeline.branch()`` shows each split with its branches under it and
-        its merge after them; other stages show their ops as one chain.
+        attributes, so no Engine is required.
         """
         lines: list[str] = []
 
@@ -112,18 +110,16 @@ class RuntimeSpec:
             lines.append(header)
 
             # Ops with in-queue connectors
-            if spec.runner_type != "inline":
-                connector = f" -[in_q={spec.queue_capacity}]-> "
-            else:
-                connector = " -> "
-            nodes = [_op_label(nd) for nd in stage.nodes]
-            if stage.merges:
-                lines.extend(_explain_branched_ops(stage, connector))
-            elif not nodes:
+            nodes = [f"{nd.name}@p{nd.parallelism}" for nd in stage.nodes]
+            if not nodes:
                 lines.append("  [empty stage]")
             elif len(nodes) == 1:
                 lines.append(f"  {nodes[0]}")
             else:
+                if spec.runner_type != "inline":
+                    connector = f" -[in_q={spec.queue_capacity}]-> "
+                else:
+                    connector = " -> "
                 lines.append("  " + connector.join(nodes))
 
             # Stage output queue
@@ -155,81 +151,6 @@ class RuntimeSpec:
                     lines.append("  ==> pipeline_end")
 
         return "\n".join(lines)
-
-
-def _op_label(node: Node[Any]) -> str:
-    """Return an op as ``explain()`` shows it, as in ``tokenize@p4``."""
-    return f"{node.name}@p{node.parallelism}"
-
-
-def _explain_branched_ops(stage: Stage, connector: str) -> list[str]:
-    """Describe the ops of a stage that runs branch points, one line per path.
-
-    The ops are walked along the graph's edges, as the inline runner orders
-    them: a branch point runs right after the op before its branches (U), or
-    first when U runs in an earlier stage. U's line ends at the split, since
-    U's workers route each record. Each branch follows on its own line, under
-    the split, with its ops or as a passthrough. The merge starts the line of
-    the ops after it, so ``connector`` before the op after the merge is that
-    op's input queue.
-
-    Args:
-        stage: A stage with at least one merge.
-        connector: What joins two ops, as in the stage's plain chain.
-
-    Returns:
-        The lines, indented as the plain chain's line is.
-    """
-    branch_ops: set[int] = set()
-    chains: dict[int, dict[str, list[Node[Any]]]] = {}
-    for merge in stage.merges:
-        chains[id(merge)] = {}
-        for branch, tail in merge.branches.items():
-            chain: list[Node[Any]] = []
-            vertex = tail
-            while vertex is not merge.split:
-                # The planner checked that each branch op reads the one before.
-                node = cast("Node[Any]", vertex)
-                chain.append(node)
-                branch_ops.add(id(node))
-                vertex = node.inputs[0]
-            chains[id(merge)][branch] = chain[::-1]
-
-    first: list[Merge] = []
-    after_u: dict[int, list[Merge]] = {}
-    for merge in stage.merges:
-        if merge.split in stage.routes:
-            after_u.setdefault(id(merge.split.input), []).append(merge)
-        else:
-            first.append(merge)
-
-    lines: list[str] = []
-    path: list[str] = []
-
-    def add_branch_point(merge: Merge) -> None:
-        split = merge.split
-        opened = f"{split.name}({', '.join(split.router.branches)})"
-        # No queue before the split: U's workers route, so ``->`` either way.
-        lines.append(f"  {connector.join(path)} -> {opened}" if path else f"  {opened}")
-        for branch, chain in chains[id(merge)].items():
-            label = f"[{split.name}.{branch}]"
-            if chain:
-                ops = connector.join(_op_label(node) for node in chain)
-                lines.append(f"    {label}{connector}{ops}")
-            else:
-                lines.append(f"    {label} passthrough")
-        path[:] = [merge.name]
-
-    for merge in first:
-        add_branch_point(merge)
-    for node in stage.nodes:
-        if id(node) in branch_ops:
-            continue
-        path.append(_op_label(node))
-        for merge in after_u.get(id(node), []):
-            add_branch_point(merge)
-    lines.append("  " + connector.join(path))
-    return lines
 
 
 # ---------------------------------------------------------------------------
