@@ -30,6 +30,7 @@ from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
     _ctx_services,
     _extract_values,
+    _fails_once_stage,
     _mk_record,
     _mk_records,
     _probe_stage,
@@ -89,30 +90,6 @@ def test_runner_emits_in_input_order_when_deterministic() -> None:
     )
     out_nondet = _collect(nondet_runner, data)
     assert sorted(out_nondet) == sorted(data)
-
-
-def _fails_once_stage(marker: Path) -> Stage:
-    """A plain chain whose first op fails on its first call only.
-
-    The first call creates ``marker``, so the op fails once, whichever worker
-    makes it. Each batch holds one record and two run at once, so another is
-    in flight when the first fails; the second op finishes batches out of
-    order.
-    """
-
-    def fail_once(payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            marker.touch(exist_ok=False)
-        except FileExistsError:
-            return payload
-        raise ValueError("op failed once")
-
-    flaky = MapTransform(fail_once, max_batch=1)
-    nodes = [
-        Node(name="flaky", op=flaky, parallelism=2),
-        Node(name="delay", op=DelayById(max_delay_ms=1.0), parallelism=2),
-    ]
-    return Stage(name="fails_once", nodes=nodes, placement="auto", break_reason="test")
 
 
 @pytest.mark.timeout(60)
