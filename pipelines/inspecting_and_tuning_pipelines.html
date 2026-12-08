@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="Once you have defined the Dataset, WorkSource, and the set of Pipeline operators that you want to apply during data preparation, the next thing to focus on is…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="pipelines/inspecting_and_tuning_pipelines.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="pipelines/inspecting_and_tuning_pipelines.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -411,6 +421,11 @@ for datasets stored in remote storage locations, the <code class="docutils liter
 provides similar metrics about the prefetch operations. Keep in mind that tracking these
 metrics introduces a fair amount of overhead (especially when using the <code class="docutils literal notranslate"><span class="pre">process</span></code> runner),
 so leave observability off for production runs.</p>
+<p>Per-node metrics can also include the payload bytes each operator consumes and produces.
+Sizing payloads costs extra time on every batch, so by default it only happens for
+<code class="docutils literal notranslate"><span class="pre">process</span></code> and <code class="docutils literal notranslate"><span class="pre">remote</span></code> stages, where payloads cross process or host boundaries. Pass
+<code class="docutils literal notranslate"><span class="pre">measure_bytes=True</span></code> to <code class="docutils literal notranslate"><span class="pre">enable_observability()</span></code> to size payloads on every stage, or
+<code class="docutils literal notranslate"><span class="pre">measure_bytes=False</span></code> to turn it off everywhere.</p>
 <p>The purpose of these measurements is to identify which part of the <code class="docutils literal notranslate"><span class="pre">Pipeline</span></code> run is
 limiting the throughput. High fetch times suggest that we need to look at the time spent
 downloading shards, opening files, and reading records, while large amounts of time spent

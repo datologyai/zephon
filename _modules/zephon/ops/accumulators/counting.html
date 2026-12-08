@@ -6,7 +6,7 @@
         <link rel="prefetch" href="../../../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>zephon.ops.accumulators.counting - Zephon</title>
       <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../../_static/styles/furo.css?v=7bdb33bb" />
@@ -85,7 +85,7 @@
       }
     }
   }
-</style><script data-zephon-versions="1" defer src="../../../../_versions/switcher.js" data-version="v0.2.1" data-page="_modules/zephon/ops/accumulators/counting.html"></script>
+</style><script data-zephon-versions="1" defer src="../../../../_versions/switcher.js" data-version="v0.3.0" data-page="_modules/zephon/ops/accumulators/counting.html"></script>
 </head>
   <body>
     
@@ -256,6 +256,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../../../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -264,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -280,6 +282,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -375,7 +385,9 @@
 
 <span class="sd">    When ``max_latency_ms`` is None, this is a pure count-based accumulator</span>
 <span class="sd">    suitable for deterministic execution.  When set, batches are also flushed</span>
-<span class="sd">    after the timeout expires (per lane).</span>
+<span class="sd">    after the timeout expires (per lane).  In deterministic mode the runtime</span>
+<span class="sd">    drops the latency bound from any ``CountingAccumulator`` an operator</span>
+<span class="sd">    returns, so operators don't need to switch it off themselves.</span>
 
 <span class="sd">    When ``drop_last`` is True, ``flush()`` discards partial batches instead</span>
 <span class="sd">    of emitting them.</span>
@@ -395,6 +407,15 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_drop_last</span> <span class="o">=</span> <span class="n">drop_last</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_buffers</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">list</span><span class="p">[</span><span class="n">T</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_first_ts_ns</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_disable_latency_flush</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Drop the latency bound so batches are emitted by count only.</span>
+
+<span class="sd">        Called by the runtime on accumulators built for deterministic runs,</span>
+<span class="sd">        before any element is pushed.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_max_latency_ms</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_first_ts_ns</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
 
 <div class="viewcode-block" id="CountingAccumulator.has_pending_data">
 <a class="viewcode-back" href="../../../../api/operators.html#zephon.ops.CountingAccumulator.has_pending_data">[docs]</a>
@@ -436,7 +457,8 @@
 <span class="w">        </span><span class="sd">"""Latency-aware path -- amortises perf_counter_ns calls."""</span>
         <span class="n">ready</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">ReadyBatch</span><span class="p">[</span><span class="n">T</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="n">now_ns</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter_ns</span><span class="p">()</span>
-        <span class="n">max_latency_ns</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_latency_ms</span> <span class="o">*</span> <span class="mi">1_000_000</span>  <span class="c1"># type: ignore[operator]</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_latency_ms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="n">max_latency_ns</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_max_latency_ms</span> <span class="o">*</span> <span class="mi">1_000_000</span>
         <span class="n">lane_fn</span> <span class="o">=</span> <span class="n">_lane_of</span>
         <span class="k">for</span> <span class="n">elem</span> <span class="ow">in</span> <span class="n">elems</span><span class="p">:</span>
             <span class="n">k</span> <span class="o">=</span> <span class="n">lane_fn</span><span class="p">(</span><span class="n">elem</span><span class="p">)</span>

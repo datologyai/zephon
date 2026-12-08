@@ -6,7 +6,7 @@
         <link rel="prefetch" href="../../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>zephon.work.base - Zephon</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
@@ -85,7 +85,7 @@
       }
     }
   }
-</style><script data-zephon-versions="1" defer src="../../../_versions/switcher.js" data-version="v0.2.1" data-page="_modules/zephon/work/base.html"></script>
+</style><script data-zephon-versions="1" defer src="../../../_versions/switcher.js" data-version="v0.3.0" data-page="_modules/zephon/work/base.html"></script>
 </head>
   <body>
     
@@ -256,6 +256,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -264,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -280,6 +282,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -340,7 +350,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">ABC</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">enum</span><span class="w"> </span><span class="kn">import</span> <span class="n">Enum</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">enum</span><span class="w"> </span><span class="kn">import</span> <span class="n">StrEnum</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Iterator</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">MutableMapping</span><span class="p">,</span> <span class="n">Sequence</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.checkpoint</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -361,7 +371,7 @@
 
 <div class="viewcode-block" id="MixtureReadMode">
 <a class="viewcode-back" href="../../../api/worksources.html#zephon.work.MixtureReadMode">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">MixtureReadMode</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">Enum</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">MixtureReadMode</span><span class="p">(</span><span class="n">StrEnum</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Supported sampling strategies when iterating over a ``WorkChunk``."""</span>
 
     <span class="n">WEIGHTED_RANDOM</span> <span class="o">=</span> <span class="s2">"weighted_random"</span>
@@ -371,7 +381,7 @@
 
 <div class="viewcode-block" id="ComponentOrder">
 <a class="viewcode-back" href="../../../api/worksources.html#zephon.work.ComponentOrder">[docs]</a>
-<span class="k">class</span><span class="w"> </span><span class="nc">ComponentOrder</span><span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">Enum</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">ComponentOrder</span><span class="p">(</span><span class="n">StrEnum</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""How to traverse samples within an individual mixture component."""</span>
 
     <span class="n">AS_IS</span> <span class="o">=</span> <span class="s2">"as_is"</span>
@@ -700,6 +710,10 @@
                 <span class="sa">f</span><span class="s2">"computed=</span><span class="si">{</span><span class="n">chunk</span><span class="o">.</span><span class="n">_total_samples</span><span class="si">}</span><span class="s2">"</span>
             <span class="p">)</span>
 
+        <span class="k">if</span> <span class="n">ckpt</span><span class="o">.</span><span class="n">target_mixture</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># The saved target is already normalized; normalizing it again can</span>
+            <span class="c1"># move it by an ulp and change which component wins a replay tie.</span>
+            <span class="n">chunk</span><span class="o">.</span><span class="n">target_mixture</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">ckpt</span><span class="o">.</span><span class="n">target_mixture</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">chunk</span></div>
 </div>
 
@@ -865,7 +879,38 @@
 <span class="sd">        Used for deterministic resume validation. Default None.</span>
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="kc">None</span></div>
-</div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_execution</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">deterministic</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">output_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
+        <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">records_changed_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+        <span class="n">records_undeclared_by</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Reject a pipeline this source cannot run under.</span>
+
+<span class="sd">        The engine calls this for every pipeline, before binding the layout.</span>
+<span class="sd">        """</span>
+        <span class="k">del</span> <span class="n">deterministic</span><span class="p">,</span> <span class="n">output_batch_size</span><span class="p">,</span> <span class="n">preserves_cursor_order</span><span class="p">,</span> <span class="n">global_batch_size</span>
+        <span class="k">del</span> <span class="n">records_changed_by</span><span class="p">,</span> <span class="n">records_undeclared_by</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_bind_execution_layout</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">canonical_replicas</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Bind configuration that depends on the resolved execution topology.</span>
+
+<span class="sd">        The engine calls this after validation and before it creates lane clones.</span>
+<span class="sd">        """</span>
+        <span class="k">del</span> <span class="n">canonical_replicas</span><span class="p">,</span> <span class="n">global_batch_size</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_has_schedule</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Whether a curriculum schedule drives this source's per-chunk mixture."""</span>
+        <span class="k">return</span> <span class="kc">False</span></div>
 
 
 

@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="The authoring contract for operators you write yourself, and the grouping and lineage helpers they use. The guide covers these in User-defined operators.">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="api/operators.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="api/operators.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -531,7 +541,7 @@ False if pre-boundary records still exist in the buffer.</p>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/abc.html#abc.ABC" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">ABC</span></code></a></p>
 <p>Base class for operators — both built-in and user-authored.</p>
 <p>Attach a subclass to a pipeline via the instance form of
-<a class="reference internal" href="pipeline.html#zephon.Pipeline.add_op" title="zephon.Pipeline.add_op"><code class="xref py py-meth docutils literal notranslate"><span class="pre">zephon.Pipeline.add_op()</span></code></a>:</p>
+<code class="xref py py-meth docutils literal notranslate"><span class="pre">zephon.Pipeline.add_op()</span></code>:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">pipeline</span><span class="o">.</span><span class="n">add_op</span><span class="p">(</span><span class="n">MyOp</span><span class="p">(</span><span class="o">...</span><span class="p">))</span>
 </pre></div>
 </div>
@@ -670,7 +680,10 @@ repeated calls.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>deterministic</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Whether to disable behavior such as timed flushing.</p></li>
+<li><p><strong>deterministic</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Whether to disable behavior such as timed flushing.
+The runner already drops <code class="docutils literal notranslate"><span class="pre">max_latency_ms</span></code> from a returned
+<cite>CountingAccumulator</cite> when this is True; custom accumulators
+that flush on time must check it themselves.</p></li>
 <li><p><strong>ctx</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em>) – Runtime services available to the accumulator.</p></li>
 </ul>
 </dd>
@@ -757,7 +770,9 @@ element type the accumulator carries (a <code class="docutils literal notranslat
 lane id — which is what lets a per-lane flush sentinel reset one lane alone.</p>
 <p>When <code class="docutils literal notranslate"><span class="pre">max_latency_ms</span></code> is None, this is a pure count-based accumulator
 suitable for deterministic execution.  When set, batches are also flushed
-after the timeout expires (per lane).</p>
+after the timeout expires (per lane).  In deterministic mode the runtime
+drops the latency bound from any <code class="docutils literal notranslate"><span class="pre">CountingAccumulator</span></code> an operator
+returns, so operators don’t need to switch it off themselves.</p>
 <p>When <code class="docutils literal notranslate"><span class="pre">drop_last</span></code> is True, <code class="docutils literal notranslate"><span class="pre">flush()</span></code> discards partial batches instead
 of emitting them.</p>
 <dl class="field-list simple">
@@ -868,7 +883,7 @@ signature.</p>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.ops.OpTraits">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">OpTraits</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">indexable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_cursor_order</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">calibration_replayable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_shape_sensitive</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">requires_serial_state</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/traits.html#OpTraits"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.OpTraits" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">OpTraits</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">indexable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_cursor_order</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_records</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">calibration_replayable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_shape_sensitive</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">requires_serial_state</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">retains_inputs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/traits.html#OpTraits"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.OpTraits" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
 <p>Static capabilities an operator advertises to the planner.</p>
 <p><code class="docutils literal notranslate"><span class="pre">indexable</span></code> — whether the operator preserves indexability through the
@@ -878,6 +893,14 @@ cursor order (no reordering across chunk/offset/lineage). Required —
 every operator author must make an explicit <code class="docutils literal notranslate"><span class="pre">True</span></code> (1:1 maps, payload
 transforms, non-reordering filters) or <code class="docutils literal notranslate"><span class="pre">False</span></code> (reorders, shuffles,
 packs) call.</p>
+<p><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code> — whether every input record’s identity leaves the
+operator exactly once, in batches or not. Order is
+<code class="docutils literal notranslate"><span class="pre">preserves_cursor_order</span></code>’s concern, so a shuffle preserves records, and
+so does a batcher that drops only the partial batch at the end of the
+stream.
+<code class="docutils literal notranslate"><span class="pre">False</span></code> means the operator can drop, duplicate, split, or merge records;
+<code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) means the author has not said. A
+<code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> refuses to start unless every operator says <code class="docutils literal notranslate"><span class="pre">True</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code> — set True if processing each fetched record
 independently produces the same output payloads and record counts as normal
 execution, including which records are dropped. Otherwise leave False
@@ -891,16 +914,24 @@ reorder records are safe.</p>
 overridden.</p>
 <p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code> — if True, the operator’s outputs can depend
 on how inputs are grouped into micro-batches (e.g., per-batch RNG or
-statistics). In deterministic mode, stages that contain at least one
-such operator will have time-based flush disabled to preserve strong
-determinism. When False, ordering determinism suffices and latency
-flush may be kept for performance.</p>
+statistics). This is descriptive metadata; the runtime does not act on
+it. Micro-batch boundaries are set by the operator’s accumulator. In
+deterministic mode the runtime drops the latency bound from any
+<cite>CountingAccumulator</cite> the operator returns; a custom <cite>Accumulator</cite> that
+flushes on time must disable that itself when <code class="docutils literal notranslate"><span class="pre">accumulator()</span></code>
+receives <code class="docutils literal notranslate"><span class="pre">deterministic=True</span></code>.</p>
 <p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code> — if True, the operator maintains
 cross-invocation state (e.g., buffers) that must be confined to a single
 operator instance for determinism. In deterministic mode, operators with
 this trait will automatically run with parallelism=1. This prevents
 nondeterministic behavior when multiple worker instances would each
 maintain separate buffers.</p>
+<p><code class="docutils literal notranslate"><span class="pre">retains_inputs</span></code> — request value copies of supported local shared-memory
+payloads before they enter the accumulator. Use for long-lived retention
+that could pin producer allocations. Private and unsupported values are
+unchanged. Shared leaves are copied independently, as in fresh transport
+preparation; storage aliasing is not preserved. Worker outputs still use
+the normal transport memory policy.</p>
 <dl class="field-list simple">
 </dl>
 <dl class="py attribute">
@@ -911,6 +942,11 @@ maintain separate buffers.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.ops.OpTraits.preserves_cursor_order">
 <span class="sig-name descname"><span class="pre">preserves_cursor_order</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><a class="headerlink" href="#zephon.ops.OpTraits.preserves_cursor_order" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.ops.OpTraits.preserves_records">
+<span class="sig-name descname"><span class="pre">preserves_records</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.ops.OpTraits.preserves_records" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -931,6 +967,11 @@ maintain separate buffers.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.ops.OpTraits.requires_serial_state">
 <span class="sig-name descname"><span class="pre">requires_serial_state</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">False</span></span><a class="headerlink" href="#zephon.ops.OpTraits.requires_serial_state" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.ops.OpTraits.retains_inputs">
+<span class="sig-name descname"><span class="pre">retains_inputs</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">False</span></span><a class="headerlink" href="#zephon.ops.OpTraits.retains_inputs" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -968,12 +1009,15 @@ upstream batching without any additional buffering.</p>
 
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.ops.StageInfo">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">StageInfo</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stage_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stage_name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">collect_stats</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/base.html#StageInfo"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.StageInfo" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">StageInfo</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stage_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stage_name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">''</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_index</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">collect_stats</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">copies_mapped_arrays</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/ops/base.html#StageInfo"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.ops.StageInfo" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
-<p>Plan metadata passed through <code class="xref py py-attr docutils literal notranslate"><span class="pre">OpContext.stage_info</span></code>.</p>
+<p>Stage metadata passed through <code class="xref py py-attr docutils literal notranslate"><span class="pre">OpContext.stage_info</span></code>.</p>
 <p>Default values indicate that setup has not run. <code class="docutils literal notranslate"><span class="pre">stage_index</span></code> and
 <code class="docutils literal notranslate"><span class="pre">stage_name</span></code> identify the stage, <code class="docutils literal notranslate"><span class="pre">op_index</span></code> identifies the operator
 within it, and <code class="docutils literal notranslate"><span class="pre">collect_stats</span></code> enables per-operator metrics.</p>
+<p><code class="docutils literal notranslate"><span class="pre">copies_mapped_arrays</span></code> indicates that the runner copies file-mapped NumPy
+arrays into independent storage when sending outputs. Operators can then
+skip copying those arrays themselves.</p>
 <dl class="field-list simple">
 </dl>
 <dl class="py attribute">
@@ -994,6 +1038,11 @@ within it, and <code class="docutils literal notranslate"><span class="pre">coll
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.ops.StageInfo.collect_stats">
 <span class="sig-name descname"><span class="pre">collect_stats</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">False</span></span><a class="headerlink" href="#zephon.ops.StageInfo.collect_stats" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.ops.StageInfo.copies_mapped_arrays">
+<span class="sig-name descname"><span class="pre">copies_mapped_arrays</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">False</span></span><a class="headerlink" href="#zephon.ops.StageInfo.copies_mapped_arrays" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -1261,10 +1310,12 @@ A lane may finish without observing a final EOD, so do not wait for it to flush.
 <li><a class="reference internal" href="#zephon.ops.OpTraits"><code class="docutils literal notranslate"><span class="pre">OpTraits</span></code></a><ul>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.indexable"><code class="docutils literal notranslate"><span class="pre">indexable</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.preserves_cursor_order"><code class="docutils literal notranslate"><span class="pre">preserves_cursor_order</span></code></a></li>
+<li><a class="reference internal" href="#zephon.ops.OpTraits.preserves_records"><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.calibration_replayable"><code class="docutils literal notranslate"><span class="pre">calibration_replayable</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.parallelism"><code class="docutils literal notranslate"><span class="pre">parallelism</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.batch_shape_sensitive"><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.OpTraits.requires_serial_state"><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code></a></li>
+<li><a class="reference internal" href="#zephon.ops.OpTraits.retains_inputs"><code class="docutils literal notranslate"><span class="pre">retains_inputs</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#zephon.ops.PassthroughAccumulator"><code class="docutils literal notranslate"><span class="pre">PassthroughAccumulator</span></code></a><ul>
@@ -1277,6 +1328,7 @@ A lane may finish without observing a final EOD, so do not wait for it to flush.
 <li><a class="reference internal" href="#zephon.ops.StageInfo.stage_name"><code class="docutils literal notranslate"><span class="pre">stage_name</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.StageInfo.op_index"><code class="docutils literal notranslate"><span class="pre">op_index</span></code></a></li>
 <li><a class="reference internal" href="#zephon.ops.StageInfo.collect_stats"><code class="docutils literal notranslate"><span class="pre">collect_stats</span></code></a></li>
+<li><a class="reference internal" href="#zephon.ops.StageInfo.copies_mapped_arrays"><code class="docutils literal notranslate"><span class="pre">copies_mapped_arrays</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#zephon.ops.pack_meta"><code class="docutils literal notranslate"><span class="pre">pack_meta()</span></code></a></li>

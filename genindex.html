@@ -6,7 +6,7 @@
         <link rel="prefetch" href="_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
 <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="_static/styles/furo.css?v=7bdb33bb" />
     <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
@@ -103,7 +103,7 @@
 <meta name="twitter:description" content="Index | Zephon Docs">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="_versions/switcher.js" data-version="v0.2.1" data-page="genindex.html"></script>
+<script data-zephon-versions="1" defer src="_versions/switcher.js" data-version="v0.3.0" data-page="genindex.html"></script>
 </head>
   <body>
     
@@ -274,6 +274,7 @@
 <li class="toctree-l3"><a class="reference internal" href="datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -282,6 +283,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -298,6 +300,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -362,8 +372,6 @@
 </li>
         <li><a href="api/operators.html#zephon.ops.BaseOp.accumulator">accumulator() (BaseOp method)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.add_op">add_op() (Pipeline method)</a>
-</li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.aggregate_compressor">aggregate_compressor (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.aggregate_dir">aggregate_dir (RuntimeOptions attribute)</a>
@@ -374,8 +382,6 @@
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.aggregate_timeout_s">aggregate_timeout_s (RuntimeOptions attribute)</a>
 </li>
-        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.allow_latency_flush_in_deterministic">allow_latency_flush_in_deterministic (RuntimeOptions attribute)</a>
-</li>
         <li><a href="api/runtime.html#zephon.observability.FetchStageSummary.apply">apply() (FetchStageSummary method)</a>
 
         <ul>
@@ -383,11 +389,15 @@
 </li>
           <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.apply">(FetchTimingTotals method)</a>
 </li>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.apply">(NodeSummary method)</a>
+</li>
           <li><a href="api/runtime.html#zephon.observability.PipelineSummary.apply">(PipelineSummary method)</a>
 </li>
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingSummary.apply">(PrefetchTimingSummary method)</a>
 </li>
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.apply">(PrefetchTimingTotals method)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.apply">(StageSummary method)</a>
 </li>
         </ul></li>
     </ul></td>
@@ -410,6 +420,8 @@
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.avg_open_ns">avg_open_ns (FetchTimingTotals property)</a>
 </li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.avg_processing_ns">avg_processing_ns (NodeSummary property)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.avg_read_ns">avg_read_ns (FetchTimingTotals property)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.avg_resolve_ns">avg_resolve_ns (FetchTimingTotals property)</a>
@@ -430,16 +442,22 @@
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.batch">batch() (Pipeline method)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/operators.html#zephon.ops.OpTraits.batch_shape_sensitive">batch_shape_sensitive (OpTraits attribute)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.PrefetchTimingDelta.batch_size">batch_size (PrefetchTimingDelta attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.batches">batches (PrefetchTimingTotals attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkMode.BOTH">BOTH (MetricsSinkMode attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule.breakpoints">breakpoints (PiecewiseConstantSchedule attribute)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule.breakpoints">(PiecewiseLinearSchedule attribute)</a>
+</li>
+        </ul></li>
         <li><a href="api/tools.html#zephon.build_index.build_index">build_index() (in module zephon.build_index)</a>
 </li>
     </ul></td>
@@ -504,9 +522,11 @@
           <li><a href="api/records.html#zephon.types.SampleMeta.chunk_offset">(SampleMeta attribute)</a>
 </li>
         </ul></li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.chunk_size_hint">chunk_size_hint() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.chunk_size_hint">chunk_size_hint() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.chunk_size_hint">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.chunk_size_hint">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -522,14 +542,14 @@
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingSummary.clone">(PrefetchTimingSummary method)</a>
 </li>
         </ul></li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.clone_for_lane">clone_for_lane() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.clone_for_lane">clone_for_lane() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.clone_for_lane">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.clone_for_lane">(WorkSource method)</a>
 </li>
         </ul></li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/datasets.html#zephon.debug.DatasetInspector.close">close() (DatasetInspector method)</a>
 
         <ul>
@@ -544,6 +564,8 @@
           <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.close_ns">(FetchTimingTotals attribute)</a>
 </li>
         </ul></li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.validation.Issue.code">code (Issue attribute)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.StageInfo.collect_stats">collect_stats (StageInfo attribute)</a>
@@ -552,10 +574,18 @@
 </li>
         <li><a href="api/runtime.html#zephon.observability.ExecutionTrackingMode.collects_stages">collects_stages (ExecutionTrackingMode property)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.component_ids">component_ids() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.component_ids">component_ids() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.component_ids">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.component_ids">(WorkSource method)</a>
+</li>
+        </ul></li>
+        <li><a href="api/worksources.html#zephon.work.MixtureSchedule.component_names">component_names (MixtureSchedule property)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StepMixturePlan.component_names">(StepMixturePlan property)</a>
 </li>
         </ul></li>
         <li><a href="api/records.html#zephon.types.SampleMeta.component_sample_counts">component_sample_counts (SampleMeta attribute)</a>
@@ -570,9 +600,25 @@
 </li>
         <li><a href="api/runtime.html#zephon.observability.PipelineSummary.compute_wait_ratios">compute_wait_ratios() (PipelineSummary method)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.continues_after_exhaustion">continues_after_exhaustion() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule">ConstantSchedule (class in zephon.work)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.consumed_bytes">consumed_bytes (NodeMetricsDelta attribute)</a>
 
         <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.consumed_bytes">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.consumed_elements">consumed_elements (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.consumed_elements">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.continues_after_exhaustion">continues_after_exhaustion() (ScheduledMixtureWorkSource method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.continues_after_exhaustion">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.continues_after_exhaustion">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -586,12 +632,16 @@
 </li>
         <li><a href="api/records.html#zephon.types.SampleMeta.contributors">contributors (SampleMeta property)</a>
 </li>
+        <li><a href="api/operators.html#zephon.ops.StageInfo.copies_mapped_arrays">copies_mapped_arrays (StageInfo attribute)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.FetchStageSummary.copy">copy() (FetchStageSummary method)</a>
 
         <ul>
           <li><a href="api/runtime.html#zephon.observability.FetchTimingTotals.copy">(FetchTimingTotals method)</a>
 </li>
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.copy">(PrefetchTimingTotals method)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.copy">(StageSummary method)</a>
 </li>
         </ul></li>
         <li><a href="api/operators.html#zephon.ops.CountingAccumulator">CountingAccumulator (class in zephon.ops)</a>
@@ -618,20 +668,24 @@
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.dataset_id">dataset_id (FetchTimingDelta attribute)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.dataset_ids">dataset_ids (StaticMixtureWorkSource property)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.dataset_ids">dataset_ids (ScheduledMixtureWorkSource property)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.dataset_ids">(StaticMixtureWorkSource property)</a>
 </li>
+        </ul></li>
         <li><a href="api/records.html#zephon.types.DatasetId">DatasetId (in module zephon.types)</a>
 </li>
         <li><a href="api/datasets.html#zephon.debug.DatasetInspector">DatasetInspector (class in zephon.debug)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.datasets_by_id">datasets_by_id (StaticMixtureWorkSource property)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.datasets_by_id">datasets_by_id (ScheduledMixtureWorkSource property)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.datasets_by_id">(StaticMixtureWorkSource property)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.datasets_by_id">(WorkSource property)</a>
 </li>
         </ul></li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.decode_text">decode_text() (Pipeline method)</a>
-</li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.default_stage_prefetch">default_stage_prefetch (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.default_tags">default_tags (MetricsSinkConfig attribute)</a>
@@ -639,6 +693,8 @@
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MTPQueueStats.depth">depth (MTPQueueStats attribute)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.StepMixturePlan.describe">describe() (StepMixturePlan method)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.deterministic">deterministic (RuntimeOptions attribute)</a>
 </li>
@@ -666,6 +722,8 @@
   <h2>E</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.empty">empty() (NodeMetricsDelta class method)</a>
+</li>
         <li><a href="api/pipeline.html#zephon.Pipeline.enable_observability">enable_observability() (Pipeline method)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.CacheOptions.enabled">enabled (CacheOptions attribute)</a>
@@ -676,17 +734,17 @@
         </ul></li>
         <li><a href="api/pipeline.html#zephon.Pipeline.ensure_mixture">ensure_mixture() (Pipeline method)</a>
 </li>
-        <li><a href="api/runtime.html#zephon.validation.ValidationReport.errors">errors (ValidationReport property)</a>
-</li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/tools.html#zephon.cli.ENTRY_POINT_GROUP">ENTRY_POINT_GROUP (in module zephon.cli)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.validation.ValidationReport.errors">errors (ValidationReport property)</a>
+</li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.execution_tracking">execution_tracking (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.ExecutionTrackingMode">ExecutionTrackingMode (class in zephon.observability)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.accumulators.SourceExhaustion.exhausted">exhausted (SourceExhaustion attribute)</a>
-</li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.expand_chat">expand_chat() (Pipeline method)</a>
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.explain">explain() (Pipeline method)</a>
 </li>
@@ -728,8 +786,6 @@
         </ul></li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.flush_every_k_chunks">flush_every_k_chunks (RuntimeOptions attribute)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.flush_interval_s">flush_interval_s (MetricsSinkConfig attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.validation.ValidationReport.format">format() (ValidationReport method)</a>
@@ -750,8 +806,22 @@
           <li><a href="api/datasets.html#zephon.io.VortexOptions.from_any">(VortexOptions class method)</a>
 </li>
         </ul></li>
-        <li><a href="api/datasets.html#zephon.io.Dataset.from_dict">from_dict() (Dataset class method)</a>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule.from_dict">from_dict() (ConstantSchedule class method)</a>
+
+        <ul>
+          <li><a href="api/datasets.html#zephon.io.Dataset.from_dict">(Dataset class method)</a>
 </li>
+          <li><a href="api/worksources.html#zephon.work.MixtureSchedule.from_dict">(MixtureSchedule class method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule.from_dict">(PiecewiseConstantSchedule class method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule.from_dict">(PiecewiseLinearSchedule class method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.StepMixturePlan.from_dict">(StepMixturePlan class method)</a>
+</li>
+        </ul></li>
         <li><a href="api/records.html#zephon.types.SampleCursor.from_key">from_key() (SampleCursor static method)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.Dataset.from_path">from_path() (Dataset class method)</a>
@@ -772,14 +842,18 @@
   <h2>G</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.gc_freeze">gc_freeze (RuntimeOptions attribute)</a>
+</li>
         <li><a href="api/operators.html#zephon.ops.OpContext.get">get() (OpContext method)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.InMemoryShard.getsamples">getsamples() (InMemoryShard method)</a>
 </li>
-        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.global_rank">global_rank (RuntimeOptions attribute)</a>
+        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.global_batch_size">global_batch_size (RuntimeOptions attribute)</a>
 </li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.global_rank">global_rank (RuntimeOptions attribute)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.group_ns">group_ns (FetchTimingDelta attribute)</a>
 
         <ul>
@@ -804,6 +878,8 @@
         </ul></li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.has_samples">has_samples (NodeSummary property)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingSummary.has_samples">has_samples() (FetchTimingSummary method)</a>
 
         <ul>
@@ -827,7 +903,11 @@
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkMode.includes_statsd">includes_statsd() (MetricsSinkMode method)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchStageSummary.index">index (FetchStageSummary attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.index">(StageSummary attribute)</a>
 </li>
+        </ul></li>
         <li><a href="api/operators.html#zephon.ops.OpTraits.indexable">indexable (OpTraits attribute)</a>
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.inflight_summary">inflight_summary() (Pipeline method)</a>
@@ -859,6 +939,8 @@
         <li><a href="api/runtime.html#zephon.validation.Issue">Issue (class in zephon.validation)</a>
 </li>
         <li><a href="api/runtime.html#zephon.validation.ValidationReport.issues">issues (ValidationReport attribute)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.iter_nodes">iter_nodes() (StageSummary method)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.WorkChunk.iter_samples">iter_samples() (WorkChunk method)</a>
 </li>
@@ -926,9 +1008,11 @@
 </li>
         <li><a href="api/records.html#zephon.types.LineagePath">LineagePath (in module zephon.types)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.load_state_dict">load_state_dict() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.load_state_dict">load_state_dict() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.load_state_dict">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.load_state_dict">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -946,9 +1030,9 @@
   <h2>M</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
-        <li><a href="api/pipeline.html#zephon.Pipeline.map_batch">map_batch() (Pipeline method)</a>
+        <li><a href="api/tools.html#zephon.cli.main">main() (in module zephon.cli)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.map_transform">map_transform() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.Pipeline.map_batch">map_batch() (Pipeline method)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.mapping_strategy">mapping_strategy (RuntimeOptions attribute)</a>
 </li>
@@ -960,13 +1044,39 @@
 </li>
         <li><a href="api/datasets.html#zephon.io.Dataset.max_count">max_count() (Dataset method)</a>
 </li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.max_processing_ns">max_processing_ns (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.max_processing_ns">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.max_queue_depth">max_queue_depth (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.max_queue_depth">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
         <li><a href="api/datasets.html#zephon.io.CacheOptions.max_slack_bytes">max_slack_bytes (CacheOptions attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule.max_weight">max_weight() (ConstantSchedule method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.MixtureSchedule.max_weight">(MixtureSchedule method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule.max_weight">(PiecewiseConstantSchedule method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule.max_weight">(PiecewiseLinearSchedule method)</a>
+</li>
+        </ul></li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.max_worker_retries">max_worker_retries (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.max_workers">max_workers (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.TokenEstimation.measure">measure (TokenEstimation attribute)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.options.RuntimeOptions.measure_bytes">measure_bytes (RuntimeOptions attribute)</a>
+</li>
+        <li><a href="api/datasets.html#zephon.io.VortexOptions.memory_map">memory_map (VortexOptions attribute)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.ArrowOptions.merge">merge() (ArrowOptions method)</a>
 
@@ -991,6 +1101,8 @@
 </li>
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.merge">(PrefetchTimingTotals method)</a>
 </li>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.merge">(StageSummary method)</a>
+</li>
           <li><a href="api/datasets.html#zephon.io.StoreOptions.merge">(StoreOptions method)</a>
 </li>
           <li><a href="api/datasets.html#zephon.io.VortexOptions.merge">(VortexOptions method)</a>
@@ -1000,20 +1112,26 @@
 </li>
         <li><a href="api/records.html#zephon.types.SampleRecord.meta">meta (SampleRecord attribute)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/datasets.html#zephon.io.StoreOptions.metadata_cache_entries">metadata_cache_entries (StoreOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.metrics_sink_config">metrics_sink_config (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.metrics_snapshot">metrics_snapshot() (Pipeline method)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig">MetricsSinkConfig (class in zephon.observability)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkMode">MetricsSinkMode (class in zephon.observability)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.ParquetRGCacheOptions.min_free_bytes">min_free_bytes (ParquetRGCacheOptions attribute)</a>
 </li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.min_processing_ns">min_processing_ns (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.min_processing_ns">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
         <li><a href="api/datasets.html#zephon.io.CacheOptions.min_slack_bytes">min_slack_bytes (CacheOptions attribute)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.MissingFieldMode">MissingFieldMode (in module zephon.ops)</a>
@@ -1022,9 +1140,13 @@
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.mixture_config">mixture_config (RuntimeOptions attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.base.MixtureComponent">MixtureComponent (in module zephon.work.base)</a>
+</li>
         <li><a href="api/worksources.html#zephon.work.MixtureReadConfig">MixtureReadConfig (class in zephon.work)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureReadMode">MixtureReadMode (class in zephon.work)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.MixtureSchedule">MixtureSchedule (class in zephon.work)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureSpec">MixtureSpec (class in zephon.work)</a>
 </li>
@@ -1039,6 +1161,8 @@
 
         <ul>
           <li><a href="api/tools.html#module-zephon.build_index">zephon.build_index</a>
+</li>
+          <li><a href="api/tools.html#module-zephon.cli">zephon.cli</a>
 </li>
           <li><a href="api/datasets.html#module-zephon.io">zephon.io</a>
 </li>
@@ -1080,18 +1204,34 @@
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/datasets.html#zephon.io.Dataset.name">name (Dataset attribute)</a>
-</li>
-        <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.namespace">namespace (MetricsSinkConfig attribute)</a>
-</li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.next_chunk">next_chunk() (StaticMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.name">(NodeMetricsDelta attribute)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.name">(NodeSummary attribute)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.name">(StageSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.namespace">namespace (MetricsSinkConfig attribute)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.next_chunk">next_chunk() (ScheduledMixtureWorkSource method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.next_chunk">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.next_chunk">(WorkSource method)</a>
 </li>
         </ul></li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta">NodeMetricsDelta (class in zephon.observability.stats)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.ExecutionTrackingMode.NODES">NODES (ExecutionTrackingMode attribute)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.nodes">nodes (StageSummary attribute)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary">NodeSummary (class in zephon.observability.stats)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureSpec.normalized">normalized (MixtureSpec property)</a>
 </li>
@@ -1109,18 +1249,26 @@
 </li>
         <li><a href="api/runtime.html#zephon.validation.ValidationReport.ok">ok (ValidationReport property)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.StepMixturePlan.on_misaligned_breakpoint">on_misaligned_breakpoint (StepMixturePlan property)</a>
+</li>
         <li><a href="api/operators.html#zephon.ops.Accumulator.on_source_exhausted">on_source_exhausted() (Accumulator method)</a>
 </li>
-        <li><a href="api/operators.html#zephon.ops.StageInfo.op_index">op_index (StageInfo attribute)</a>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.op_index">op_index (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.op_index">(NodeSummary attribute)</a>
 </li>
+          <li><a href="api/operators.html#zephon.ops.StageInfo.op_index">(StageInfo attribute)</a>
+</li>
+        </ul></li>
         <li><a href="api/runtime.html#zephon.validation.Issue.op_name">op_name (Issue attribute)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.op_queue_capacity">op_queue_capacity (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.OpContext">OpContext (class in zephon.ops)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.open_ns">open_ns (FetchTimingDelta attribute)</a>
 
         <ul>
@@ -1169,9 +1317,17 @@
 </li>
         <li><a href="api/records.html#zephon.types.SampleRecord.payload">payload (SampleRecord attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.StepMixturePlan.peak_proportions">peak_proportions (StepMixturePlan property)</a>
+</li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.per_stage_prefetch">per_stage_prefetch (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.per_stage_runner">per_stage_runner (RuntimeOptions attribute)</a>
+</li>
+        <li><a href="api/datasets.html#zephon.io.CacheOptions.persist_state">persist_state (CacheOptions attribute)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule">PiecewiseConstantSchedule (class in zephon.work)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule">PiecewiseLinearSchedule (class in zephon.work)</a>
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline">Pipeline (class in zephon)</a>
 </li>
@@ -1191,8 +1347,6 @@
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.prefetch">prefetch() (Pipeline method)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.prefetch_batches">prefetch_batches (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.MTPQueueStats.prefetch_depth">prefetch_depth (MTPQueueStats attribute)</a>
@@ -1203,6 +1357,8 @@
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.prefetch_failed">(PrefetchTimingTotals attribute)</a>
 </li>
         </ul></li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.PrefetchTimingDelta.prefetch_requests">prefetch_requests (PrefetchTimingDelta attribute)</a>
 
         <ul>
@@ -1231,9 +1387,13 @@
         </ul></li>
         <li><a href="api/operators.html#zephon.ops.OpTraits.preserves_cursor_order">preserves_cursor_order (OpTraits attribute)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.prime">prime() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/operators.html#zephon.ops.OpTraits.preserves_records">preserves_records (OpTraits attribute)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.prime">prime() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.prime">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.prime">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -1243,6 +1403,26 @@
 </li>
         <li><a href="api/operators.html#zephon.ops.BaseOp.process_one">process_one() (BaseOp method)</a>
 </li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.processed_ns">processed_ns (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.processed_ns">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.produced_bytes">produced_bytes (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.produced_bytes">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.produced_elements">produced_elements (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.produced_elements">(NodeSummary attribute)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.produced_elements">(StageSummary property)</a>
+</li>
+        </ul></li>
         <li><a href="api/operators.html#zephon.ops.Accumulator.push_many">push_many() (Accumulator method)</a>
 
         <ul>
@@ -1289,9 +1469,11 @@
         </ul></li>
         <li><a href="api/operators.html#zephon.ops.OpTraits.requires_serial_state">requires_serial_state (OpTraits attribute)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.requires_token_priming">requires_token_priming (StaticMixtureWorkSource property)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.requires_token_priming">requires_token_priming (ScheduledMixtureWorkSource property)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.requires_token_priming">(StaticMixtureWorkSource property)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.requires_token_priming">(WorkSource property)</a>
 </li>
         </ul></li>
@@ -1306,6 +1488,8 @@
         <li><a href="api/datasets.html#zephon.io.StoreOptions.resolved_parquet_rg_cache">resolved_parquet_rg_cache() (StoreOptions method)</a>
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.restore">restore() (Pipeline method)</a>
+</li>
+        <li><a href="api/operators.html#zephon.ops.OpTraits.retains_inputs">retains_inputs (OpTraits attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.retries">retries (FetchTimingDelta attribute)</a>
 
@@ -1337,6 +1521,8 @@
   <h2>S</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/datasets.html#zephon.io.VortexOptions.safe_mmap">safe_mmap (VortexOptions attribute)</a>
+</li>
         <li><a href="api/worksources.html#zephon.work.WorkChunk.sample_at">sample_at() (WorkChunk method)</a>
 </li>
         <li><a href="api/records.html#zephon.types.SampleCursor.sample_id">sample_id (SampleCursor attribute)</a>
@@ -1345,9 +1531,11 @@
           <li><a href="api/records.html#zephon.types.SampleMeta.sample_id">(SampleMeta attribute)</a>
 </li>
         </ul></li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.sample_id_at">sample_id_at() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.sample_id_at">sample_id_at() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.sample_id_at">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.sample_id_at">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -1381,6 +1569,10 @@
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingTotals.samples">(PrefetchTimingTotals attribute)</a>
 </li>
         </ul></li>
+        <li><a href="api/worksources.html#zephon.work.base.SamplesPerComponent">SamplesPerComponent (in module zephon.work.base)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource">ScheduledMixtureWorkSource (class in zephon.work)</a>
+</li>
         <li><a href="api/worksources.html#zephon.work.MixtureReadConfig.seed">seed (MixtureReadConfig attribute)</a>
 
         <ul>
@@ -1417,14 +1609,14 @@
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shm_max_coalesced_bytes">shm_max_coalesced_bytes (RuntimeOptions attribute)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shm_min_forward_bytes">shm_min_forward_bytes (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shm_min_item_bytes">shm_min_item_bytes (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shm_min_new_allocation_bytes">shm_min_new_allocation_bytes (RuntimeOptions attribute)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.should_emit_statsd">should_emit_statsd() (MetricsSinkConfig method)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.should_log">should_log() (MetricsSinkConfig method)</a>
@@ -1433,9 +1625,13 @@
 </li>
         <li><a href="api/pipeline.html#zephon.Pipeline.shuffle">shuffle() (Pipeline method)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.static_mixture.ShuffleBlockSpec">ShuffleBlockSpec (in module zephon.work.static_mixture)</a>
+</li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shutdown_mode">shutdown_mode (RuntimeOptions attribute)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.WorkChunk.source_exhausted">source_exhausted (WorkChunk attribute)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.base.SourcedSampleId">SourcedSampleId (in module zephon.work.base)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.accumulators.SourceExhaustion">SourceExhaustion (class in zephon.ops.accumulators)</a>
 </li>
@@ -1448,13 +1644,21 @@
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.stage_index">stage_index (FetchTimingDelta attribute)</a>
 
         <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.stage_index">(NodeMetricsDelta attribute)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.stage_index">(NodeSummary attribute)</a>
+</li>
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingDelta.stage_index">(PrefetchTimingDelta attribute)</a>
 </li>
           <li><a href="api/operators.html#zephon.ops.StageInfo.stage_index">(StageInfo attribute)</a>
 </li>
         </ul></li>
-        <li><a href="api/operators.html#zephon.ops.StageInfo.stage_name">stage_name (StageInfo attribute)</a>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.stage_name">stage_name (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/operators.html#zephon.ops.StageInfo.stage_name">(StageInfo attribute)</a>
 </li>
+        </ul></li>
         <li><a href="api/runtime.html#zephon.observability.MTPQueueStats.staged_bytes">staged_bytes (MTPQueueStats attribute)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.StageInfo">StageInfo (class in zephon.ops)</a>
@@ -1469,9 +1673,13 @@
           <li><a href="api/runtime.html#zephon.observability.PrefetchTimingSummary.stages">(PrefetchTimingSummary attribute)</a>
 </li>
         </ul></li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.state_dict">state_dict() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/runtime.html#zephon.observability.stats.StageSummary">StageSummary (class in zephon.observability.stats)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.state_dict">state_dict() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.state_dict">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkChunk.state_dict">(WorkChunk method)</a>
 </li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.state_dict">(WorkSource method)</a>
@@ -1487,15 +1695,19 @@
 </li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.statsd_port">statsd_port (MetricsSinkConfig attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.StepMixturePlan">StepMixturePlan (class in zephon.work)</a>
+</li>
         <li><a href="api/datasets.html#zephon.io.StoreOptions">StoreOptions (class in zephon.io)</a>
 </li>
         <li><a href="api/records.html#zephon.types.StreamItem">StreamItem (in module zephon.types)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.PrefetchTimingSummary.success_rate">success_rate (PrefetchTimingSummary property)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.supports_indexing">supports_indexing() (StaticMixtureWorkSource method)</a>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.supports_indexing">supports_indexing() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.supports_indexing">(StaticMixtureWorkSource method)</a>
+</li>
           <li><a href="api/worksources.html#zephon.work.WorkSource.supports_indexing">(WorkSource method)</a>
 </li>
         </ul></li>
@@ -1513,6 +1725,20 @@
 </li>
         <li><a href="api/operators.html#zephon.ops.BaseOp.teardown">teardown() (BaseOp method)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule.to_dict">to_dict() (ConstantSchedule method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.MixtureSchedule.to_dict">(MixtureSchedule method)</a>
+</li>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.to_dict">(NodeSummary method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule.to_dict">(PiecewiseConstantSchedule method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule.to_dict">(PiecewiseLinearSchedule method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.StepMixturePlan.to_dict">(StepMixturePlan method)</a>
+</li>
+        </ul></li>
         <li><a href="api/pipeline.html#zephon.Pipeline.to_indexable_torch_dataset">to_indexable_torch_dataset() (Pipeline method)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.DomainGroups.to_member_map">to_member_map() (DomainGroups method)</a>
@@ -1529,13 +1755,9 @@
 </li>
         <li><a href="api/records.html#zephon.types.SampleBatch.to_training">to_training() (SampleBatch method)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.TokenEstimation">TokenEstimation (class in zephon.work)</a>
-</li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.tokenize">tokenize() (Pipeline method)</a>
-</li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
-        <li><a href="api/pipeline.html#zephon.Pipeline.tokenize_chat">tokenize_chat() (Pipeline method)</a>
+        <li><a href="api/worksources.html#zephon.work.TokenEstimation">TokenEstimation (class in zephon.work)</a>
 </li>
         <li><a href="api/records.html#zephon.types.SampleMeta.tombstone">tombstone (SampleMeta property)</a>
 </li>
@@ -1545,7 +1767,17 @@
 </li>
         <li><a href="api/datasets.html#zephon.io.Dataset.total">total() (Dataset method)</a>
 </li>
-        <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.total_samples">total_samples (StaticMixtureWorkSource property)</a>
+        <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.total_processing_ns">total_processing_ns (StageSummary property)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.total_samples">total_samples (ScheduledMixtureWorkSource property)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StaticMixtureWorkSource.total_samples">(StaticMixtureWorkSource property)</a>
+</li>
+        </ul></li>
+        <li><a href="api/worksources.html#zephon.work.StepMixturePlan.total_steps">total_steps (StepMixturePlan property)</a>
+</li>
+        <li><a href="api/runtime.html#zephon.observability.stats.StageSummary.total_wait_ns">total_wait_ns (StageSummary property)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.PipelineSummary.total_wait_ratio">total_wait_ratio (PipelineSummary attribute)</a>
 </li>
@@ -1571,6 +1803,10 @@
   <h2>U</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/worksources.html#zephon.work.MixtureSchedule.unit">unit (MixtureSchedule property)</a>
+</li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/datasets.html#zephon.io.ParquetOptions.use_threads">use_threads (ParquetOptions attribute)</a>
 </li>
     </ul></td>
@@ -1586,17 +1822,29 @@
         <li><a href="api/operators.html#zephon.ops.DomainGroups.validate_against">validate_against() (DomainGroups method)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureSpec.validate_for">validate_for() (MixtureSpec method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.StepMixturePlan.validate_for">(StepMixturePlan method)</a>
 </li>
+        </ul></li>
         <li><a href="api/datasets.html#zephon.io.CacheOptions.validate_hash">validate_hash (CacheOptions attribute)</a>
+</li>
+        <li><a href="api/operators.html#zephon.ops.BaseOp.validation_samples">validation_samples() (BaseOp method)</a>
 </li>
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
-        <li><a href="api/operators.html#zephon.ops.BaseOp.validation_samples">validation_samples() (BaseOp method)</a>
-</li>
         <li><a href="api/runtime.html#zephon.validation.ValidationError">ValidationError</a>
 </li>
         <li><a href="api/runtime.html#zephon.validation.ValidationReport">ValidationReport (class in zephon.validation)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule.value">value() (ConstantSchedule method)</a>
+
+        <ul>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseConstantSchedule.value">(PiecewiseConstantSchedule method)</a>
+</li>
+          <li><a href="api/worksources.html#zephon.work.PiecewiseLinearSchedule.value">(PiecewiseLinearSchedule method)</a>
+</li>
+        </ul></li>
         <li><a href="api/datasets.html#zephon.io.StoreOptions.vortex">vortex (StoreOptions attribute)</a>
 </li>
         <li><a href="api/datasets.html#zephon.io.VortexOptions">VortexOptions (class in zephon.io)</a>
@@ -1609,7 +1857,17 @@
   <h2>W</h2>
   <table style="width: 100%" class="indextable genindextable"><tr>
     <td style="width: 33%; vertical-align: top;"><ul>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeMetricsDelta.wait_ns">wait_ns (NodeMetricsDelta attribute)</a>
+
+        <ul>
+          <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.wait_ns">(NodeSummary attribute)</a>
+</li>
+        </ul></li>
+        <li><a href="api/runtime.html#zephon.observability.stats.NodeSummary.wait_ratio">wait_ratio (NodeSummary attribute)</a>
+</li>
         <li><a href="api/runtime.html#zephon.validation.ValidationReport.warnings">warnings (ValidationReport property)</a>
+</li>
+        <li><a href="api/worksources.html#zephon.work.ConstantSchedule.weight">weight (ConstantSchedule attribute)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureReadMode.WEIGHTED_RANDOM">WEIGHTED_RANDOM (MixtureReadMode attribute)</a>
 </li>
@@ -1617,14 +1875,16 @@
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureSpec.weights">weights (MixtureSpec attribute)</a>
 </li>
+        <li><a href="api/worksources.html#zephon.work.MixtureSchedule.weights_at">weights_at() (MixtureSchedule method)</a>
+</li>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.with_additional_tags">with_additional_tags() (MetricsSinkConfig method)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/records.html#zephon.types.SampleMeta.with_contributors">with_contributors() (SampleMeta method)</a>
 </li>
         <li><a href="api/records.html#zephon.types.SampleMeta.with_lineage">with_lineage() (SampleMeta method)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/records.html#zephon.types.SampleMeta.with_tombstone">with_tombstone() (SampleMeta method)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.MixtureReadConfig.within_component">within_component (MixtureReadConfig attribute)</a>
@@ -1656,6 +1916,13 @@
 
         <ul>
           <li><a href="api/tools.html#module-zephon.build_index">module</a>
+</li>
+        </ul></li>
+        <li>
+    zephon.cli
+
+        <ul>
+          <li><a href="api/tools.html#module-zephon.cli">module</a>
 </li>
         </ul></li>
         <li>

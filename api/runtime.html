@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="How a pipeline executes, what it reports while running, and what it checks before it starts. The guide covers these in Inspecting and tuning pipelines and…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="api/runtime.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="api/runtime.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -368,7 +378,7 @@ before it starts. The guide covers these in
 <p>Runtime options for <code class="docutils literal notranslate"><span class="pre">Pipeline.options()</span></code> (<code class="docutils literal notranslate"><span class="pre">RuntimeOptions</span></code>, <code class="docutils literal notranslate"><span class="pre">IpcTransport</span></code>).</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.options.RuntimeOptions">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">RuntimeOptions</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">runner</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">run_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'default_run_id'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">per_stage_runner</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mp_context</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;multiprocessing.context.SpawnContext</span> <span class="pre">object&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">worker_allocation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fit_to_ops'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_workers</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">deterministic</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prefetch_batches</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">default_stage_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">per_stage_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_queue_capacity</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ipc_transport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'socketpair'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ipc_buffer_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">524288</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mixture_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">io_options</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">allow_latency_flush_in_deterministic</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">flush_every_k_chunks</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shutdown_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'graceful'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">auto_validation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'strict'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_buffer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_buffer_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">8388608</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_auto_checkpoint</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">world_size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">global_rank</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dp_degree</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dp_group_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">canonical_replicas</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mapping_strategy</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_enabled</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_coalesce</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_item_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4096</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_new_allocation_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1048576</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_forward_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">131072</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_compact_above_ratio</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">8.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_compact_min_savings_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">16777216</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_max_coalesced_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">67108864</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_worker_retries</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_dir</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_store</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_timeout_s</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">180.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_serializer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'msgpack'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_compressor</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'zstd'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">execution_tracking</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">ExecutionTrackingMode.OFF</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">metrics_sink_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/options.html#RuntimeOptions"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.options.RuntimeOptions" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">RuntimeOptions</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">runner</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">run_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'default_run_id'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">per_stage_runner</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mp_context</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;multiprocessing.context.SpawnContext</span> <span class="pre">object&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">worker_allocation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'fit_to_ops'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_workers</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">deterministic</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prefetch_batches</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">default_stage_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">per_stage_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_queue_capacity</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ipc_transport</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'socketpair'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">ipc_buffer_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">524288</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mixture_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">io_options</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">flush_every_k_chunks</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shutdown_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'graceful'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">auto_validation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'strict'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">gc_freeze</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_mode</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_buffer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_buffer_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">8388608</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_prefetch</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mtp_auto_checkpoint</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">world_size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">global_rank</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dp_degree</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">dp_group_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">canonical_replicas</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mapping_strategy</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">global_batch_size</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_enabled</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_coalesce</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_item_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">4096</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_new_allocation_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1048576</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_min_forward_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">131072</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_compact_above_ratio</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">8.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_compact_min_savings_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">16777216</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shm_max_coalesced_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">67108864</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_worker_retries</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_dir</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_store</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_timeout_s</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">180.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_serializer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'msgpack'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">aggregate_compressor</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'zstd'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">execution_tracking</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">ExecutionTrackingMode.OFF</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">metrics_sink_config</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">measure_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/options.html#RuntimeOptions"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.options.RuntimeOptions" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
 <p>User-tunable knobs that influence how the engine constructs runners.</p>
 <p>Numeric tuning knobs default to <code class="docutils literal notranslate"><span class="pre">None</span></code>, resulting in sensible
@@ -469,11 +479,6 @@ reasonably on small machines as well.</p>
 <dd></dd></dl>
 
 <dl class="py attribute">
-<dt class="sig sig-object py" id="zephon.options.RuntimeOptions.allow_latency_flush_in_deterministic">
-<span class="sig-name descname"><span class="pre">allow_latency_flush_in_deterministic</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">True</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.allow_latency_flush_in_deterministic" title="Link to this definition">¶</a></dt>
-<dd></dd></dl>
-
-<dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.options.RuntimeOptions.flush_every_k_chunks">
 <span class="sig-name descname"><span class="pre">flush_every_k_chunks</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.flush_every_k_chunks" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
@@ -486,6 +491,11 @@ reasonably on small machines as well.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.options.RuntimeOptions.auto_validation">
 <span class="sig-name descname"><span class="pre">auto_validation</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="s"><span class="pre">'strict'</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="s"><span class="pre">'warn'</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="s"><span class="pre">'off'</span></span><span class="p"><span class="pre">]</span></span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'strict'</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.auto_validation" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.options.RuntimeOptions.gc_freeze">
+<span class="sig-name descname"><span class="pre">gc_freeze</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.gc_freeze" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -541,6 +551,11 @@ reasonably on small machines as well.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.options.RuntimeOptions.mapping_strategy">
 <span class="sig-name descname"><span class="pre">mapping_strategy</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="s"><span class="pre">'contiguous'</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="s"><span class="pre">'interleaved'</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.mapping_strategy" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.options.RuntimeOptions.global_batch_size">
+<span class="sig-name descname"><span class="pre">global_batch_size</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.global_batch_size" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -623,6 +638,11 @@ reasonably on small machines as well.</p>
 <span class="sig-name descname"><span class="pre">metrics_sink_config</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference internal" href="#zephon.observability.MetricsSinkConfig" title="zephon.observability.config.MetricsSinkConfig"><span class="pre">MetricsSinkConfig</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.metrics_sink_config" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.options.RuntimeOptions.measure_bytes">
+<span class="sig-name descname"><span class="pre">measure_bytes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.options.RuntimeOptions.measure_bytes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
 </dd></dl>
 
 <dl class="py data">
@@ -638,7 +658,7 @@ reasonably on small machines as well.</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.observability.ExecutionTrackingMode">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">ExecutionTrackingMode</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">values</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/config.html#ExecutionTrackingMode"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.ExecutionTrackingMode" title="Link to this definition">¶</a></dt>
-<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></a>, <a class="reference external" href="https://docs.python.org/3/library/enum.html#enum.Enum" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">Enum</span></code></a></p>
+<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/enum.html#enum.StrEnum" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">StrEnum</span></code></a></p>
 <p>Controls how much execution detail is collected.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.observability.ExecutionTrackingMode.OFF">
@@ -1133,7 +1153,7 @@ unsupported there), <code class="docutils literal notranslate"><span class="pre"
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.observability.MetricsSinkMode">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">MetricsSinkMode</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">*</span></span><span class="n"><span class="pre">values</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/config.html#MetricsSinkMode"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.MetricsSinkMode" title="Link to this definition">¶</a></dt>
-<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></a>, <a class="reference external" href="https://docs.python.org/3/library/enum.html#enum.Enum" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">Enum</span></code></a></p>
+<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/library/enum.html#enum.StrEnum" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">StrEnum</span></code></a></p>
 <p>Where metrics should be emitted.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.observability.MetricsSinkMode.LOG">
@@ -1206,7 +1226,7 @@ unsupported there), <code class="docutils literal notranslate"><span class="pre"
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.observability.PipelineSummary.stages">
-<span class="sig-name descname"><span class="pre">stages</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.MutableMapping" title="(in Python v3.15)"><span class="pre">MutableMapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">StageSummary</span><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.observability.PipelineSummary.stages" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">stages</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.MutableMapping" title="(in Python v3.15)"><span class="pre">MutableMapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="#zephon.observability.stats.StageSummary" title="zephon.observability.stats.StageSummary"><span class="pre">StageSummary</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.observability.PipelineSummary.stages" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -1233,7 +1253,7 @@ unsupported there), <code class="docutils literal notranslate"><span class="pre"
 <span class="sig-name descname"><span class="pre">iter_stages</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#PipelineSummary.iter_stages"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.PipelineSummary.iter_stages" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Iterator" title="(in Python v3.15)"><em>Iterator</em></a>[<em>StageSummary</em>]</p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Iterator" title="(in Python v3.15)"><em>Iterator</em></a>[<a class="reference internal" href="#zephon.observability.stats.StageSummary" title="zephon.observability.stats.StageSummary"><em>StageSummary</em></a>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1428,6 +1448,261 @@ unsupported there), <code class="docutils literal notranslate"><span class="pre"
 
 </dd></dl>
 
+<dl class="py class">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">StageSummary</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nodes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#StageSummary"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.StageSummary" title="Link to this definition">¶</a></dt>
+<dd><p>Aggregated metrics for a pipeline stage.</p>
+<dl class="field-list simple">
+</dl>
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.index">
+<span class="sig-name descname"><span class="pre">index</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.index" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.name">
+<span class="sig-name descname"><span class="pre">name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.name" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.nodes">
+<span class="sig-name descname"><span class="pre">nodes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.MutableMapping" title="(in Python v3.15)"><span class="pre">MutableMapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="#zephon.observability.stats.NodeSummary" title="zephon.observability.stats.NodeSummary"><span class="pre">NodeSummary</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.nodes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.apply">
+<span class="sig-name descname"><span class="pre">apply</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">delta</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#StageSummary.apply"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.StageSummary.apply" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.merge">
+<span class="sig-name descname"><span class="pre">merge</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">other</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#StageSummary.merge"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.StageSummary.merge" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.iter_nodes">
+<span class="sig-name descname"><span class="pre">iter_nodes</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#StageSummary.iter_nodes"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.StageSummary.iter_nodes" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Iterator" title="(in Python v3.15)"><em>Iterator</em></a>[<a class="reference internal" href="#zephon.observability.stats.NodeSummary" title="zephon.observability.stats.NodeSummary"><em>NodeSummary</em></a>]</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.copy">
+<span class="sig-name descname"><span class="pre">copy</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#StageSummary.copy"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.StageSummary.copy" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.observability.stats.StageSummary" title="zephon.observability.stats.StageSummary"><em>StageSummary</em></a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.total_processing_ns">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">total_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.total_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.total_wait_ns">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">total_wait_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.total_wait_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="zephon.observability.stats.StageSummary.produced_elements">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">produced_elements</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.StageSummary.produced_elements" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">NodeSummary</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stage_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">processed_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">produced_elements</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">consumed_elements</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">produced_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">consumed_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">wait_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">min_processing_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">&lt;factory&gt;</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_processing_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_queue_depth</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">wait_ratio</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#NodeSummary"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.NodeSummary" title="Link to this definition">¶</a></dt>
+<dd><p>Aggregated metrics for an operator.</p>
+<dl class="field-list simple">
+</dl>
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.stage_index">
+<span class="sig-name descname"><span class="pre">stage_index</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.stage_index" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.op_index">
+<span class="sig-name descname"><span class="pre">op_index</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.op_index" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.name">
+<span class="sig-name descname"><span class="pre">name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.name" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.processed_ns">
+<span class="sig-name descname"><span class="pre">processed_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.processed_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.produced_elements">
+<span class="sig-name descname"><span class="pre">produced_elements</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.produced_elements" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.consumed_elements">
+<span class="sig-name descname"><span class="pre">consumed_elements</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.consumed_elements" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.produced_bytes">
+<span class="sig-name descname"><span class="pre">produced_bytes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.produced_bytes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.consumed_bytes">
+<span class="sig-name descname"><span class="pre">consumed_bytes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.consumed_bytes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.wait_ns">
+<span class="sig-name descname"><span class="pre">wait_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.wait_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.min_processing_ns">
+<span class="sig-name descname"><span class="pre">min_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.min_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.max_processing_ns">
+<span class="sig-name descname"><span class="pre">max_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.max_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.max_queue_depth">
+<span class="sig-name descname"><span class="pre">max_queue_depth</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.max_queue_depth" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.wait_ratio">
+<span class="sig-name descname"><span class="pre">wait_ratio</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.wait_ratio" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.apply">
+<span class="sig-name descname"><span class="pre">apply</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">delta</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#NodeSummary.apply"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.NodeSummary.apply" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.has_samples">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">has_samples</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.has_samples" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py property">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.avg_processing_ns">
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">avg_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><span class="pre">float</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeSummary.avg_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeSummary.to_dict">
+<span class="sig-name descname"><span class="pre">to_dict</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#NodeSummary.to_dict"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.NodeSummary.to_dict" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>[<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>, <a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a>]</p>
+</dd>
+</dl>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">NodeMetricsDelta</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stage_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stage_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">processed_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">produced_elements</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">consumed_elements</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">produced_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">consumed_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">wait_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_queue_depth</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">min_processing_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_processing_ns</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#NodeMetricsDelta"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta" title="Link to this definition">¶</a></dt>
+<dd><p>Incremental metrics produced by a runner for a single operator.</p>
+<dl class="field-list simple">
+</dl>
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.stage_index">
+<span class="sig-name descname"><span class="pre">stage_index</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.stage_index" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.op_index">
+<span class="sig-name descname"><span class="pre">op_index</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.op_index" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.stage_name">
+<span class="sig-name descname"><span class="pre">stage_name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.stage_name" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.name">
+<span class="sig-name descname"><span class="pre">name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.name" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.processed_ns">
+<span class="sig-name descname"><span class="pre">processed_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.processed_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.produced_elements">
+<span class="sig-name descname"><span class="pre">produced_elements</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.produced_elements" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.consumed_elements">
+<span class="sig-name descname"><span class="pre">consumed_elements</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.consumed_elements" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.produced_bytes">
+<span class="sig-name descname"><span class="pre">produced_bytes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.produced_bytes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.consumed_bytes">
+<span class="sig-name descname"><span class="pre">consumed_bytes</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.consumed_bytes" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.wait_ns">
+<span class="sig-name descname"><span class="pre">wait_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.wait_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.max_queue_depth">
+<span class="sig-name descname"><span class="pre">max_queue_depth</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.max_queue_depth" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.min_processing_ns">
+<span class="sig-name descname"><span class="pre">min_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.min_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.max_processing_ns">
+<span class="sig-name descname"><span class="pre">max_processing_ns</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.max_processing_ns" title="Link to this definition">¶</a></dt>
+<dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.observability.stats.NodeMetricsDelta.empty">
+<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">empty</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stage_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_index</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">stage_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/observability/stats.html#NodeMetricsDelta.empty"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.observability.stats.NodeMetricsDelta.empty" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta" title="zephon.observability.stats.NodeMetricsDelta"><em>NodeMetricsDelta</em></a></p>
+</dd>
+</dl>
+</dd></dl>
+
+</dd></dl>
+
 </section>
 <section id="module-zephon.validation">
 <span id="validation"></span><h2>Validation<a class="headerlink" href="#module-zephon.validation" title="Link to this heading">¶</a></h2>
@@ -1438,7 +1713,7 @@ type system cannot enforce: <code class="docutils literal notranslate"><span cla
 calls, the accumulator must drain on <code class="docutils literal notranslate"><span class="pre">flush()</span></code> and reset on
 <code class="docutils literal notranslate"><span class="pre">flush(reset=True)</span></code>, and so on.  This module runs a synthetic-sample
 smoke test that catches the most common violations before the engine
-starts.  See the “Accumulators and Operators” page in the published
+starts.  See the “User-defined operators” page in the published
 documentation for the contracts being checked.</p>
 <p>The harness is intentionally a smoke test, not a proof: it cannot catch
 violations that only surface after many iterations or under specific data
@@ -1451,7 +1726,7 @@ problem in their op at once; the tradeoff is identification by string
 equality on <code class="docutils literal notranslate"><span class="pre">issue.code</span></code> rather than by <code class="docutils literal notranslate"><span class="pre">isinstance</span></code>.</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.validation.Issue">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">Issue</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">severity</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">code</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">message</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">doc_link</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'https://datologyai.github.io/zephon/understanding/accumulators_operators.html'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/validation.html#Issue"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.validation.Issue" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">Issue</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">severity</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">code</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">op_name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">message</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">doc_link</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'https://docs.zephon.io/pipelines/user_defined_operators.html'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/validation.html#Issue"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.validation.Issue" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
 <p>A single validation finding.</p>
 <dl class="field-list simple">
@@ -1478,7 +1753,7 @@ equality on <code class="docutils literal notranslate"><span class="pre">issue.c
 
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.validation.Issue.doc_link">
-<span class="sig-name descname"><span class="pre">doc_link</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'https://datologyai.github.io/zephon/understanding/accumulators_operators.html'</span></span><a class="headerlink" href="#zephon.validation.Issue.doc_link" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">doc_link</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">'https://docs.zephon.io/pipelines/user_defined_operators.html'</span></span><a class="headerlink" href="#zephon.validation.Issue.doc_link" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 </dd></dl>
@@ -1669,10 +1944,10 @@ Also called automatically via weakref finalizer at shutdown.</p>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.ipc_buffer_bytes"><code class="docutils literal notranslate"><span class="pre">ipc_buffer_bytes</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.mixture_config"><code class="docutils literal notranslate"><span class="pre">mixture_config</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.io_options"><code class="docutils literal notranslate"><span class="pre">io_options</span></code></a></li>
-<li><a class="reference internal" href="#zephon.options.RuntimeOptions.allow_latency_flush_in_deterministic"><code class="docutils literal notranslate"><span class="pre">allow_latency_flush_in_deterministic</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.flush_every_k_chunks"><code class="docutils literal notranslate"><span class="pre">flush_every_k_chunks</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.shutdown_mode"><code class="docutils literal notranslate"><span class="pre">shutdown_mode</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.auto_validation"><code class="docutils literal notranslate"><span class="pre">auto_validation</span></code></a></li>
+<li><a class="reference internal" href="#zephon.options.RuntimeOptions.gc_freeze"><code class="docutils literal notranslate"><span class="pre">gc_freeze</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.mtp_mode"><code class="docutils literal notranslate"><span class="pre">mtp_mode</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.mtp_buffer"><code class="docutils literal notranslate"><span class="pre">mtp_buffer</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.mtp_buffer_bytes"><code class="docutils literal notranslate"><span class="pre">mtp_buffer_bytes</span></code></a></li>
@@ -1684,6 +1959,7 @@ Also called automatically via weakref finalizer at shutdown.</p>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.dp_group_id"><code class="docutils literal notranslate"><span class="pre">dp_group_id</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.canonical_replicas"><code class="docutils literal notranslate"><span class="pre">canonical_replicas</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.mapping_strategy"><code class="docutils literal notranslate"><span class="pre">mapping_strategy</span></code></a></li>
+<li><a class="reference internal" href="#zephon.options.RuntimeOptions.global_batch_size"><code class="docutils literal notranslate"><span class="pre">global_batch_size</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.shm_enabled"><code class="docutils literal notranslate"><span class="pre">shm_enabled</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.shm_coalesce"><code class="docutils literal notranslate"><span class="pre">shm_coalesce</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.shm_min_item_bytes"><code class="docutils literal notranslate"><span class="pre">shm_min_item_bytes</span></code></a></li>
@@ -1700,6 +1976,7 @@ Also called automatically via weakref finalizer at shutdown.</p>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.aggregate_compressor"><code class="docutils literal notranslate"><span class="pre">aggregate_compressor</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.execution_tracking"><code class="docutils literal notranslate"><span class="pre">execution_tracking</span></code></a></li>
 <li><a class="reference internal" href="#zephon.options.RuntimeOptions.metrics_sink_config"><code class="docutils literal notranslate"><span class="pre">metrics_sink_config</span></code></a></li>
+<li><a class="reference internal" href="#zephon.options.RuntimeOptions.measure_bytes"><code class="docutils literal notranslate"><span class="pre">measure_bytes</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#zephon.options.IpcTransport"><code class="docutils literal notranslate"><span class="pre">IpcTransport</span></code></a></li>
@@ -1850,6 +2127,56 @@ Also called automatically via weakref finalizer at shutdown.</p>
 <li><a class="reference internal" href="#zephon.observability.PrefetchTimingTotals.apply"><code class="docutils literal notranslate"><span class="pre">apply()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.observability.PrefetchTimingTotals.merge"><code class="docutils literal notranslate"><span class="pre">merge()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.observability.PrefetchTimingTotals.copy"><code class="docutils literal notranslate"><span class="pre">copy()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary"><code class="docutils literal notranslate"><span class="pre">StageSummary</span></code></a><ul>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.index"><code class="docutils literal notranslate"><span class="pre">index</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.name"><code class="docutils literal notranslate"><span class="pre">name</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.nodes"><code class="docutils literal notranslate"><span class="pre">nodes</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.apply"><code class="docutils literal notranslate"><span class="pre">apply()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.merge"><code class="docutils literal notranslate"><span class="pre">merge()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.iter_nodes"><code class="docutils literal notranslate"><span class="pre">iter_nodes()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.copy"><code class="docutils literal notranslate"><span class="pre">copy()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.total_processing_ns"><code class="docutils literal notranslate"><span class="pre">total_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.total_wait_ns"><code class="docutils literal notranslate"><span class="pre">total_wait_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.StageSummary.produced_elements"><code class="docutils literal notranslate"><span class="pre">produced_elements</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary"><code class="docutils literal notranslate"><span class="pre">NodeSummary</span></code></a><ul>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.stage_index"><code class="docutils literal notranslate"><span class="pre">stage_index</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.op_index"><code class="docutils literal notranslate"><span class="pre">op_index</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.name"><code class="docutils literal notranslate"><span class="pre">name</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.processed_ns"><code class="docutils literal notranslate"><span class="pre">processed_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.produced_elements"><code class="docutils literal notranslate"><span class="pre">produced_elements</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.consumed_elements"><code class="docutils literal notranslate"><span class="pre">consumed_elements</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.produced_bytes"><code class="docutils literal notranslate"><span class="pre">produced_bytes</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.consumed_bytes"><code class="docutils literal notranslate"><span class="pre">consumed_bytes</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.wait_ns"><code class="docutils literal notranslate"><span class="pre">wait_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.min_processing_ns"><code class="docutils literal notranslate"><span class="pre">min_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.max_processing_ns"><code class="docutils literal notranslate"><span class="pre">max_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.max_queue_depth"><code class="docutils literal notranslate"><span class="pre">max_queue_depth</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.wait_ratio"><code class="docutils literal notranslate"><span class="pre">wait_ratio</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.apply"><code class="docutils literal notranslate"><span class="pre">apply()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.has_samples"><code class="docutils literal notranslate"><span class="pre">has_samples</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.avg_processing_ns"><code class="docutils literal notranslate"><span class="pre">avg_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeSummary.to_dict"><code class="docutils literal notranslate"><span class="pre">to_dict()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta"><code class="docutils literal notranslate"><span class="pre">NodeMetricsDelta</span></code></a><ul>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.stage_index"><code class="docutils literal notranslate"><span class="pre">stage_index</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.op_index"><code class="docutils literal notranslate"><span class="pre">op_index</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.stage_name"><code class="docutils literal notranslate"><span class="pre">stage_name</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.name"><code class="docutils literal notranslate"><span class="pre">name</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.processed_ns"><code class="docutils literal notranslate"><span class="pre">processed_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.produced_elements"><code class="docutils literal notranslate"><span class="pre">produced_elements</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.consumed_elements"><code class="docutils literal notranslate"><span class="pre">consumed_elements</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.produced_bytes"><code class="docutils literal notranslate"><span class="pre">produced_bytes</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.consumed_bytes"><code class="docutils literal notranslate"><span class="pre">consumed_bytes</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.wait_ns"><code class="docutils literal notranslate"><span class="pre">wait_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.max_queue_depth"><code class="docutils literal notranslate"><span class="pre">max_queue_depth</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.min_processing_ns"><code class="docutils literal notranslate"><span class="pre">min_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.max_processing_ns"><code class="docutils literal notranslate"><span class="pre">max_processing_ns</span></code></a></li>
+<li><a class="reference internal" href="#zephon.observability.stats.NodeMetricsDelta.empty"><code class="docutils literal notranslate"><span class="pre">empty()</span></code></a></li>
 </ul>
 </li>
 </ul>

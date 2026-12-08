@@ -6,7 +6,7 @@
         <link rel="prefetch" href="../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>zephon.options - Zephon</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
@@ -85,7 +85,7 @@
       }
     }
   }
-</style><script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.2.1" data-page="_modules/zephon/options.html"></script>
+</style><script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.3.0" data-page="_modules/zephon/options.html"></script>
 </head>
   <body>
     
@@ -256,6 +256,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -264,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -280,6 +282,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -428,11 +438,6 @@
     <span class="n">ipc_buffer_bytes</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">DEFAULT_IPC_BUFFER_BYTES</span>
     <span class="n">mixture_config</span><span class="p">:</span> <span class="n">MixtureReadConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">io_options</span><span class="p">:</span> <span class="n">StoreOptions</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="n">StoreOptions</span><span class="p">)</span>
-    <span class="c1"># Expert knob:</span>
-    <span class="c1"># Keep latency-based flush in deterministic mode when True unless a stage contains</span>
-    <span class="c1"># a batch-shape sensitive operator (in which case we auto-disable it for that stage).</span>
-    <span class="c1"># When False, latency flush is always disabled in deterministic mode.</span>
-    <span class="n">allow_latency_flush_in_deterministic</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
 
     <span class="c1"># === Epoch flush ===</span>
     <span class="c1"># Flush sentinel cadence: inject a flush sentinel every K chunks per lane.</span>
@@ -458,6 +463,12 @@
     <span class="c1"># generic checks produce a false positive against a user op.</span>
     <span class="c1"># "off" skips the validator entirely; reserved for last-resort overrides.</span>
     <span class="n">auto_validation</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"strict"</span><span class="p">,</span> <span class="s2">"warn"</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"strict"</span>
+
+    <span class="c1"># Freeze GC-tracked objects for the duration of iteration.</span>
+    <span class="c1"># None = enabled in MTP, disabled inline (including daemon fallback).</span>
+    <span class="c1"># True/False override the default; inline freezing affects the whole interpreter.</span>
+    <span class="c1"># Existing application freezes are preserved.</span>
+    <span class="n">gc_freeze</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="c1"># === MTP Mode (GIL isolation) ===</span>
     <span class="c1"># When True, the Engine runs in a non-daemon subprocess for GIL isolation.</span>
@@ -501,6 +512,12 @@
     <span class="c1"># - 'contiguous': dp groups own contiguous blocks of replicas (locality-friendly)</span>
     <span class="c1"># - 'interleaved': replicas are round-robin across dp groups (balanced progress)</span>
     <span class="n">mapping_strategy</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"contiguous"</span><span class="p">,</span> <span class="s2">"interleaved"</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="c1"># Records the trainer consumes per optimizer step across all data-parallel</span>
+    <span class="c1"># ranks (its global batch size). When set, Zephon checks that every step</span>
+    <span class="c1"># takes whole batches from every lane and raises otherwise. Step-based</span>
+    <span class="c1"># curricula (StepMixturePlan) also need it. Leave it unset if the run does</span>
+    <span class="c1"># not need steps to stay identical across elastic resumes.</span>
+    <span class="n">global_batch_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="c1"># === IPC serialization ===</span>
     <span class="c1"># Disable Zephon SHM preparation for process-worker outputs. Ordinary</span>
@@ -529,6 +546,8 @@
     <span class="c1"># ProcessStageRunner only.  Re-dispatches per crashed seq before</span>
     <span class="c1"># giving up; 0 disables.  In non-deterministic mode an exhausted</span>
     <span class="c1"># seq is dropped instead of failing the pipeline.</span>
+    <span class="c1"># Corrupted shared Linux socketpair queues fail the run regardless of</span>
+    <span class="c1"># this limit.</span>
     <span class="n">max_worker_retries</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">3</span>
 
     <span class="c1"># Where all workers/ranks dump their local state. For multi-node, must be a shared filesystem</span>
@@ -550,7 +569,11 @@
     <span class="n">aggregate_compressor</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"zstd"</span>
     <span class="c1"># Observability controls.</span>
     <span class="n">execution_tracking</span><span class="p">:</span> <span class="n">ExecutionTrackingMode</span> <span class="o">=</span> <span class="n">ExecutionTrackingMode</span><span class="o">.</span><span class="n">OFF</span>
-    <span class="n">metrics_sink_config</span><span class="p">:</span> <span class="n">MetricsSinkConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
+    <span class="n">metrics_sink_config</span><span class="p">:</span> <span class="n">MetricsSinkConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="c1"># Per-node produced/consumed payload bytes under NODES tracking. None lets</span>
+    <span class="c1"># each runner decide: on for runners that ship payloads across process or</span>
+    <span class="c1"># host boundaries (process, remote), off for in-process runners.</span>
+    <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
 
 
 

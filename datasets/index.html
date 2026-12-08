@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="What is a Dataset? A Dataset is how Zephon refers to a collection of training samples that are organized into individual files (which we refer to as shards)…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="datasets/index.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="datasets/index.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -403,11 +413,12 @@ format specification; for others, such as <a class="reference internal" href="pa
 during data preparation. We recommend always including an index so Zephon can gather the
 metadata needed for planning without inspecting each shard individually. Without one,
 Zephon will have to scan the shards to construct it before training can start.</p>
-<p>You can build an index for JSONL, Parquet, or Vortex at a local path or a remote
+<p>You can build an index for JSONL, Parquet, Vortex, or ArrayRecord at a local path or a remote
 storage root using the same command:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>zephon.build_index<span class="w"> </span>parquet<span class="w"> </span>s3://my-bucket/dataset
 python<span class="w"> </span>-m<span class="w"> </span>zephon.build_index<span class="w"> </span>jsonl<span class="w"> </span>gs://my-bucket/dataset
 python<span class="w"> </span>-m<span class="w"> </span>zephon.build_index<span class="w"> </span>vortex<span class="w"> </span>/data/dataset
+python<span class="w"> </span>-m<span class="w"> </span>zephon.build_index<span class="w"> </span>array_record<span class="w"> </span>/data/dataset
 </pre></div>
 </div>
 <p>The command indexes matching files directly under that root, in filename order,
@@ -457,6 +468,7 @@ are using object storage (S3, GCS, etc.) or Hugging Face as the storage backend.
 <li class="toctree-l2"><a class="reference internal" href="binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l2"><a class="reference internal" href="binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l2"><a class="reference internal" href="binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l2"><a class="reference internal" href="binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>

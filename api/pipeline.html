@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches.">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="api/pipeline.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="api/pipeline.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -369,159 +379,6 @@ covers it in <a class="reference internal" href="../pipelines/index.html"><span 
 <dl class="field-list simple">
 </dl>
 <dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.add_op">
-<span class="sig-name descname"><span class="pre">add_op</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">op</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="operators.html#zephon.ops.BaseOp" title="zephon.ops.base.BaseOp"><span class="pre">BaseOp</span></a></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">'auto'</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><span class="pre">Pipeline</span></a></span></span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.add_op"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.add_op" title="Link to this definition">¶</a></dt>
-<dt class="sig sig-object py">
-<span class="sig-name descname"><span class="pre">add_op</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">process_many</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><span class="pre">Callable</span></a><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_cursor_order</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">calibration_replayable</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">accumulator</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><span class="pre">Callable</span></a><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="operators.html#zephon.ops.Accumulator" title="zephon.ops.accumulators.base.Accumulator"><span class="pre">Accumulator</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">process_one</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><span class="pre">Callable</span></a><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">validation_samples</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><span class="pre">Callable</span></a><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><span class="pre">list</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="records.html#zephon.types.SampleRecord" title="zephon.types.SampleRecord"><span class="pre">SampleRecord</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">indexable</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_shape_sensitive</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">requires_serial_state</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><span class="pre">Pipeline</span></a></span></span></dt>
-<dd><p>Append a custom operator — two forms.</p>
-<p><strong>Instance form</strong>: <code class="docutils literal notranslate"><span class="pre">pipe.add_op(op,</span> <span class="pre">name=...,</span> <span class="pre">placement=...)</span></code>.
-Pass a prebuilt <code class="xref py py-class docutils literal notranslate"><span class="pre">BaseOp</span></code> subclass instance.  Use this when
-the op needs full lifecycle control — <code class="docutils literal notranslate"><span class="pre">__init__</span></code> for
-configuration, <code class="docutils literal notranslate"><span class="pre">setup</span></code> for per-worker resource construction
-(tokenizers, model handles) and <code class="xref py py-class docutils literal notranslate"><span class="pre">OpContext</span></code> services,
-<code class="docutils literal notranslate"><span class="pre">traits</span></code> for any combination of <cite>OpTraits</cite> fields.  The
-framework deep-copies the instance per parallel worker, so
-<code class="docutils literal notranslate"><span class="pre">self.*</span></code> attributes set in <code class="docutils literal notranslate"><span class="pre">setup</span></code> are isolated per worker
-on every runner (including the thread runner).  This matches
-the lifecycle built-in operators use.  Traits come from
-<code class="docutils literal notranslate"><span class="pre">op.traits()</span></code> rather than kwargs.</p>
-<p><strong>Kwargs form</strong>: <code class="docutils literal notranslate"><span class="pre">pipe.add_op(name,</span> <span class="pre">*,</span> <span class="pre">process_many=...,</span> <span class="pre">...)</span></code>.
-<code class="docutils literal notranslate"><span class="pre">preserves_cursor_order</span></code> is required.
-Convenience for stateless transforms.  The framework builds an
-internal <cite>BaseOp</cite> subclass from the supplied callables +
-accumulator factory + traits.  <code class="docutils literal notranslate"><span class="pre">process_many</span></code> must not carry
-state between calls; any per-lane or cross-invocation state
-belongs in the accumulator.  Read-only shared resources (codec
-tables, thresholds) can be captured in a closure over the
-callables.  See the “Accumulators and Operators” page in the
-documentation for the operator/accumulator split.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>op</strong> – Instance form. The <code class="xref py py-class docutils literal notranslate"><span class="pre">BaseOp</span></code> instance to attach.</p></li>
-<li><p><strong>name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em>) – Operator name used in plan graphs, metrics, and logs.
-The instance form defaults to the class name of <code class="docutils literal notranslate"><span class="pre">op</span></code>.</p></li>
-<li><p><strong>placement</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Placement hint passed to the planner (<code class="docutils literal notranslate"><span class="pre">&quot;auto&quot;</span></code>,
-<code class="docutils literal notranslate"><span class="pre">&quot;local&quot;</span></code>, or a runner-specific tag).</p></li>
-<li><p><strong>process_many</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><em>Callable</em></a><em>[</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em><em>]</em><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em><em>] </em><em>| </em><em>None</em>) – Kwargs form, required. Callable applied to each ready batch
-from the accumulator. Receives a list of upstream items,
-returns the list of downstream items. Runs in parallel
-workers when <code class="docutils literal notranslate"><span class="pre">parallelism</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>.</p></li>
-<li><p><strong>accumulator</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><em>Callable</em></a><em>[</em><em>[</em><em>...</em><em>]</em><em>, </em><a class="reference internal" href="operators.html#zephon.ops.Accumulator" title="zephon.ops.accumulators.base.Accumulator"><em>Accumulator</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em><em>] </em><em>| </em><em>None</em>) – <p>Kwargs form. Optional factory returning a fresh <cite>Accumulator</cite>
-instance. The framework calls the factory once at runner
-setup and again on <code class="docutils literal notranslate"><span class="pre">reset_buffers</span></code> between runs, so a
-factory (rather than an instance) is required for
-correctness. Two signatures are supported and auto-detected:</p>
-<ul>
-<li><p><code class="docutils literal notranslate"><span class="pre">Callable[[],</span> <span class="pre">Accumulator]</span></code> — simplest form. Use
-<code class="docutils literal notranslate"><span class="pre">lambda:</span> <span class="pre">CountingAccumulator(max_batch=N)</span></code> for
-size-based per-lane batching (it always groups by lane).</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">Callable[*,</span> <span class="pre">deterministic,</span> <span class="pre">ctx],</span> <span class="pre">Accumulator]</span></code> —
-for accumulators whose construction depends on the
-deterministic mode (e.g. enabling latency-based flush
-only when <code class="docutils literal notranslate"><span class="pre">deterministic</span></code> is False) or runtime
-context. Example:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">accumulator</span><span class="o">=</span><span class="k">lambda</span> <span class="o">*</span><span class="p">,</span> <span class="n">deterministic</span><span class="p">,</span> <span class="n">ctx</span><span class="p">:</span> <span class="p">(</span>
-    <span class="n">CountingAccumulator</span><span class="p">(</span>
-        <span class="n">max_batch</span><span class="o">=</span><span class="n">N</span><span class="p">,</span>
-        <span class="n">max_latency_ms</span><span class="o">=</span><span class="kc">None</span> <span class="k">if</span> <span class="n">deterministic</span> <span class="k">else</span> <span class="mi">3</span><span class="p">,</span>
-    <span class="p">)</span>
-<span class="p">)</span>
-</pre></div>
-</div>
-</li>
-</ul>
-<p>Defaults to a <cite>PassthroughAccumulator</cite> factory — each
-upstream micro-batch becomes one ready batch as-is.</p>
-</p></li>
-<li><p><strong>process_one</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><em>Callable</em></a><em>[</em><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>]</em><em>] </em><em>| </em><em>None</em>) – Kwargs form. Optional fast path for single-element
-processing.
-If omitted, the framework wraps each element in a list and
-routes it through <code class="docutils literal notranslate"><span class="pre">process_many</span></code>.</p></li>
-<li><p><strong>validation_samples</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><em>Callable</em></a><em>[</em><em>[</em><em>]</em><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference internal" href="records.html#zephon.types.SampleRecord" title="zephon.types.SampleRecord"><em>SampleRecord</em></a><em>]</em><em>] </em><em>| </em><em>None</em>) – Kwargs form. Optional factory returning a list of
-<a class="reference internal" href="records.html#zephon.types.SampleRecord" title="zephon.types.SampleRecord"><code class="xref py py-class docutils literal notranslate"><span class="pre">SampleRecord</span></code></a> instances for the
-validation harness.  Override when <code class="docutils literal notranslate"><span class="pre">process_many</span></code>
-requires payload fields beyond the validator’s synthetic
-<code class="docutils literal notranslate"><span class="pre">{'text':</span> <span class="pre">str,</span> <span class="pre">'value':</span> <span class="pre">int}</span></code> — letting the harness
-run the full op-level + state-diff suite instead of
-degrading to <code class="docutils literal notranslate"><span class="pre">OP_REJECTS_GENERIC_PAYLOAD</span></code>.  Buggy
-factories surface <code class="docutils literal notranslate"><span class="pre">OP_VALIDATION_SAMPLES_FACTORY_FAILED</span></code>
-and the validator falls back to synthetic records.
-Include at least two distinct <code class="docutils literal notranslate"><span class="pre">lane_id</span></code> values so the
-cross-call-state probe stays meaningful.</p></li>
-<li><p><strong>parallelism</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Kwargs form. Number of worker invocations to run in
-parallel for this op.  Default 1 (serial).  Increase when
-<code class="docutils literal notranslate"><span class="pre">process_many</span></code> is CPU/GPU-bound.</p></li>
-<li><p><strong>preserves_cursor_order</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Kwargs form, required. True when <code class="docutils literal notranslate"><span class="pre">process_many</span></code>
-emits records whose <code class="docutils literal notranslate"><span class="pre">chunk_id</span></code> order matches their
-inputs (1:1 maps, payload transforms, non-reordering
-filters). False when the op reorders, shuffles, or
-packs. The planner picks a different eviction strategy
-based on this trait — getting it wrong corrupts
-checkpoint semantics silently. See the Checkpointing
-page in the documentation.</p></li>
-<li><p><strong>indexable</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Kwargs form. Whether the op preserves indexability through the
-plan.  Default False; set True only if the transform is
-1:1 and deterministic.</p></li>
-<li><p><strong>calibration_replayable</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Kwargs form. Whether token calibration may replay
-the op before tokenization. Default False; see <code class="xref py py-class docutils literal notranslate"><span class="pre">OpTraits</span></code>.</p></li>
-<li><p><strong>batch_shape_sensitive</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Kwargs form. Set True when <code class="docutils literal notranslate"><span class="pre">process_many</span></code>’s output
-can depend on how inputs are grouped into micro-batches
-(per-batch RNG, statistics, etc.). In deterministic mode
-this disables latency-based accumulator flushing for
-stages containing this op, preserving strong determinism
-at the cost of some throughput.</p></li>
-<li><p><strong>requires_serial_state</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Kwargs form. Set True when the op’s accumulator
-holds cross-invocation state that cannot be sharded
-across parallel worker instances. In deterministic mode
-the planner pins <code class="docutils literal notranslate"><span class="pre">parallelism=1</span></code> for ops with this
-trait.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Self for method chaining.</p>
-</dd>
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
-<p>Examples:</p>
-<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="c1"># Instance form — class with setup/traits/accumulator overrides.</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">Tokenize</span><span class="p">(</span><span class="n">BaseOp</span><span class="p">):</span>
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">):</span>
-        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_name</span> <span class="o">=</span> <span class="n">name</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tokenizer</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">traits</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">OpTraits</span><span class="p">(</span>
-            <span class="n">preserves_cursor_order</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-            <span class="n">calibration_replayable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">setup</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ctx</span><span class="p">):</span>
-        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">setup</span><span class="p">(</span><span class="n">ctx</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tokenizer</span> <span class="o">=</span> <span class="n">load_tokenizer</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_name</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">process_many</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">elems</span><span class="p">):</span>
-        <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">elems</span><span class="p">:</span>
-            <span class="n">e</span><span class="o">.</span><span class="n">payload</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"ids"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tokenizer</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="n">e</span><span class="o">.</span><span class="n">payload</span><span class="p">[</span><span class="s2">"text"</span><span class="p">])}</span>
-        <span class="k">return</span> <span class="n">elems</span>
-
-<span class="n">pipeline</span><span class="o">.</span><span class="n">add_op</span><span class="p">(</span><span class="n">Tokenize</span><span class="p">(</span><span class="s2">"gpt2"</span><span class="p">))</span>
-
-<span class="c1"># Kwargs form — stateless windowed transform.</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">CountingAccumulator</span>
-<span class="n">pipeline</span><span class="o">.</span><span class="n">add_op</span><span class="p">(</span>
-    <span class="s2">"windowed_transform"</span><span class="p">,</span>
-    <span class="n">process_many</span><span class="o">=</span><span class="k">lambda</span> <span class="n">elems</span><span class="p">:</span> <span class="p">[</span><span class="o">...</span><span class="p">],</span>
-    <span class="n">accumulator</span><span class="o">=</span><span class="k">lambda</span><span class="p">:</span> <span class="n">CountingAccumulator</span><span class="p">(</span><span class="n">max_batch</span><span class="o">=</span><span class="mi">64</span><span class="p">),</span>
-    <span class="n">parallelism</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
-    <span class="n">preserves_cursor_order</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-<span class="p">)</span>
-</pre></div>
-</div>
-</dd></dl>
-
-<dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.batch">
 <span class="sig-name descname"><span class="pre">batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">microbatch_size</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">drop_last</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.batch"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.batch" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
@@ -568,22 +425,24 @@ Save and restore a checkpoint before resuming a closed stream.</p>
 </dd></dl>
 
 <dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.decode_text">
-<span class="sig-name descname"><span class="pre">decode_text</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.decode_text"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.decode_text" title="Link to this definition">¶</a></dt>
-<dd><dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.enable_observability">
-<span class="sig-name descname"><span class="pre">enable_observability</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tracking</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">ExecutionTrackingMode.NODES</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">sink</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.enable_observability"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.enable_observability" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">enable_observability</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tracking</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">ExecutionTrackingMode.NODES</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">sink</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">measure_bytes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.enable_observability"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.enable_observability" title="Link to this definition">¶</a></dt>
 <dd><p>Enable runtime metrics collection for the compiled pipeline.</p>
 <dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>tracking</strong> (<a class="reference internal" href="runtime.html#zephon.observability.ExecutionTrackingMode" title="zephon.observability.config.ExecutionTrackingMode"><em>ExecutionTrackingMode</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – How much execution detail to collect.</p></li>
+<li><p><strong>sink</strong> (<a class="reference internal" href="runtime.html#zephon.observability.MetricsSinkConfig" title="zephon.observability.config.MetricsSinkConfig"><em>MetricsSinkConfig</em></a><em> | </em><em>None</em>) – Where metrics are exported; defaults to logs.</p></li>
+<li><p><strong>measure_bytes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Size each node’s consumed/produced payloads under
+<code class="docutils literal notranslate"><span class="pre">NODES</span></code> tracking. <code class="docutils literal notranslate"><span class="pre">True</span></code> or <code class="docutils literal notranslate"><span class="pre">False</span></code> forces it for every
+stage. <code class="docutils literal notranslate"><span class="pre">None</span></code> (default) keeps any value already set via
+<a class="reference internal" href="runtime.html#module-zephon.options" title="zephon.options"><code class="xref py py-meth docutils literal notranslate"><span class="pre">options()</span></code></a>; if none was set, only runners that ship
+payloads between processes or hosts (process and remote
+stages) measure.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -657,7 +516,8 @@ Must not modify the record.</p></li>
 If None (default), no warnings are emitted.</p></li>
 <li><p><strong>mixture</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>] </em><em>| </em><em>None</em>) – Explicit mixture target {component_name: float}. If None, derived
 from chunk mixture via engine context. EOD sentinel handling also applies
-to this override.</p></li>
+to this override. Not allowed with a <code class="docutils literal notranslate"><span class="pre">ScheduledMixtureWorkSource</span></code>,
+whose schedule it would replace.</p></li>
 <li><p><strong>placement</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Placement hint for this operator.</p></li>
 <li><p><strong>parallelism</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Override default parallelism for this operator.</p></li>
 </ul>
@@ -694,35 +554,6 @@ to this override.</p></li>
 </pre></div>
 </div>
 </div>
-</dd></dl>
-
-<dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.expand_chat">
-<span class="sig-name descname"><span class="pre">expand_chat</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">field</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'messages'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.expand_chat"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.expand_chat" title="Link to this definition">¶</a></dt>
-<dd><p>Emit one conversation prefix per user query containing an assistant.</p>
-<p>Each prefix ends before the next user, or at the end of the input.
-Earlier history and other payload fields are retained. Empty assistant
-content is allowed. Queries without an assistant emit nothing.
-Prefixes own independent nested payloads; the sole or final prefix may
-reuse input objects.</p>
-<p>Expansion repeats context and does not select loss targets. Normalize
-roles before expansion; do not expand data already stored as prefixes.
-Packed prefixes require document-isolated attention in the model.
-Keep expansion and tokenization in one stage to avoid serializing repeated
-history between processes. Changing expansion settings before checkpoint
-resume is unsupported and is not detected.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>field</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Dot-separated payload path of the messages list.</p></li>
-<li><p><strong>placement</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Execution placement, usually shared with tokenization.</p></li>
-<li><p><strong>parallelism</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Worker count override.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
 </dd></dl>
 
 <dl class="py method">
@@ -802,7 +633,7 @@ Returns <code class="docutils literal notranslate"><span class="pre">{}</span></
 
 <dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.map_batch">
-<span class="sig-name descname"><span class="pre">map_batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">transform_fn</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">drop_none</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.map_batch"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.map_batch" title="Link to this definition">¶</a></dt>
+<span class="sig-name descname"><span class="pre">map_batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">transform_fn</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">drop_none</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserves_records</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.map_batch"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.map_batch" title="Link to this definition">¶</a></dt>
 <dd><p>Add a batch-level map transformation operator.</p>
 <p>Applies a user-provided transformation function to each <code class="docutils literal notranslate"><span class="pre">SampleBatch</span></code>.
 This operator must be placed <strong>after</strong> a <code class="docutils literal notranslate"><span class="pre">batch()</span></code> call in the pipeline.
@@ -814,6 +645,11 @@ For per-sample transforms (before batching), use <code class="docutils literal n
 If it returns None and drop_none=True, the batch is filtered out.
 Supports lambdas, closures, and nested functions.</p></li>
 <li><p><strong>drop_none</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If True, drop batches where transform_fn returns None.</p></li>
+<li><p><strong>preserves_records</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><em>None</em>) – Set True to promise that transform_fn returns
+the same records, by identity and order, as it receives;
+requires <code class="docutils literal notranslate"><span class="pre">drop_none=False</span></code>. An optimizer-step curriculum
+(<code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code>) runs only pipelines whose ops all
+preserve records. Default None (unknown).</p></li>
 <li><p><strong>placement</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Placement hint for this operator.</p></li>
 <li><p><strong>parallelism</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Override default parallelism for this operator.</p></li>
 </ul>
@@ -828,39 +664,6 @@ Supports lambdas, closures, and nested functions.</p></li>
 <div class="admonition-example admonition">
 <p class="admonition-title">Example</p>
 <div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">pipeline</span><span class="o">.</span><span class="n">batch</span><span class="p">(</span><span class="mi">32</span><span class="p">)</span><span class="o">.</span><span class="n">map_batch</span><span class="p">(</span><span class="k">lambda</span> <span class="n">b</span><span class="p">:</span> <span class="n">process</span><span class="p">(</span><span class="n">b</span><span class="p">))</span>
-</pre></div>
-</div>
-</div>
-</dd></dl>
-
-<dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.map_transform">
-<span class="sig-name descname"><span class="pre">map_transform</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">transform_fn</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">drop_none</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.map_transform"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.map_transform" title="Link to this definition">¶</a></dt>
-<dd><p>Add a map-style transformation operator.</p>
-<p>Applies a user-provided transformation function to each sample’s payload.
-Supports lambda functions, closures, and nested functions seamlessly with
-multiprocessing-based runners (uses cloudpickle for serialization).</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>transform_fn</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><em>Callable</em></a><em>[</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>]</em><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>]</em><em>]</em><em>]</em><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>]</em><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#memoryview" title="(in Python v3.15)"><em>memoryview</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#complex" title="(in Python v3.15)"><em>complex</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em> | </em><em>None</em><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>] </em><em>| </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>, </em><a class="reference internal" href="records.html#zephon.types.SamplePayload" title="zephon.types.SamplePayload"><em>SamplePayload</em></a><em>]</em><em>]</em><em>]</em>) – Callable that transforms the payload.
-If it returns None and drop_none=True, the sample is filtered out.
-Supports lambdas, closures, and nested functions.</p></li>
-<li><p><strong>drop_none</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If True, drop samples where transform_fn returns None.</p></li>
-<li><p><strong>placement</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Placement hint for this operator.</p></li>
-<li><p><strong>parallelism</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Override default parallelism for this operator.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Self for method chaining.</p>
-</dd>
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
-<div class="admonition-example admonition">
-<p class="admonition-title">Example</p>
-<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">pipeline</span><span class="o">.</span><span class="n">map_transform</span><span class="p">(</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="p">{</span><span class="s2">"value"</span><span class="p">:</span> <span class="n">x</span><span class="p">[</span><span class="s2">"value"</span><span class="p">]</span> <span class="o">*</span> <span class="mi">2</span><span class="p">})</span>
 </pre></div>
 </div>
 </div>
@@ -1299,73 +1102,10 @@ the engine uses for the entire plan.</p></li>
 </dd></dl>
 
 <dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.tokenize">
-<span class="sig-name descname"><span class="pre">tokenize</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tokenizer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tokenizer_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">eos_token</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">field</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">missing_field</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'error'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">add_attention_mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_length</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">padding</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">truncation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">return_tensors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">split_long_samples</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_fast</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserve_upstream_payload</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">special_tokens</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'bos_eos'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bos_token_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">eos_token_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.tokenize"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.tokenize" title="Link to this definition">¶</a></dt>
-<dd><dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py method">
-<dt class="sig sig-object py" id="zephon.Pipeline.tokenize_chat">
-<span class="sig-name descname"><span class="pre">tokenize_chat</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">tokenizer</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tokenizer_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">eos_token</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">special_tokens</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">bos_token_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">eos_token_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">field</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'messages'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_length</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">chat_template</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">apply_chat_template</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">span_source</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">supervise_assistant_header</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">loss_scope</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">loss_on_last_turn_only</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">chat_template_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">tools_field</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'tools'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">enable_thinking_field</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'enable_thinking'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask_field_out</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'loss_mask'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">preserve_upstream_payload</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.tokenize_chat"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.tokenize_chat" title="Link to this definition">¶</a></dt>
-<dd><p>Tokenize each conversation into token IDs and a loss mask.</p>
-<p>Reads role/content messages from <code class="docutils literal notranslate"><span class="pre">field</span></code> (default: <code class="docutils literal notranslate"><span class="pre">messages</span></code>).
-Provide a fast Hugging Face <code class="docutils literal notranslate"><span class="pre">tokenizer</span></code> or <code class="docutils literal notranslate"><span class="pre">tokenizer_id</span></code>.
-Uses the tokenizer’s own chat template unless <code class="docutils literal notranslate"><span class="pre">chat_template</span></code> supplies
-a template name, Jinja text or a file path. Without an override, a
-non-None value at <code class="docutils literal notranslate"><span class="pre">tools_field</span></code> selects <code class="docutils literal notranslate"><span class="pre">tool_use</span></code> when that template
-exists, otherwise <code class="docutils literal notranslate"><span class="pre">default</span></code>. <code class="docutils literal notranslate"><span class="pre">chat_template_kwargs</span></code> supplies static arguments;
-<code class="docutils literal notranslate"><span class="pre">tools_field</span></code> and <code class="docutils literal notranslate"><span class="pre">enable_thinking_field</span></code> select per-record values.</p>
-<p>Output replaces the payload with aligned, unshifted NumPy arrays:
-<code class="docutils literal notranslate"><span class="pre">input_ids</span></code> (int64) and <code class="docutils literal notranslate"><span class="pre">loss_mask</span></code> (uint8; rename via <code class="docutils literal notranslate"><span class="pre">mask_field_out</span></code>).
-Ones mark target tokens. <code class="docutils literal notranslate"><span class="pre">preserve_upstream_payload=True</span></code> retains other
-fields; <code class="docutils literal notranslate"><span class="pre">max_length</span></code> truncates the output.
-Samples with fewer than two tokens or no supervised tokens are dropped.</p>
-<p>Targets come from <code class="docutils literal notranslate"><span class="pre">{%</span> <span class="pre">generation</span> <span class="pre">%}</span></code> blocks. Untagged templates infer
-assistant ranges by rendering successive conversation prefixes. Set
-<code class="docutils literal notranslate"><span class="pre">supervise_assistant_header=True</span></code> to include assistant headers in those ranges.
-<code class="docutils literal notranslate"><span class="pre">loss_scope</span></code> selects all assistant spans (<code class="docutils literal notranslate"><span class="pre">all_assistant</span></code>, default),
-the final contiguous supervised run (<code class="docutils literal notranslate"><span class="pre">last_span</span></code>), all assistant messages
-after the final user (<code class="docutils literal notranslate"><span class="pre">after_last_user</span></code>), or every token except the first
-(<code class="docutils literal notranslate"><span class="pre">all_tokens</span></code>). Untagged templates require explicit
-<code class="docutils literal notranslate"><span class="pre">span_source=&quot;prefix_diff&quot;</span></code> with <code class="docutils literal notranslate"><span class="pre">after_last_user</span></code>.</p>
-<p><code class="docutils literal notranslate"><span class="pre">special_tokens=&quot;bos&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;eos&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;bos_eos&quot;</span></code> adds the requested
-tokens around the complete conversation, reserving room under <code class="docutils literal notranslate"><span class="pre">max_length</span></code>.
-<code class="docutils literal notranslate"><span class="pre">&quot;none&quot;</span></code> adds no tokens beyond those in the input or template.
-<code class="docutils literal notranslate"><span class="pre">bos_token_id</span></code> and <code class="docutils literal notranslate"><span class="pre">eos_token_id</span></code> choose IDs for explicit outer insertion.
-<code class="docutils literal notranslate"><span class="pre">eos_token</span></code> overrides the EOS string when loading <code class="docutils literal notranslate"><span class="pre">tokenizer_id</span></code>.</p>
-<p><code class="docutils literal notranslate"><span class="pre">apply_chat_template=False</span></code> concatenates message contents without role
-headers. In this mode, <code class="docutils literal notranslate"><span class="pre">special_tokens=&quot;tokenizer_default&quot;</span></code> uses the
-tokenizer’s configured special-token processing, and <code class="docutils literal notranslate"><span class="pre">&quot;assistant_eos&quot;</span></code>
-appends EOS after each assistant message. With <code class="docutils literal notranslate"><span class="pre">special_tokens</span></code> omitted,
-plain conversations use per-assistant EOS; templated conversations get a
-final EOS if missing and space remains.</p>
-<p>With generation tags, <code class="docutils literal notranslate"><span class="pre">after_last_user</span></code> verifies templates automatically.
-Each selected assistant’s generation blocks must cover its reasoning,
-calls, answer and end-of-turn token within its message loop, excluding
-user/tool-result content. Verification adds rendering and tokenization at
-setup and for new message/tool formats or non-object tool argument values;
-successful checks are reused. <code class="docutils literal notranslate"><span class="pre">preflight_tokenizers()</span></code> runs setup checks
-before iteration. Samples with omitted selected content are dropped and
-logged; other verification failures raise. Inspect outputs and masks:
-checks cannot cover every content-dependent template branch.</p>
-<p><code class="docutils literal notranslate"><span class="pre">loss_on_last_turn_only</span></code> is deprecated: True selects <code class="docutils literal notranslate"><span class="pre">last_span</span></code> and
-False selects <code class="docutils literal notranslate"><span class="pre">all_assistant</span></code>. Cannot accompany <code class="docutils literal notranslate"><span class="pre">loss_scope</span></code>.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.validate">
 <span class="sig-name descname"><span class="pre">validate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">strict</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.validate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.validate" title="Link to this definition">¶</a></dt>
 <dd><p>Run the custom-op validation harness against the current graph.</p>
-<p>Walks every user-supplied operator (those built by <a class="reference internal" href="#zephon.Pipeline.add_op" title="zephon.Pipeline.add_op"><code class="xref py py-meth docutils literal notranslate"><span class="pre">add_op()</span></code></a>)
+<p>Walks every user-supplied operator (those built by <code class="xref py py-meth docutils literal notranslate"><span class="pre">add_op()</span></code>)
 and runs a smoke test that checks: <code class="docutils literal notranslate"><span class="pre">process_many</span></code> is stateless
 across calls, the accumulator conserves samples on push+flush,
 <code class="docutils literal notranslate"><span class="pre">flush(reset=True)</span></code> leaves the accumulator in a fresh state, and
@@ -1450,14 +1190,11 @@ is found.  Default False — caller inspects <code class="docutils literal notra
             <ul>
 <li><a class="reference internal" href="#">Pipeline</a><ul>
 <li><a class="reference internal" href="#zephon.Pipeline"><code class="docutils literal notranslate"><span class="pre">Pipeline</span></code></a><ul>
-<li><a class="reference internal" href="#zephon.Pipeline.add_op"><code class="docutils literal notranslate"><span class="pre">add_op()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.batch"><code class="docutils literal notranslate"><span class="pre">batch()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.checkpoint"><code class="docutils literal notranslate"><span class="pre">checkpoint()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.close"><code class="docutils literal notranslate"><span class="pre">close()</span></code></a></li>
-<li><a class="reference internal" href="#zephon.Pipeline.decode_text"><code class="docutils literal notranslate"><span class="pre">decode_text()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.enable_observability"><code class="docutils literal notranslate"><span class="pre">enable_observability()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.ensure_mixture"><code class="docutils literal notranslate"><span class="pre">ensure_mixture()</span></code></a></li>
-<li><a class="reference internal" href="#zephon.Pipeline.expand_chat"><code class="docutils literal notranslate"><span class="pre">expand_chat()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.explain"><code class="docutils literal notranslate"><span class="pre">explain()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.fetch"><code class="docutils literal notranslate"><span class="pre">fetch()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.fetch_parallelism"><code class="docutils literal notranslate"><span class="pre">fetch_parallelism()</span></code></a></li>
@@ -1465,7 +1202,6 @@ is found.  Default False — caller inspects <code class="docutils literal notra
 <li><a class="reference internal" href="#zephon.Pipeline.inflight_summary"><code class="docutils literal notranslate"><span class="pre">inflight_summary()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.is_indexable"><code class="docutils literal notranslate"><span class="pre">is_indexable</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.map_batch"><code class="docutils literal notranslate"><span class="pre">map_batch()</span></code></a></li>
-<li><a class="reference internal" href="#zephon.Pipeline.map_transform"><code class="docutils literal notranslate"><span class="pre">map_transform()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.materialize"><code class="docutils literal notranslate"><span class="pre">materialize()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.metrics_snapshot"><code class="docutils literal notranslate"><span class="pre">metrics_snapshot()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.mtp_queue_stats"><code class="docutils literal notranslate"><span class="pre">mtp_queue_stats()</span></code></a></li>
@@ -1480,8 +1216,6 @@ is found.  Default False — caller inspects <code class="docutils literal notra
 <li><a class="reference internal" href="#zephon.Pipeline.stateful_transform"><code class="docutils literal notranslate"><span class="pre">stateful_transform()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.to_indexable_torch_dataset"><code class="docutils literal notranslate"><span class="pre">to_indexable_torch_dataset()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.to_torch_dataset"><code class="docutils literal notranslate"><span class="pre">to_torch_dataset()</span></code></a></li>
-<li><a class="reference internal" href="#zephon.Pipeline.tokenize"><code class="docutils literal notranslate"><span class="pre">tokenize()</span></code></a></li>
-<li><a class="reference internal" href="#zephon.Pipeline.tokenize_chat"><code class="docutils literal notranslate"><span class="pre">tokenize_chat()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.validate"><code class="docutils literal notranslate"><span class="pre">validate()</span></code></a></li>
 </ul>
 </li>

@@ -6,7 +6,7 @@
         <link rel="prefetch" href="../../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>zephon._internal.pipeline - Zephon</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../../_static/styles/furo.css?v=7bdb33bb" />
@@ -85,7 +85,7 @@
       }
     }
   }
-</style><script data-zephon-versions="1" defer src="../../../_versions/switcher.js" data-version="v0.2.1" data-page="_modules/zephon/_internal/pipeline.html"></script>
+</style><script data-zephon-versions="1" defer src="../../../_versions/switcher.js" data-version="v0.3.0" data-page="_modules/zephon/_internal/pipeline.html"></script>
 </head>
   <body>
     
@@ -256,6 +256,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -264,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -280,6 +282,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -337,9 +347,7 @@
 
 <span class="sd">"""User-facing pipeline wrapper that layers ergonomics atop core planning."""</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_importlib_util</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
@@ -365,22 +373,19 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.coordination</span><span class="w"> </span><span class="kn">import</span> <span class="n">CheckpointCoordinator</span><span class="p">,</span> <span class="n">make_coordinator</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.engine</span><span class="w"> </span><span class="kn">import</span> <span class="n">Engine</span><span class="p">,</span> <span class="n">get_torch_worker_info</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.functional_op</span><span class="w"> </span><span class="kn">import</span> <span class="n">_FunctionalOp</span><span class="p">,</span> <span class="n">_is_user_op</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.functional_op</span><span class="w"> </span><span class="kn">import</span> <span class="n">_is_user_op</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">Graph</span><span class="p">,</span> <span class="n">Node</span><span class="p">,</span> <span class="n">Plan</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.batch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Batch</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.decode_text</span><span class="w"> </span><span class="kn">import</span> <span class="n">DecodeText</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.ensure_mixture</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnsureMixture</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.expand_chat</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExpandChat</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchOp</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.map_transform</span><span class="w"> </span><span class="kn">import</span> <span class="n">MapBatchTransform</span><span class="p">,</span> <span class="n">MapTransform</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.map_transform</span><span class="w"> </span><span class="kn">import</span> <span class="n">MapBatchTransform</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.materialize</span><span class="w"> </span><span class="kn">import</span> <span class="n">Materialize</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.pack_sequences</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackSequences</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.prefetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">PrefetchOp</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.shuffle_buffer</span><span class="w"> </span><span class="kn">import</span> <span class="n">ShuffleBuffer</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.tokenize_base</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenizeBase</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.tokenize_chat</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenizeChat</span><span class="p">,</span> <span class="n">_resolve_loss_scope</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.tokenize_text</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenizeText</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.planner</span><span class="w"> </span><span class="kn">import</span> <span class="n">Planner</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.record_ops</span><span class="w"> </span><span class="kn">import</span> <span class="n">_mutates_graph</span><span class="p">,</span> <span class="n">_RecordOps</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.runtime_spec</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">RuntimeSpec</span><span class="p">,</span>
     <span class="n">resolve_mtp_buffer</span><span class="p">,</span>
@@ -389,6 +394,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.stream</span><span class="w"> </span><span class="kn">import</span> <span class="n">EngineSample</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">buffered_iterable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.gc_freeze</span><span class="w"> </span><span class="kn">import</span> <span class="n">GCFreeze</span><span class="p">,</span> <span class="n">resolve_gc_freeze</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.torch_compat</span><span class="w"> </span><span class="kn">import</span> <span class="n">detect_loader_kind</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.options</span><span class="w"> </span><span class="kn">import</span> <span class="n">StoreOptions</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.observability</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExecutionTrackingMode</span><span class="p">,</span> <span class="n">MetricsSinkConfig</span>
@@ -398,20 +404,11 @@
     <span class="n">PipelineSummary</span><span class="p">,</span>
     <span class="n">PrefetchTimingSummary</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.accumulators</span><span class="w"> </span><span class="kn">import</span> <span class="n">Accumulator</span><span class="p">,</span> <span class="n">PassthroughAccumulator</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseOp</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">ChatSpecialTokensMode</span><span class="p">,</span>
-    <span class="n">LossScope</span><span class="p">,</span>
-    <span class="n">MissingFieldMode</span><span class="p">,</span>
-    <span class="n">PackingAlgorithm</span><span class="p">,</span>
-    <span class="n">SpanSource</span><span class="p">,</span>
-    <span class="n">SpecialTokensMode</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackingAlgorithm</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.grouping</span><span class="w"> </span><span class="kn">import</span> <span class="n">DomainGroups</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.traits</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpTraits</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.options</span><span class="w"> </span><span class="kn">import</span> <span class="n">RuntimeOptions</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SampleBatch</span><span class="p">,</span> <span class="n">SampleId</span><span class="p">,</span> <span class="n">SamplePayload</span><span class="p">,</span> <span class="n">SampleRecord</span><span class="p">,</span> <span class="n">StreamItem</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SampleBatch</span><span class="p">,</span> <span class="n">SampleId</span><span class="p">,</span> <span class="n">SampleRecord</span><span class="p">,</span> <span class="n">StreamItem</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.validation</span><span class="w"> </span><span class="kn">import</span> <span class="n">ValidationError</span><span class="p">,</span> <span class="n">preflight_tokenizers</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work</span><span class="w"> </span><span class="kn">import</span> <span class="n">WorkSource</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.token_estimation</span><span class="w"> </span><span class="kn">import</span> <span class="n">_PreTokenizeReplay</span><span class="p">,</span> <span class="n">_UnreplayableOp</span>
@@ -420,9 +417,6 @@
 <span class="n">_S</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_S"</span><span class="p">)</span>
 
 <span class="n">_OpT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_OpT"</span><span class="p">)</span>
-
-<span class="c1"># TypeVar for Pipeline methods that mutate the graph or cached plan state</span>
-<span class="n">_PipelineMethod</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_PipelineMethod"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span>
 
 
 <span class="c1"># ---------- Private protocol fallbacks (non-public =&gt; no D101) ----------</span>
@@ -449,12 +443,13 @@
     <span class="n">_TorchDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_DatasetProto</span>
 
 <span class="c1"># ---------- Runtime base (used for inheritance / isinstance) ----------</span>
-<span class="n">_RTIterableDatasetBase</span><span class="p">:</span> <span class="nb">type</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
-<span class="k">try</span><span class="p">:</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">IterableDataset</span> <span class="k">as</span> <span class="n">_RTIterableDatasetBase</span>
-<span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
-    <span class="c1"># Provide a concrete runtime base so type checkers accept the subclass definition.</span>
-    <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="nb">object</span>  <span class="c1"># type: ignore[assignment]</span>
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="n">_TorchIterableDataset</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
+<span class="k">else</span><span class="p">:</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">IterableDataset</span> <span class="k">as</span> <span class="n">_RTIterableDatasetBase</span>
+    <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
+        <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="nb">object</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="n">_RTIterableDatasetBase</span><span class="p">):</span>
@@ -497,11 +492,24 @@
                 <span class="s2">"Warning! You seem to be using neither torchdata.StatefulDataloader nor torch.DataLoader. You might want to consider iterating over the Pipeline directly, as the TorchDataset wrapper is mostly used as a tool to integrate with legacy setups that require the DataLoader class."</span>
             <span class="p">)</span>
 
-        <span class="c1"># If an active iteration exists (inline engine or subprocess), use pipeline.checkpoint().</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="p">{</span><span class="s2">"engine"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span><span class="o">.</span><span class="n">checkpoint</span><span class="p">()}</span>
-        <span class="c1"># If iteration hasn’t begun in this process, return whatever pending state we have (or None).</span>
-        <span class="k">return</span> <span class="p">{</span><span class="s2">"engine"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span><span class="p">}</span>
+        <span class="c1"># A loaded checkpoint not yet applied (__iter__ applies it lazily) is</span>
+        <span class="c1"># the resume position; it supersedes any live or cached runtime state</span>
+        <span class="c1"># left over from a previous iteration.</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{</span><span class="s2">"engine"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span><span class="p">}</span>
+
+        <span class="c1"># If an iteration exists (inline engine or live subprocess), or a</span>
+        <span class="c1"># finished MTP iteration cached its final state, use pipeline.checkpoint().</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">p</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">p</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">p</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">or</span> <span class="n">p</span><span class="o">.</span><span class="n">_last_state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="p">):</span>
+            <span class="k">return</span> <span class="p">{</span><span class="s2">"engine"</span><span class="p">:</span> <span class="n">p</span><span class="o">.</span><span class="n">checkpoint</span><span class="p">()}</span>
+        <span class="c1"># Nothing loaded and no iteration has run in this process yet.</span>
+        <span class="k">return</span> <span class="p">{</span><span class="s2">"engine"</span><span class="p">:</span> <span class="kc">None</span><span class="p">}</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">load_state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">sd</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_stateful</span><span class="p">:</span>
@@ -513,25 +521,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span> <span class="o">=</span> <span class="n">sd</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"engine"</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_mutates_graph</span><span class="p">(</span><span class="n">method</span><span class="p">:</span> <span class="n">_PipelineMethod</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_PipelineMethod</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Decorator for Pipeline methods that mutate the graph or cached plan state.</span>
-
-<span class="sd">    Automatically calls ``_invalidate_plan()`` before the method body so that</span>
-<span class="sd">    the plan/engine cache is always cleared when the graph changes.  Applying</span>
-<span class="sd">    this decorator makes the intent explicit and is enforced by the structural</span>
-<span class="sd">    test ``test_all_graph_mutating_methods_invalidate_plan``.</span>
-<span class="sd">    """</span>
-
-    <span class="nd">@functools</span><span class="o">.</span><span class="n">wraps</span><span class="p">(</span><span class="n">method</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">wrapper</span><span class="p">(</span><span class="bp">self</span><span class="p">:</span> <span class="s2">"Pipeline"</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_invalidate_plan</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">method</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
-
-    <span class="n">wrapper</span><span class="o">.</span><span class="n">_mutates_graph</span> <span class="o">=</span> <span class="kc">True</span>  <span class="c1"># type: ignore[attr-defined]</span>
-    <span class="k">return</span> <span class="n">wrapper</span>  <span class="c1"># type: ignore[return-value]</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="p">:</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Fluent builder that compiles user ops into an executable pipeline."""</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">work_source</span><span class="p">:</span> <span class="n">WorkSource</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -557,6 +547,19 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">:</span> <span class="n">Node</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_fetch_node</span>
         <span class="c1"># Optional prefetch node inserted before fetch</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_prefetch_node</span><span class="p">:</span> <span class="n">Node</span><span class="p">[</span><span class="n">PrefetchOp</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_attach</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Append ``op`` after the current tail and make it the tail."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+            <span class="n">name</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span>
+        <span class="p">)</span>
 
 <div class="viewcode-block" id="Pipeline.fetch_parallelism">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.fetch_parallelism">[docs]</a>
@@ -677,66 +680,6 @@
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
-<div class="viewcode-block" id="Pipeline.decode_text">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.decode_text">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">decode_text</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="n">Any</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"decode_text"</span><span class="p">,</span>
-            <span class="n">DecodeText</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">),</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
-            <span class="n">placement</span><span class="o">=</span><span class="s2">"local"</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
-<div class="viewcode-block" id="Pipeline.map_transform">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.map_transform">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">map_transform</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">transform_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">SamplePayload</span><span class="p">],</span> <span class="n">SamplePayload</span> <span class="o">|</span> <span class="kc">None</span><span class="p">],</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">drop_none</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Add a map-style transformation operator.</span>
-
-<span class="sd">        Applies a user-provided transformation function to each sample's payload.</span>
-<span class="sd">        Supports lambda functions, closures, and nested functions seamlessly with</span>
-<span class="sd">        multiprocessing-based runners (uses cloudpickle for serialization).</span>
-
-<span class="sd">        Args:</span>
-<span class="sd">            transform_fn: Callable that transforms the payload.</span>
-<span class="sd">                If it returns None and drop_none=True, the sample is filtered out.</span>
-<span class="sd">                Supports lambdas, closures, and nested functions.</span>
-<span class="sd">            drop_none: If True, drop samples where transform_fn returns None.</span>
-<span class="sd">            placement: Placement hint for this operator.</span>
-<span class="sd">            parallelism: Override default parallelism for this operator.</span>
-
-<span class="sd">        Returns:</span>
-<span class="sd">            Self for method chaining.</span>
-
-<span class="sd">        Example:</span>
-<span class="sd">            &gt;&gt;&gt; pipeline.map_transform(lambda x: {"value": x["value"] * 2})</span>
-<span class="sd">        """</span>
-        <span class="n">op</span> <span class="o">=</span> <span class="n">MapTransform</span><span class="p">(</span><span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"map_transform"</span><span class="p">,</span>
-            <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
-            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
 <div class="viewcode-block" id="Pipeline.map_batch">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.map_batch">[docs]</a>
     <span class="nd">@_mutates_graph</span>
@@ -745,6 +688,7 @@
         <span class="n">transform_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">SampleBatch</span><span class="p">],</span> <span class="n">SampleBatch</span> <span class="o">|</span> <span class="kc">None</span><span class="p">],</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">drop_none</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+        <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
@@ -759,6 +703,11 @@
 <span class="sd">                If it returns None and drop_none=True, the batch is filtered out.</span>
 <span class="sd">                Supports lambdas, closures, and nested functions.</span>
 <span class="sd">            drop_none: If True, drop batches where transform_fn returns None.</span>
+<span class="sd">            preserves_records: Set True to promise that transform_fn returns</span>
+<span class="sd">                the same records, by identity and order, as it receives;</span>
+<span class="sd">                requires ``drop_none=False``. An optimizer-step curriculum</span>
+<span class="sd">                (``StepMixturePlan``) runs only pipelines whose ops all</span>
+<span class="sd">                preserve records. Default None (unknown).</span>
 <span class="sd">            placement: Placement hint for this operator.</span>
 <span class="sd">            parallelism: Override default parallelism for this operator.</span>
 
@@ -768,15 +717,15 @@
 <span class="sd">        Example:</span>
 <span class="sd">            &gt;&gt;&gt; pipeline.batch(32).map_batch(lambda b: process(b))</span>
 <span class="sd">        """</span>
-        <span class="n">op</span> <span class="o">=</span> <span class="n">MapBatchTransform</span><span class="p">(</span><span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="n">op</span> <span class="o">=</span> <span class="n">MapBatchTransform</span><span class="p">(</span>
+            <span class="n">transform_fn</span><span class="p">,</span> <span class="n">drop_none</span><span class="o">=</span><span class="n">drop_none</span><span class="p">,</span> <span class="n">preserves_records</span><span class="o">=</span><span class="n">preserves_records</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"map_batch"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -898,494 +847,12 @@
             <span class="n">indexable</span><span class="o">=</span><span class="n">indexable</span><span class="p">,</span>
             <span class="n">preserves_cursor_order</span><span class="o">=</span><span class="n">preserves_cursor_order</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="n">name</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
-    <span class="nd">@overload</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span><span class="p">,</span>
-        <span class="o">/</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">name</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span> <span class="o">...</span>
-
-    <span class="nd">@overload</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
-        <span class="o">/</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">process_many</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span>
-        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span>
-        <span class="n">calibration_replayable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">accumulator</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="s2">"Accumulator[Any]"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">process_one</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">validation_samples</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[],</span> <span class="nb">list</span><span class="p">[</span><span class="n">SampleRecord</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">requires_serial_state</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span> <span class="o">...</span>
-
-<div class="viewcode-block" id="Pipeline.add_op">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.add_op">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">add_op</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">name_or_op</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">BaseOp</span><span class="p">],</span>
-        <span class="o">/</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">name</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">process_many</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">preserves_cursor_order</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">calibration_replayable</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">accumulator</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="s2">"Accumulator[Any]"</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">process_one</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">validation_samples</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[],</span> <span class="nb">list</span><span class="p">[</span><span class="n">SampleRecord</span><span class="p">]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">indexable</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">batch_shape_sensitive</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">requires_serial_state</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Append a custom operator — two forms.</span>
-
-<span class="sd">        **Instance form**: ``pipe.add_op(op, name=..., placement=...)``.</span>
-<span class="sd">        Pass a prebuilt :class:`BaseOp` subclass instance.  Use this when</span>
-<span class="sd">        the op needs full lifecycle control — ``__init__`` for</span>
-<span class="sd">        configuration, ``setup`` for per-worker resource construction</span>
-<span class="sd">        (tokenizers, model handles) and :class:`OpContext` services,</span>
-<span class="sd">        ``traits`` for any combination of `OpTraits` fields.  The</span>
-<span class="sd">        framework deep-copies the instance per parallel worker, so</span>
-<span class="sd">        ``self.*`` attributes set in ``setup`` are isolated per worker</span>
-<span class="sd">        on every runner (including the thread runner).  This matches</span>
-<span class="sd">        the lifecycle built-in operators use.  Traits come from</span>
-<span class="sd">        ``op.traits()`` rather than kwargs.</span>
-
-<span class="sd">        **Kwargs form**: ``pipe.add_op(name, *, process_many=..., ...)``.</span>
-<span class="sd">        ``preserves_cursor_order`` is required.</span>
-<span class="sd">        Convenience for stateless transforms.  The framework builds an</span>
-<span class="sd">        internal `BaseOp` subclass from the supplied callables +</span>
-<span class="sd">        accumulator factory + traits.  ``process_many`` must not carry</span>
-<span class="sd">        state between calls; any per-lane or cross-invocation state</span>
-<span class="sd">        belongs in the accumulator.  Read-only shared resources (codec</span>
-<span class="sd">        tables, thresholds) can be captured in a closure over the</span>
-<span class="sd">        callables.  See the "Accumulators and Operators" page in the</span>
-<span class="sd">        documentation for the operator/accumulator split.</span>
-
-<span class="sd">        Args:</span>
-<span class="sd">            op: Instance form. The :class:`BaseOp` instance to attach.</span>
-<span class="sd">            name: Operator name used in plan graphs, metrics, and logs.</span>
-<span class="sd">                The instance form defaults to the class name of ``op``.</span>
-<span class="sd">            placement: Placement hint passed to the planner (``"auto"``,</span>
-<span class="sd">                ``"local"``, or a runner-specific tag).</span>
-<span class="sd">            process_many: Kwargs form, required. Callable applied to each ready batch</span>
-<span class="sd">                from the accumulator. Receives a list of upstream items,</span>
-<span class="sd">                returns the list of downstream items. Runs in parallel</span>
-<span class="sd">                workers when ``parallelism &gt; 1``.</span>
-<span class="sd">            accumulator: Kwargs form. Optional factory returning a fresh `Accumulator`</span>
-<span class="sd">                instance. The framework calls the factory once at runner</span>
-<span class="sd">                setup and again on ``reset_buffers`` between runs, so a</span>
-<span class="sd">                factory (rather than an instance) is required for</span>
-<span class="sd">                correctness. Two signatures are supported and auto-detected:</span>
-
-<span class="sd">                - ``Callable[[], Accumulator]`` — simplest form. Use</span>
-<span class="sd">                  ``lambda: CountingAccumulator(max_batch=N)`` for</span>
-<span class="sd">                  size-based per-lane batching (it always groups by lane).</span>
-<span class="sd">                - ``Callable[*, deterministic, ctx], Accumulator]`` —</span>
-<span class="sd">                  for accumulators whose construction depends on the</span>
-<span class="sd">                  deterministic mode (e.g. enabling latency-based flush</span>
-<span class="sd">                  only when ``deterministic`` is False) or runtime</span>
-<span class="sd">                  context. Example::</span>
-
-<span class="sd">                      accumulator=lambda *, deterministic, ctx: (</span>
-<span class="sd">                          CountingAccumulator(</span>
-<span class="sd">                              max_batch=N,</span>
-<span class="sd">                              max_latency_ms=None if deterministic else 3,</span>
-<span class="sd">                          )</span>
-<span class="sd">                      )</span>
-
-<span class="sd">                Defaults to a `PassthroughAccumulator` factory — each</span>
-<span class="sd">                upstream micro-batch becomes one ready batch as-is.</span>
-<span class="sd">            process_one: Kwargs form. Optional fast path for single-element</span>
-<span class="sd">                processing.</span>
-<span class="sd">                If omitted, the framework wraps each element in a list and</span>
-<span class="sd">                routes it through ``process_many``.</span>
-<span class="sd">            validation_samples: Kwargs form. Optional factory returning a list of</span>
-<span class="sd">                :class:`~zephon.types.SampleRecord` instances for the</span>
-<span class="sd">                validation harness.  Override when ``process_many``</span>
-<span class="sd">                requires payload fields beyond the validator's synthetic</span>
-<span class="sd">                ``{'text': str, 'value': int}`` — letting the harness</span>
-<span class="sd">                run the full op-level + state-diff suite instead of</span>
-<span class="sd">                degrading to ``OP_REJECTS_GENERIC_PAYLOAD``.  Buggy</span>
-<span class="sd">                factories surface ``OP_VALIDATION_SAMPLES_FACTORY_FAILED``</span>
-<span class="sd">                and the validator falls back to synthetic records.</span>
-<span class="sd">                Include at least two distinct ``lane_id`` values so the</span>
-<span class="sd">                cross-call-state probe stays meaningful.</span>
-<span class="sd">            parallelism: Kwargs form. Number of worker invocations to run in</span>
-<span class="sd">                parallel for this op.  Default 1 (serial).  Increase when</span>
-<span class="sd">                ``process_many`` is CPU/GPU-bound.</span>
-<span class="sd">            preserves_cursor_order: Kwargs form, required. True when ``process_many``</span>
-<span class="sd">                emits records whose ``chunk_id`` order matches their</span>
-<span class="sd">                inputs (1:1 maps, payload transforms, non-reordering</span>
-<span class="sd">                filters). False when the op reorders, shuffles, or</span>
-<span class="sd">                packs. The planner picks a different eviction strategy</span>
-<span class="sd">                based on this trait — getting it wrong corrupts</span>
-<span class="sd">                checkpoint semantics silently. See the Checkpointing</span>
-<span class="sd">                page in the documentation.</span>
-<span class="sd">            indexable: Kwargs form. Whether the op preserves indexability through the</span>
-<span class="sd">                plan.  Default False; set True only if the transform is</span>
-<span class="sd">                1:1 and deterministic.</span>
-<span class="sd">            calibration_replayable: Kwargs form. Whether token calibration may replay</span>
-<span class="sd">                the op before tokenization. Default False; see :class:`OpTraits`.</span>
-<span class="sd">            batch_shape_sensitive: Kwargs form. Set True when ``process_many``'s output</span>
-<span class="sd">                can depend on how inputs are grouped into micro-batches</span>
-<span class="sd">                (per-batch RNG, statistics, etc.). In deterministic mode</span>
-<span class="sd">                this disables latency-based accumulator flushing for</span>
-<span class="sd">                stages containing this op, preserving strong determinism</span>
-<span class="sd">                at the cost of some throughput.</span>
-<span class="sd">            requires_serial_state: Kwargs form. Set True when the op's accumulator</span>
-<span class="sd">                holds cross-invocation state that cannot be sharded</span>
-<span class="sd">                across parallel worker instances. In deterministic mode</span>
-<span class="sd">                the planner pins ``parallelism=1`` for ops with this</span>
-<span class="sd">                trait.</span>
-
-<span class="sd">        Returns:</span>
-<span class="sd">            Self for method chaining.</span>
-
-<span class="sd">        Examples::</span>
-
-<span class="sd">            # Instance form — class with setup/traits/accumulator overrides.</span>
-<span class="sd">            class Tokenize(BaseOp):</span>
-<span class="sd">                def __init__(self, name):</span>
-<span class="sd">                    super().__init__()</span>
-<span class="sd">                    self._name = name</span>
-<span class="sd">                    self._tokenizer = None</span>
-<span class="sd">                def traits(self):</span>
-<span class="sd">                    return OpTraits(</span>
-<span class="sd">                        preserves_cursor_order=True,</span>
-<span class="sd">                        calibration_replayable=True,</span>
-<span class="sd">                        parallelism=4,</span>
-<span class="sd">                    )</span>
-<span class="sd">                def setup(self, ctx):</span>
-<span class="sd">                    super().setup(ctx)</span>
-<span class="sd">                    self._tokenizer = load_tokenizer(self._name)</span>
-<span class="sd">                def process_many(self, elems):</span>
-<span class="sd">                    for e in elems:</span>
-<span class="sd">                        e.payload = {"ids": self._tokenizer.encode(e.payload["text"])}</span>
-<span class="sd">                    return elems</span>
-
-<span class="sd">            pipeline.add_op(Tokenize("gpt2"))</span>
-
-<span class="sd">            # Kwargs form — stateless windowed transform.</span>
-<span class="sd">            from zephon.ops import CountingAccumulator</span>
-<span class="sd">            pipeline.add_op(</span>
-<span class="sd">                "windowed_transform",</span>
-<span class="sd">                process_many=lambda elems: [...],</span>
-<span class="sd">                accumulator=lambda: CountingAccumulator(max_batch=64),</span>
-<span class="sd">                parallelism=4,</span>
-<span class="sd">                preserves_cursor_order=True,</span>
-<span class="sd">            )</span>
-<span class="sd">        """</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">name_or_op</span><span class="p">,</span> <span class="n">BaseOp</span><span class="p">):</span>
-            <span class="n">mismatched</span> <span class="o">=</span> <span class="p">[</span>
-                <span class="n">kw</span>
-                <span class="k">for</span> <span class="n">kw</span><span class="p">,</span> <span class="n">val</span> <span class="ow">in</span> <span class="p">(</span>
-                    <span class="p">(</span><span class="s2">"process_many"</span><span class="p">,</span> <span class="n">process_many</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"preserves_cursor_order"</span><span class="p">,</span> <span class="n">preserves_cursor_order</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"calibration_replayable"</span><span class="p">,</span> <span class="n">calibration_replayable</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"accumulator"</span><span class="p">,</span> <span class="n">accumulator</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"process_one"</span><span class="p">,</span> <span class="n">process_one</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"validation_samples"</span><span class="p">,</span> <span class="n">validation_samples</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"parallelism"</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"indexable"</span><span class="p">,</span> <span class="n">indexable</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"batch_shape_sensitive"</span><span class="p">,</span> <span class="n">batch_shape_sensitive</span><span class="p">),</span>
-                    <span class="p">(</span><span class="s2">"requires_serial_state"</span><span class="p">,</span> <span class="n">requires_serial_state</span><span class="p">),</span>
-                <span class="p">)</span>
-                <span class="k">if</span> <span class="n">val</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-            <span class="p">]</span>
-            <span class="k">if</span> <span class="n">mismatched</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"add_op(op) with a BaseOp instance does not accept "</span>
-                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">mismatched</span><span class="p">)</span><span class="si">}</span><span class="s2">; traits, callables, and "</span>
-                    <span class="s2">"validation_samples come from the op itself "</span>
-                    <span class="s2">"(override `traits()` / `validation_samples()` on "</span>
-                    <span class="s2">"your subclass).  Use the kwargs form add_op(name, "</span>
-                    <span class="s2">"...) instead if you want to supply callables."</span>
-                <span class="p">)</span>
-            <span class="n">instance_op</span> <span class="o">=</span> <span class="n">name_or_op</span>
-            <span class="n">node_name</span> <span class="o">=</span> <span class="n">name</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">type</span><span class="p">(</span><span class="n">instance_op</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">node_name</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op() requires a non-empty name"</span><span class="p">)</span>
-            <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-                <span class="n">node_name</span><span class="p">,</span> <span class="n">instance_op</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span>
-            <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-            <span class="k">return</span> <span class="bp">self</span>
-
-        <span class="n">op_name</span> <span class="o">=</span> <span class="n">name_or_op</span>
-        <span class="k">if</span> <span class="n">name</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"add_op(name, ...) takes the op name positionally; the "</span>
-                <span class="sa">f</span><span class="s2">"`name=` keyword is only for the instance form. Got positional "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">op_name</span><span class="si">!r}</span><span class="s2"> and name=</span><span class="si">{</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> — drop the `name=` kwarg."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">op_name</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op() requires a non-empty name"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">process_many</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"add_op(name, ...) requires `process_many`"</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">preserves_cursor_order</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"add_op(name, ...) requires `preserves_cursor_order` "</span>
-                <span class="s2">"(True for 1:1 maps and non-reordering filters; False for "</span>
-                <span class="s2">"reorder/shuffle/pack ops)"</span>
-            <span class="p">)</span>
-
-        <span class="n">functional_op</span> <span class="o">=</span> <span class="n">_FunctionalOp</span><span class="p">(</span>
-            <span class="n">process_many_fn</span><span class="o">=</span><span class="n">process_many</span><span class="p">,</span>
-            <span class="n">accumulator_factory</span><span class="o">=</span><span class="p">(</span>
-                <span class="n">accumulator</span> <span class="k">if</span> <span class="n">accumulator</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">PassthroughAccumulator</span>
-            <span class="p">),</span>
-            <span class="n">process_one_fn</span><span class="o">=</span><span class="n">process_one</span><span class="p">,</span>
-            <span class="n">validation_samples_factory</span><span class="o">=</span><span class="n">validation_samples</span><span class="p">,</span>
-            <span class="n">op_traits</span><span class="o">=</span><span class="n">OpTraits</span><span class="p">(</span>
-                <span class="n">preserves_cursor_order</span><span class="o">=</span><span class="n">preserves_cursor_order</span><span class="p">,</span>
-                <span class="n">calibration_replayable</span><span class="o">=</span><span class="p">(</span>
-                    <span class="kc">False</span> <span class="k">if</span> <span class="n">calibration_replayable</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">calibration_replayable</span>
-                <span class="p">),</span>
-                <span class="n">parallelism</span><span class="o">=</span><span class="mi">1</span> <span class="k">if</span> <span class="n">parallelism</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">parallelism</span><span class="p">,</span>
-                <span class="n">indexable</span><span class="o">=</span><span class="kc">False</span> <span class="k">if</span> <span class="n">indexable</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">indexable</span><span class="p">,</span>
-                <span class="n">batch_shape_sensitive</span><span class="o">=</span><span class="p">(</span>
-                    <span class="kc">False</span> <span class="k">if</span> <span class="n">batch_shape_sensitive</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">batch_shape_sensitive</span>
-                <span class="p">),</span>
-                <span class="n">requires_serial_state</span><span class="o">=</span><span class="p">(</span>
-                    <span class="kc">False</span> <span class="k">if</span> <span class="n">requires_serial_state</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">requires_serial_state</span>
-                <span class="p">),</span>
-            <span class="p">),</span>
-        <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="n">op_name</span><span class="p">,</span>
-            <span class="n">functional_op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
-            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
-<div class="viewcode-block" id="Pipeline.tokenize">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.tokenize">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">tokenize</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">eos_token</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
-        <span class="n">missing_field</span><span class="p">:</span> <span class="n">MissingFieldMode</span> <span class="o">=</span> <span class="s2">"error"</span><span class="p">,</span>
-        <span class="n">add_attention_mask</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">max_length</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">padding</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">truncation</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">return_tensors</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">split_long_samples</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">use_fast</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">preserve_upstream_payload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">special_tokens</span><span class="p">:</span> <span class="n">SpecialTokensMode</span> <span class="o">=</span> <span class="s2">"bos_eos"</span><span class="p">,</span>
-        <span class="n">bos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">eos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-        <span class="n">op</span> <span class="o">=</span> <span class="n">TokenizeText</span><span class="p">(</span>
-            <span class="n">tokenizer</span><span class="p">,</span>
-            <span class="n">tokenizer_id</span><span class="p">,</span>
-            <span class="n">eos_token</span><span class="o">=</span><span class="n">eos_token</span><span class="p">,</span>
-            <span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">,</span>
-            <span class="n">missing_field</span><span class="o">=</span><span class="n">missing_field</span><span class="p">,</span>
-            <span class="n">add_attention_mask</span><span class="o">=</span><span class="n">add_attention_mask</span><span class="p">,</span>
-            <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
-            <span class="n">padding</span><span class="o">=</span><span class="n">padding</span><span class="p">,</span>
-            <span class="n">truncation</span><span class="o">=</span><span class="n">truncation</span><span class="p">,</span>
-            <span class="n">return_tensors</span><span class="o">=</span><span class="n">return_tensors</span><span class="p">,</span>
-            <span class="n">split_long_samples</span><span class="o">=</span><span class="n">split_long_samples</span><span class="p">,</span>
-            <span class="n">use_fast</span><span class="o">=</span><span class="n">use_fast</span><span class="p">,</span>
-            <span class="n">preserve_upstream_payload</span><span class="o">=</span><span class="n">preserve_upstream_payload</span><span class="p">,</span>
-            <span class="n">special_tokens</span><span class="o">=</span><span class="n">special_tokens</span><span class="p">,</span>
-            <span class="n">bos_token_id</span><span class="o">=</span><span class="n">bos_token_id</span><span class="p">,</span>
-            <span class="n">eos_token_id</span><span class="o">=</span><span class="n">eos_token_id</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"tokenize"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
-<div class="viewcode-block" id="Pipeline.expand_chat">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.expand_chat">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">expand_chat</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"messages"</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Emit one conversation prefix per user query containing an assistant.</span>
-
-<span class="sd">        Each prefix ends before the next user, or at the end of the input.</span>
-<span class="sd">        Earlier history and other payload fields are retained. Empty assistant</span>
-<span class="sd">        content is allowed. Queries without an assistant emit nothing.</span>
-<span class="sd">        Prefixes own independent nested payloads; the sole or final prefix may</span>
-<span class="sd">        reuse input objects.</span>
-
-<span class="sd">        Expansion repeats context and does not select loss targets. Normalize</span>
-<span class="sd">        roles before expansion; do not expand data already stored as prefixes.</span>
-<span class="sd">        Packed prefixes require document-isolated attention in the model.</span>
-<span class="sd">        Keep expansion and tokenization in one stage to avoid serializing repeated</span>
-<span class="sd">        history between processes. Changing expansion settings before checkpoint</span>
-<span class="sd">        resume is unsupported and is not detected.</span>
-
-<span class="sd">        Args:</span>
-<span class="sd">            field: Dot-separated payload path of the messages list.</span>
-<span class="sd">            placement: Execution placement, usually shared with tokenization.</span>
-<span class="sd">            parallelism: Worker count override.</span>
-<span class="sd">        """</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"expand_chat"</span><span class="p">,</span>
-            <span class="n">ExpandChat</span><span class="p">(</span><span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">),</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
-            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
-
-
-<div class="viewcode-block" id="Pipeline.tokenize_chat">
-<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.tokenize_chat">[docs]</a>
-    <span class="nd">@_mutates_graph</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">tokenize_chat</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">tokenizer</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">tokenizer_id</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="o">*</span><span class="p">,</span>
-        <span class="n">eos_token</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">special_tokens</span><span class="p">:</span> <span class="n">ChatSpecialTokensMode</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">bos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">eos_token_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"messages"</span><span class="p">,</span>
-        <span class="n">max_length</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">chat_template</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">apply_chat_template</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
-        <span class="n">span_source</span><span class="p">:</span> <span class="n">SpanSource</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">supervise_assistant_header</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">loss_scope</span><span class="p">:</span> <span class="n">LossScope</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">loss_on_last_turn_only</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">chat_template_kwargs</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">tools_field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"tools"</span><span class="p">,</span>
-        <span class="n">enable_thinking_field</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"enable_thinking"</span><span class="p">,</span>
-        <span class="n">mask_field_out</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"loss_mask"</span><span class="p">,</span>
-        <span class="n">preserve_upstream_payload</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
-        <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-        <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Tokenize each conversation into token IDs and a loss mask.</span>
-
-<span class="sd">        Reads role/content messages from ``field`` (default: ``messages``).</span>
-<span class="sd">        Provide a fast Hugging Face ``tokenizer`` or ``tokenizer_id``.</span>
-<span class="sd">        Uses the tokenizer's own chat template unless ``chat_template`` supplies</span>
-<span class="sd">        a template name, Jinja text or a file path. Without an override, a</span>
-<span class="sd">        non-None value at ``tools_field`` selects ``tool_use`` when that template</span>
-<span class="sd">        exists, otherwise ``default``. ``chat_template_kwargs`` supplies static arguments;</span>
-<span class="sd">        ``tools_field`` and ``enable_thinking_field`` select per-record values.</span>
-
-<span class="sd">        Output replaces the payload with aligned, unshifted NumPy arrays:</span>
-<span class="sd">        ``input_ids`` (int64) and ``loss_mask`` (uint8; rename via ``mask_field_out``).</span>
-<span class="sd">        Ones mark target tokens. ``preserve_upstream_payload=True`` retains other</span>
-<span class="sd">        fields; ``max_length`` truncates the output.</span>
-<span class="sd">        Samples with fewer than two tokens or no supervised tokens are dropped.</span>
-
-<span class="sd">        Targets come from ``{% generation %}`` blocks. Untagged templates infer</span>
-<span class="sd">        assistant ranges by rendering successive conversation prefixes. Set</span>
-<span class="sd">        ``supervise_assistant_header=True`` to include assistant headers in those ranges.</span>
-<span class="sd">        ``loss_scope`` selects all assistant spans (``all_assistant``, default),</span>
-<span class="sd">        the final contiguous supervised run (``last_span``), all assistant messages</span>
-<span class="sd">        after the final user (``after_last_user``), or every token except the first</span>
-<span class="sd">        (``all_tokens``). Untagged templates require explicit</span>
-<span class="sd">        ``span_source="prefix_diff"`` with ``after_last_user``.</span>
-
-<span class="sd">        ``special_tokens="bos"``, ``"eos"`` or ``"bos_eos"`` adds the requested</span>
-<span class="sd">        tokens around the complete conversation, reserving room under ``max_length``.</span>
-<span class="sd">        ``"none"`` adds no tokens beyond those in the input or template.</span>
-<span class="sd">        ``bos_token_id`` and ``eos_token_id`` choose IDs for explicit outer insertion.</span>
-<span class="sd">        ``eos_token`` overrides the EOS string when loading ``tokenizer_id``.</span>
-
-<span class="sd">        ``apply_chat_template=False`` concatenates message contents without role</span>
-<span class="sd">        headers. In this mode, ``special_tokens="tokenizer_default"`` uses the</span>
-<span class="sd">        tokenizer's configured special-token processing, and ``"assistant_eos"``</span>
-<span class="sd">        appends EOS after each assistant message. With ``special_tokens`` omitted,</span>
-<span class="sd">        plain conversations use per-assistant EOS; templated conversations get a</span>
-<span class="sd">        final EOS if missing and space remains.</span>
-
-<span class="sd">        With generation tags, ``after_last_user`` verifies templates automatically.</span>
-<span class="sd">        Each selected assistant's generation blocks must cover its reasoning,</span>
-<span class="sd">        calls, answer and end-of-turn token within its message loop, excluding</span>
-<span class="sd">        user/tool-result content. Verification adds rendering and tokenization at</span>
-<span class="sd">        setup and for new message/tool formats or non-object tool argument values;</span>
-<span class="sd">        successful checks are reused. ``preflight_tokenizers()`` runs setup checks</span>
-<span class="sd">        before iteration. Samples with omitted selected content are dropped and</span>
-<span class="sd">        logged; other verification failures raise. Inspect outputs and masks:</span>
-<span class="sd">        checks cannot cover every content-dependent template branch.</span>
-
-<span class="sd">        ``loss_on_last_turn_only`` is deprecated: True selects ``last_span`` and</span>
-<span class="sd">        False selects ``all_assistant``. Cannot accompany ``loss_scope``.</span>
-<span class="sd">        """</span>
-        <span class="c1"># warn -&gt; resolver -&gt; tokenize_chat -&gt; @_mutates_graph -&gt; caller</span>
-        <span class="n">loss_scope</span> <span class="o">=</span> <span class="n">_resolve_loss_scope</span><span class="p">(</span>
-            <span class="n">loss_scope</span><span class="p">,</span> <span class="n">loss_on_last_turn_only</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">4</span>
-        <span class="p">)</span>
-        <span class="n">op</span> <span class="o">=</span> <span class="n">TokenizeChat</span><span class="p">(</span>
-            <span class="n">tokenizer</span><span class="p">,</span>
-            <span class="n">tokenizer_id</span><span class="p">,</span>
-            <span class="n">eos_token</span><span class="o">=</span><span class="n">eos_token</span><span class="p">,</span>
-            <span class="n">special_tokens</span><span class="o">=</span><span class="n">special_tokens</span><span class="p">,</span>
-            <span class="n">bos_token_id</span><span class="o">=</span><span class="n">bos_token_id</span><span class="p">,</span>
-            <span class="n">eos_token_id</span><span class="o">=</span><span class="n">eos_token_id</span><span class="p">,</span>
-            <span class="n">field</span><span class="o">=</span><span class="n">field</span><span class="p">,</span>
-            <span class="n">max_length</span><span class="o">=</span><span class="n">max_length</span><span class="p">,</span>
-            <span class="n">chat_template</span><span class="o">=</span><span class="n">chat_template</span><span class="p">,</span>
-            <span class="n">apply_chat_template</span><span class="o">=</span><span class="n">apply_chat_template</span><span class="p">,</span>
-            <span class="n">span_source</span><span class="o">=</span><span class="n">span_source</span><span class="p">,</span>
-            <span class="n">supervise_assistant_header</span><span class="o">=</span><span class="n">supervise_assistant_header</span><span class="p">,</span>
-            <span class="n">loss_scope</span><span class="o">=</span><span class="n">loss_scope</span><span class="p">,</span>
-            <span class="n">chat_template_kwargs</span><span class="o">=</span><span class="n">chat_template_kwargs</span><span class="p">,</span>
-            <span class="n">tools_field</span><span class="o">=</span><span class="n">tools_field</span><span class="p">,</span>
-            <span class="n">enable_thinking_field</span><span class="o">=</span><span class="n">enable_thinking_field</span><span class="p">,</span>
-            <span class="n">mask_field_out</span><span class="o">=</span><span class="n">mask_field_out</span><span class="p">,</span>
-            <span class="n">preserve_upstream_payload</span><span class="o">=</span><span class="n">preserve_upstream_payload</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"tokenize_chat"</span><span class="p">,</span>
-            <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
-            <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
-            <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1426,14 +893,12 @@
             <span class="n">algorithm</span><span class="o">=</span><span class="n">algorithm</span><span class="p">,</span>
             <span class="n">warmup_growth</span><span class="o">=</span><span class="n">warmup_growth</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"shuffle_buffer"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1521,7 +986,8 @@
 <span class="sd">                If None (default), no warnings are emitted.</span>
 <span class="sd">            mixture: Explicit mixture target {component_name: float}. If None, derived</span>
 <span class="sd">                from chunk mixture via engine context. EOD sentinel handling also applies</span>
-<span class="sd">                to this override.</span>
+<span class="sd">                to this override. Not allowed with a ``ScheduledMixtureWorkSource``,</span>
+<span class="sd">                whose schedule it would replace.</span>
 <span class="sd">            placement: Placement hint for this operator.</span>
 <span class="sd">            parallelism: Override default parallelism for this operator.</span>
 
@@ -1563,14 +1029,12 @@
             <span class="n">mixture_override</span><span class="o">=</span><span class="n">mixture</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span> <span class="ow">or</span> <span class="mi">1</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"ensure_mixture"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1580,14 +1044,12 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">materialize</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"materialize"</span><span class="p">,</span>
             <span class="n">Materialize</span><span class="p">(),</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1602,8 +1064,7 @@
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
         <span class="n">op</span> <span class="o">=</span> <span class="n">Batch</span><span class="p">(</span><span class="n">microbatch_size</span><span class="p">,</span> <span class="n">drop_last</span><span class="o">=</span><span class="n">drop_last</span><span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1749,14 +1210,12 @@
             <span class="n">homogeneity</span><span class="o">=</span><span class="n">homogeneity</span><span class="p">,</span>
             <span class="n">groups</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_resolve_pack_groups</span><span class="p">(</span><span class="n">homogeneity</span><span class="p">,</span> <span class="n">groups</span><span class="p">),</span>
         <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"pack_sequences"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1863,10 +1322,7 @@
             <span class="n">homogeneity</span><span class="o">=</span><span class="n">homogeneity</span><span class="p">,</span>
             <span class="n">groups</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_resolve_pack_groups</span><span class="p">(</span><span class="n">homogeneity</span><span class="p">,</span> <span class="n">groups</span><span class="p">),</span>
         <span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
-            <span class="s2">"pack_flat"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span><span class="s2">"pack_flat"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
@@ -1877,10 +1333,24 @@
         <span class="n">tracking</span><span class="p">:</span> <span class="n">ExecutionTrackingMode</span> <span class="o">|</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">ExecutionTrackingMode</span><span class="o">.</span><span class="n">NODES</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">sink</span><span class="p">:</span> <span class="n">MetricsSinkConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Enable runtime metrics collection for the compiled pipeline."""</span>
+<span class="w">        </span><span class="sd">"""Enable runtime metrics collection for the compiled pipeline.</span>
+
+<span class="sd">        Args:</span>
+<span class="sd">            tracking: How much execution detail to collect.</span>
+<span class="sd">            sink: Where metrics are exported; defaults to logs.</span>
+<span class="sd">            measure_bytes: Size each node's consumed/produced payloads under</span>
+<span class="sd">                ``NODES`` tracking. ``True`` or ``False`` forces it for every</span>
+<span class="sd">                stage. ``None`` (default) keeps any value already set via</span>
+<span class="sd">                :meth:`options`; if none was set, only runners that ship</span>
+<span class="sd">                payloads between processes or hosts (process and remote</span>
+<span class="sd">                stages) measure.</span>
+<span class="sd">        """</span>
         <span class="n">mode</span> <span class="o">=</span> <span class="n">ExecutionTrackingMode</span><span class="o">.</span><span class="n">from_value</span><span class="p">(</span><span class="n">tracking</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">execution_tracking</span> <span class="o">=</span> <span class="n">mode</span>
+        <span class="k">if</span> <span class="n">measure_bytes</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">measure_bytes</span> <span class="o">=</span> <span class="n">measure_bytes</span>
         <span class="k">if</span> <span class="n">sink</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">sink</span> <span class="o">=</span> <span class="n">MetricsSinkConfig</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">metrics_sink_config</span> <span class="o">=</span> <span class="n">sink</span>
@@ -1901,14 +1371,12 @@
         <span class="p">)</span>  <span class="c1"># lazy import; not part of public __all__</span>
 
         <span class="n">op</span> <span class="o">=</span> <span class="n">DelayById</span><span class="p">(</span><span class="n">max_delay_ms</span><span class="o">=</span><span class="n">max_delay_ms</span><span class="p">)</span>
-        <span class="n">node</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graph</span><span class="o">.</span><span class="n">add</span><span class="p">(</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"delay"</span><span class="p">,</span>
             <span class="n">op</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span><span class="p">,</span>
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_tail</span> <span class="o">=</span> <span class="n">node</span>
         <span class="k">return</span> <span class="bp">self</span>
 
 <div class="viewcode-block" id="Pipeline.options">
@@ -2304,17 +1772,23 @@
         <span class="k">return</span> <span class="n">engine</span><span class="p">,</span> <span class="n">iterator</span><span class="p">,</span> <span class="n">use_monotone</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_inline</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Original inline iteration path — Engine runs in this process."""</span>
-        <span class="n">ckpt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_final_mtp_coordinator</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="n">engine</span><span class="p">,</span> <span class="n">iterator</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_raw_iter</span><span class="p">(</span><span class="n">restore_ckpt</span><span class="o">=</span><span class="n">ckpt</span><span class="p">)</span>
+<span class="w">        </span><span class="sd">"""Run the engine in the current process."""</span>
+        <span class="c1"># GC freezing affects the whole interpreter, so inline mode defaults off.</span>
+        <span class="c1"># This also applies to daemon workers falling back from MTP.</span>
+        <span class="n">freezer</span> <span class="o">=</span> <span class="n">GCFreeze</span><span class="p">(</span><span class="n">resolve_gc_freeze</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">gc_freeze</span><span class="p">,</span> <span class="n">mtp</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
         <span class="k">try</span><span class="p">:</span>
-            <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_while_notifying</span><span class="p">(</span><span class="n">iterator</span><span class="p">)</span>
+            <span class="n">ckpt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_final_mtp_coordinator</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="n">engine</span><span class="p">,</span> <span class="n">iterator</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_raw_iter</span><span class="p">(</span><span class="n">restore_ckpt</span><span class="o">=</span><span class="n">ckpt</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_while_notifying</span><span class="p">(</span><span class="n">iterator</span><span class="p">)</span>
+            <span class="k">finally</span><span class="p">:</span>
+                <span class="n">engine</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
         <span class="k">finally</span><span class="p">:</span>
-            <span class="n">engine</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+            <span class="n">freezer</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""MTP iteration path — Engine runs in a child process."""</span>

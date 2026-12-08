@@ -3,11 +3,11 @@
   <head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1" />
-<link rel="index" title="Index" href="../../genindex.html"><link rel="search" title="Search" href="../../search.html"><link rel="next" title="Lance" href="lance.html"><link rel="prev" title="Mosaic (MDS)" href="mosaic.html">
+<link rel="index" title="Index" href="../../genindex.html"><link rel="search" title="Search" href="../../search.html"><link rel="next" title="ArrayRecord" href="array_record.html"><link rel="prev" title="Mosaic (MDS)" href="mosaic.html">
         <link rel="prefetch" href="../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="Vortex is a columnar file format designed to support both efficient random access and efficient compressed storage. Like Parquet, it integrates into the Arrow…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.2.1" data-page="datasets/binary_shard_formats/vortex.html"></script>
+<script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.3.0" data-page="datasets/binary_shard_formats/vortex.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3 current current-page"><a class="current reference internal" href="#">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -368,11 +378,10 @@ and stored. You can think of Vortex as a modern Parquet with fast random access.
 read more about the Vortex format’s structure in the
 <a class="reference external" href="https://docs.vortex.dev/">project’s documentation</a>.</p>
 <p id="preparing-vortex-shards"><strong>Preparing Vortex shards.</strong> To use the Vortex format with Zephon, install the project
-with the <code class="docutils literal notranslate"><span class="pre">vortex</span></code> extra which includes the <code class="docutils literal notranslate"><span class="pre">vortex-data</span></code> dependency (note that Vortex
-requires Python &gt;= 3.11):</p>
+with the <code class="docutils literal notranslate"><span class="pre">vortex</span></code> extra which includes the <code class="docutils literal notranslate"><span class="pre">vortex-data</span></code> dependency:</p>
 <div class="literal-block-wrapper docutils container" id="id1">
 <div class="code-block-caption"><span class="caption-text">examples/guide/datasets/vortex_install.sh</span><a class="headerlink" href="#id1" title="Link to this code">¶</a></div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Zephon with the vortex extra (needs Python 3.11 or newer).</span>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Install Zephon with the vortex extra.</span>
 
 pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"zephon[vortex]"</span>
 </pre></div>
@@ -447,10 +456,27 @@ shard to be created.</p>
 <p>Vortex structs return dictionaries keyed by field name, including single-field structs.
 Files containing bare values, such as strings or numeric lists, return those values
 directly. Both use the <a class="reference internal" href="../parquet.html#sample-payloads"><span class="std std-ref">same conversion rules as Parquet</span></a>.</p>
-<p id="caching-reads"><strong>Caching reads.</strong> Zephon caches Vortex metadata and encoded file segments in memory to
-speed up repeated reads. Each fetch replica has its own caches, separate from the on-disk
-shard cache. You can adjust their sizes through the pipeline’s <code class="docutils literal notranslate"><span class="pre">io_options</span></code>; these are
-the defaults:</p>
+<p id="memory-mapped-reads"><strong>Memory-mapped reads.</strong> Zephon uses regular file IO and Vortex’s segment cache by
+default. You can opt into memory-mapped reads with <code class="docutils literal notranslate"><span class="pre">memory_map=True</span></code>. This can help
+with large payloads such as images, but can slow down token and text reads, so measure
+your workload before enabling it:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pipeline</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="n">io_options</span><span class="o">=</span><span class="p">{</span><span class="s2">"vortex"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"memory_map"</span><span class="p">:</span> <span class="kc">True</span><span class="p">}})</span>
+</pre></div>
+</div>
+<p>Mmap reads segments as slices of the mapped file, using the operating system’s page
+cache instead of the segment cache. Decoding and output conversion can still allocate
+and copy. Mapped shards must not change while in use.</p>
+<p>When mmap is enabled, the default <code class="docutils literal notranslate"><span class="pre">safe_mmap=True</span></code> setting copies array views into
+owned memory so retained samples cannot keep evicted shard files on disk beyond the
+shard cache’s budget.
+Process and Ray fetch stages skip this extra copy because sending outputs already
+copies mapped arrays into independent storage. Set <code class="docutils literal notranslate"><span class="pre">safe_mmap=False</span></code> to keep array
+views on the thread or inline runner, accepting that retained samples may keep shard
+files on disk after eviction.</p>
+<p id="caching-reads"><strong>Caching reads.</strong> Zephon caches Vortex metadata in memory to speed up repeated reads.
+When memory maps are disabled, it also caches encoded file segments. Each fetch replica
+has its own caches, separate from the on-disk shard cache. You can adjust their sizes
+through the pipeline’s <code class="docutils literal notranslate"><span class="pre">io_options</span></code>; these are the defaults:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pipeline</span><span class="o">.</span><span class="n">options</span><span class="p">(</span>
     <span class="n">io_options</span><span class="o">=</span><span class="p">{</span>
         <span class="s2">"metadata_cache_entries"</span><span class="p">:</span> <span class="mi">256</span><span class="p">,</span>
@@ -476,12 +502,12 @@ You can change the pool size through the pipeline’s <code class="docutils lite
       <footer>
         
         <div class="related-pages">
-          <a class="next-page" href="lance.html">
+          <a class="next-page" href="array_record.html">
               <div class="page-info">
                 <div class="context">
                   <span>Next</span>
                 </div>
-                <div class="title">Lance</div>
+                <div class="title">ArrayRecord</div>
               </div>
               <svg class="furo-related-icon"><use href="#svg-arrow-right"></use></svg>
             </a>
@@ -529,6 +555,7 @@ You can change the pool size through the pipeline’s <code class="docutils lite
 <li><a class="reference internal" href="#">Vortex</a><ul>
 <li><a class="reference internal" href="#preparing-vortex-shards">Preparing Vortex shards</a></li>
 <li><a class="reference internal" href="#reading-vortex-shards-in-zephon">Reading Vortex shards in Zephon</a></li>
+<li><a class="reference internal" href="#memory-mapped-reads">Memory-mapped reads</a></li>
 <li><a class="reference internal" href="#caching-reads">Caching reads</a></li>
 <li><a class="reference internal" href="#worker-threads">Worker threads</a></li>
 </ul>

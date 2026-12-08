@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="The center of Zephon. The WorkSource defines the training curriculum: which samples Zephon should use, and the order they reach the pipeline in. The WorkSource…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="worksources/index.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="worksources/index.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 current has-children current-page"><a class="current reference internal" href="#">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" checked="" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -400,7 +410,8 @@ relative weights in the mixture (here, a weight of <code class="docutils literal
 selected comes from the example <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>). The <code class="docutils literal notranslate"><span class="pre">seed</span></code> parameter is used to make the
 resulting curriculum reproducible across training runs.</p>
 <p>The remaining subpages explain how to use <code class="docutils literal notranslate"><span class="pre">StaticMixtureWorkSource</span></code> to combine samples
-from multiple <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>s, how to size the work chunks appropriately, and how to control
+from multiple <code class="docutils literal notranslate"><span class="pre">Dataset</span></code>s, how to change that mixture over training with
+<code class="docutils literal notranslate"><span class="pre">ScheduledMixtureWorkSource</span></code>, how to size the work chunks appropriately, and how to control
 how samples are ordered and repeated during training. If you want to write a <code class="docutils literal notranslate"><span class="pre">WorkSource</span></code>
 of your own, or simply want to know how the built-in one decides what goes in a chunk,
 <a class="reference internal" href="../internals/worksources_and_work_chunks.html"><span class="std std-doc">WorkSources and work chunks</span></a> documents the
@@ -408,12 +419,23 @@ interface and the implementation behind it.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p><strong>Future WorkSources.</strong> We’re working on support for more advanced WorkSources, e.g. for
-dynamic curricula or a SQL-like interface inspired by data loaders like
-<a class="reference external" href="https://github.com/eth-easl/mixtera">Mixtera</a>. Stay tuned!</p>
+curricula that react to training signals or a SQL-like interface inspired by data loaders
+like <a class="reference external" href="https://github.com/eth-easl/mixtera">Mixtera</a>. Stay tuned!</p>
 </div>
 <div class="toctree-wrapper compound">
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l1"><a class="reference internal" href="changing_the_mixture_over_training.html">Changing the mixture over training</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#two-ways-to-write-a-curriculum">Two ways to write a curriculum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#hard-switches-with-phases">Hard switches with phases</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#interpolation-with-schedules">Interpolation with schedules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#how-optimizer-steps-map-to-the-data-stream">How optimizer steps map to the data stream</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#choosing-settings">Choosing settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#what-step-plans-require">What step plans require</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#schedules-in-chunk-rounds">Schedules in chunk rounds</a></li>
+<li class="toctree-l2"><a class="reference internal" href="changing_the_mixture_over_training.html#resuming-repetition-and-stopping">Resuming, repetition, and stopping</a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </div>

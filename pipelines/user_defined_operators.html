@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="The previous pages of this guide covered the operators that Zephon ships with: fetching, decoding, tokenizing, shuffling, etc. Most training pipelines can be…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="pipelines/user_defined_operators.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="pipelines/user_defined_operators.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -704,10 +714,20 @@ such as <code class="docutils literal notranslate"><span class="pre">spawn_child
 <li><p><code class="docutils literal notranslate"><span class="pre">indexable</span></code> says whether the pipeline can be accessed by position (à la PyTorch
 map-style dataset).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">parallelism</span></code> notes the preference for how many workers should be given to the operator.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">preserves_records</span></code> says every record’s identity leaves your operator exactly once.
+<code class="docutils literal notranslate"><span class="pre">StepMixturePlan</span></code> refuses to start unless every operator sets it to <code class="docutils literal notranslate"><span class="pre">True</span></code>; leave it
+unset if unsure.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">requires_serial_state</span></code> causes the operator to run with parallelism 1 in deterministic
 mode.</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code> indicates your output depends on how records were grouped, which
-disables latency-based grouping.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">retains_inputs</span></code> is handy if your accumulator holds on to records for a while.
+Set it to <code class="docutils literal notranslate"><span class="pre">True</span></code> to have Zephon copy supported payloads out of local shared memory
+before handing them to your accumulator. That way, one small record doesn’t keep
+a whole upstream batch’s storage alive. Streaming shuffle sets this for you when
+it buffers records.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">batch_shape_sensitive</span></code> indicates your output depends on how records were grouped. It is
+descriptive only. In deterministic mode the runner already drops <code class="docutils literal notranslate"><span class="pre">max_latency_ms</span></code> from
+any <code class="docutils literal notranslate"><span class="pre">CountingAccumulator</span></code> your operator returns; a custom <code class="docutils literal notranslate"><span class="pre">Accumulator</span></code> that flushes on
+time must turn that off itself when <code class="docutils literal notranslate"><span class="pre">accumulator()</span></code> receives <code class="docutils literal notranslate"><span class="pre">deterministic=True</span></code>.</p></li>
 </ul>
 <p id="splitting-records"><strong>Splitting records.</strong> When an operator turns one record into several, construct each
 child’s metadata with <code class="docutils literal notranslate"><span class="pre">spawn_child</span></code> from <code class="docutils literal notranslate"><span class="pre">zephon.ops.children</span></code>. Give the children

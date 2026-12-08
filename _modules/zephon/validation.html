@@ -6,7 +6,7 @@
         <link rel="prefetch" href="../../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         <title>zephon.validation - Zephon</title>
       <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../../_static/styles/furo.css?v=7bdb33bb" />
@@ -85,7 +85,7 @@
       }
     }
   }
-</style><script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.2.1" data-page="_modules/zephon/validation.html"></script>
+</style><script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="v0.3.0" data-page="_modules/zephon/validation.html"></script>
 </head>
   <body>
     
@@ -256,6 +256,7 @@
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="../../datasets/binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -264,6 +265,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -280,6 +282,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -343,7 +353,7 @@
 <span class="sd">calls, the accumulator must drain on ``flush()`` and reset on</span>
 <span class="sd">``flush(reset=True)``, and so on.  This module runs a synthetic-sample</span>
 <span class="sd">smoke test that catches the most common violations before the engine</span>
-<span class="sd">starts.  See the "Accumulators and Operators" page in the published</span>
+<span class="sd">starts.  See the "User-defined operators" page in the published</span>
 <span class="sd">documentation for the contracts being checked.</span>
 
 <span class="sd">The harness is intentionally a smoke test, not a proof: it cannot catch</span>
@@ -383,10 +393,10 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.pipeline</span><span class="w"> </span><span class="kn">import</span> <span class="n">Pipeline</span>
 
 
-<span class="n">_DOC_LINK</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="s2">"https://datologyai.github.io/zephon/understanding/accumulators_operators.html"</span>
+<span class="n">_DOC_LINK</span> <span class="o">=</span> <span class="s2">"https://docs.zephon.io/pipelines/user_defined_operators.html"</span>
+<span class="n">_PREFLIGHT_DOC_LINK</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s2">"https://docs.zephon.io/api/pipeline.html#zephon.Pipeline.preflight_tokenizers"</span>
 <span class="p">)</span>
-<span class="n">_PREFLIGHT_DOC_LINK</span> <span class="o">=</span> <span class="s2">"https://datologyai.github.io/zephon/api/zephon_api.html"</span>
 
 
 <div class="viewcode-block" id="Issue">
@@ -500,7 +510,10 @@
                 <span class="n">chunk_id</span><span class="o">=</span><span class="n">offset</span> <span class="o">//</span> <span class="mi">2</span><span class="p">,</span>
                 <span class="n">chunk_offset</span><span class="o">=</span><span class="n">offset</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="n">payload</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"text"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"sample_</span><span class="si">{</span><span class="n">lane</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="n">offset</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"value"</span><span class="p">:</span> <span class="n">offset</span><span class="p">}</span>
+            <span class="n">payload</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
+                <span class="s2">"text"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"sample_</span><span class="si">{</span><span class="n">lane</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="n">offset</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+                <span class="s2">"value"</span><span class="p">:</span> <span class="n">offset</span><span class="p">,</span>
+            <span class="p">}</span>
             <span class="n">records</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">SampleRecord</span><span class="p">(</span><span class="n">meta</span><span class="o">=</span><span class="n">meta</span><span class="p">,</span> <span class="n">payload</span><span class="o">=</span><span class="n">payload</span><span class="p">))</span>
     <span class="k">return</span> <span class="n">records</span>
 
@@ -572,7 +585,7 @@
             <span class="k">continue</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">item</span><span class="p">,</span> <span class="n">SampleBatch</span><span class="p">):</span>
             <span class="k">for</span> <span class="n">j</span><span class="p">,</span> <span class="n">rec</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">records</span><span class="p">):</span>
-                <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rec</span><span class="p">,</span> <span class="n">SampleRecord</span><span class="p">):</span>  <span class="c1"># pyright: ignore[reportUnnecessaryIsInstance]</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rec</span><span class="p">,</span> <span class="n">SampleRecord</span><span class="p">):</span>
                     <span class="k">return</span> <span class="n">rec</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"output[</span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">].records[</span><span class="si">{</span><span class="n">j</span><span class="si">}</span><span class="s2">]"</span>
             <span class="k">continue</span>
         <span class="k">return</span> <span class="n">item</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"output[</span><span class="si">{</span><span class="n">i</span><span class="si">}</span><span class="s2">]"</span>
@@ -1488,11 +1501,14 @@
 
 <span class="sd">    Goes through ``op.accumulator(deterministic=True, ctx={})`` so the</span>
 <span class="sd">    factory-signature detection logic inside the op wrapper is exercised</span>
-<span class="sd">    end-to-end.  Hardcodes ``deterministic=True`` to validate the strict-</span>
-<span class="sd">    mode branch; latency-based flushing is inherently non-deterministic</span>
-<span class="sd">    and can't be tested by this harness anyway.</span>
+<span class="sd">    end-to-end, with the same deterministic-mode enforcement the runners</span>
+<span class="sd">    apply.  Hardcodes ``deterministic=True`` to validate the strict-mode</span>
+<span class="sd">    branch; latency-based flushing is inherently non-deterministic and</span>
+<span class="sd">    can't be tested by this harness anyway.</span>
 <span class="sd">    """</span>
-    <span class="k">return</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">op</span><span class="o">.</span><span class="n">accumulator</span><span class="p">(</span><span class="n">deterministic</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">ctx</span><span class="o">=</span><span class="p">{})</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.runners.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">build_accumulator</span>
+
+    <span class="k">return</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">build_accumulator</span><span class="p">(</span><span class="n">op</span><span class="p">,</span> <span class="n">deterministic</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">ctx</span><span class="o">=</span><span class="p">{})</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_check_acc_flush_conservation</span><span class="p">(</span>

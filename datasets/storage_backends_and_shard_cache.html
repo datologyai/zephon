@@ -7,7 +7,7 @@
         <link rel="prefetch" href="../_static/zephon-wordmark-teal.png" as="image">
         <link rel="prefetch" href="../_static/zephon-wordmark-mint.png" as="image">
 
-    <!-- Generated with Sphinx 9.1.0 and Furo 2025.12.19 -->
+    <!-- Generated with Sphinx 9.1.1 and Furo 2025.12.19 -->
         
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=d111a655" />
     <link rel="stylesheet" type="text/css" href="../_static/styles/furo.css?v=7bdb33bb" />
@@ -105,7 +105,7 @@
 <meta name="twitter:description" content="Zephon can read datasets from a variety of sources: local paths, distributed filesystems, directly from object storage systems, from data services like Hugging…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
-<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.2.1" data-page="datasets/storage_backends_and_shard_cache.html"></script>
+<script data-zephon-versions="1" defer src="../_versions/switcher.js" data-version="v0.3.0" data-page="datasets/storage_backends_and_shard_cache.html"></script>
 </head>
   <body>
     
@@ -276,6 +276,7 @@
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/litdata.html">litData</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/mosaic.html">Mosaic (MDS)</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/vortex.html">Vortex</a></li>
+<li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/array_record.html">ArrayRecord</a></li>
 <li class="toctree-l3"><a class="reference internal" href="binary_shard_formats/lance.html">Lance</a></li>
 </ul>
 </li>
@@ -284,6 +285,7 @@
 </li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../worksources/index.html">WorkSources: the training curriculum</a><input aria-label="Toggle navigation of WorkSources: the training curriculum" class="toctree-checkbox" id="toctree-checkbox-3" name="toctree-checkbox-3" role="switch" type="checkbox"/><label for="toctree-checkbox-3"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/mixing_datasets.html">Mixing datasets</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../worksources/changing_the_mixture_over_training.html">Changing the mixture over training</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../worksources/shuffling_and_repeating_samples.html">Shuffling and repeating samples</a></li>
 </ul>
 </li>
@@ -300,6 +302,14 @@
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="../training_integrations.html">Training integrations</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Migrating to Zephon</span></p>
+<ul>
+<li class="toctree-l1 has-children"><a class="reference internal" href="../migrating/index.html">Migrating to Zephon</a><input aria-label="Toggle navigation of Migrating to Zephon" class="toctree-checkbox" id="toctree-checkbox-5" name="toctree-checkbox-5" role="switch" type="checkbox"/><label for="toctree-checkbox-5"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label><ul>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_mosaic_streaming.html">Coming from Mosaic Streaming</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../migrating/from_grain.html">Coming from Grain</a></li>
+</ul>
+</li>
 </ul>
 <p class="caption" role="heading"><span class="caption-text">Internals</span></p>
 <ul>
@@ -386,11 +396,11 @@ falling back to Hugging Face’s automatically converted Parquet shards when nee
 available. The path must identify the split you want to read such as <code class="docutils literal notranslate"><span class="pre">train</span></code> or
 <code class="docutils literal notranslate"><span class="pre">validation</span></code>. If you also need to select a particular dataset configuration, include its
 name before the split: for example, <code class="docutils literal notranslate"><span class="pre">hf://org/name/config/train</span></code>.</p>
-<p>Whenever you are training from datasets in remote locations (e.g., object storage, Hugging
-Face, or a DFS) we recommend that you enable Zephon’s <em>shard cache</em>. The shard cache
-functions — as implied by the name — as a node-local intermediate storage for the shards
-we are currently training on, to avoid repeated download of the same files from the remote
-location.</p>
+<p>Whenever you are training from datasets in object storage or on Hugging Face, you need to
+enable Zephon’s <em>shard cache</em>. For datasets on a DFS, the cache can also help improve
+throughput. The shard cache functions — as implied by the name — as a node-local
+intermediate storage for the shards we are currently training on, to avoid repeated
+download of the same files from the remote location.</p>
 <p>This requires there to be a local filesystem directory on each of the training nodes that
 is used for storing copies of the shards that the workers on that node are currently
 processing samples from. You need to configure this local cache directory and its size
@@ -427,6 +437,14 @@ Zephon detects cache thrashing, we still recommend configuring your cache delibe
 <p>Each rank releases its cache ownership when it closes; the last owner also frees the
 shared bookkeeping memory. Zephon checks for dead owners on close and startup, so if
 every rank is killed, recorded SHM can stick around until the next run uses that cache.</p>
+<p id="keeping-shards-between-runs"><strong>Keeping shards between runs.</strong> By default, the first process to open the cache after
+every earlier process has exited wipes it. If you run jobs one after another on the same
+node over the same datasets, set <code class="docutils literal notranslate"><span class="pre">persist_state=True</span></code> in <code class="docutils literal notranslate"><span class="pre">CacheOptions</span></code> so the next job
+reuses the shards already on disk. The next job reuses them only if it reads exactly the
+same shards; any difference, such as an added dataset, wipes the cache as before. Reused
+shards count toward <code class="docutils literal notranslate"><span class="pre">limit_bytes</span></code> and are evicted like any other shard.</p>
+<p>The cache is disabled by default. Enable it with <code class="docutils literal notranslate"><span class="pre">enabled=True</span></code> or by setting <code class="docutils literal notranslate"><span class="pre">root</span></code>.
+An explicit <code class="docutils literal notranslate"><span class="pre">enabled=False</span></code> keeps it disabled even when <code class="docutils literal notranslate"><span class="pre">root</span></code> is set.</p>
 <div class="literal-block-wrapper docutils container" id="id1">
 <div class="code-block-caption"><span class="caption-text">examples/guide/datasets/storage_configuration.py</span><a class="headerlink" href="#id1" title="Link to this code">¶</a></div>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="sd">"""Give the shard cache a fast local directory and a size limit."""</span>
@@ -442,7 +460,11 @@ every rank is killed, recorded SHM can stick around until the next run uses that
 <span class="c1"># All ranks on a node share this directory, so size it for the whole node.</span>
 <span class="n">pipeline</span> <span class="o">=</span> <span class="n">Pipeline</span><span class="p">(</span><span class="n">work_source</span><span class="p">)</span><span class="o">.</span><span class="n">options</span><span class="p">(</span>
     <span class="n">io_options</span><span class="o">=</span><span class="n">StoreOptions</span><span class="p">(</span>
-        <span class="n">cache</span><span class="o">=</span><span class="n">CacheOptions</span><span class="p">(</span><span class="n">root</span><span class="o">=</span><span class="s2">"/mnt/nvme/zephon-cache"</span><span class="p">,</span> <span class="n">limit_bytes</span><span class="o">=</span><span class="mi">512</span> <span class="o">&lt;&lt;</span> <span class="mi">30</span><span class="p">),</span>
+        <span class="n">cache</span><span class="o">=</span><span class="n">CacheOptions</span><span class="p">(</span>
+            <span class="n">enabled</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">root</span><span class="o">=</span><span class="s2">"/mnt/nvme/zephon-cache"</span><span class="p">,</span>
+            <span class="n">limit_bytes</span><span class="o">=</span><span class="mi">512</span> <span class="o">&lt;&lt;</span> <span class="mi">30</span><span class="p">,</span>
+        <span class="p">),</span>
     <span class="p">)</span>
 <span class="p">)</span>
 </pre></div>
@@ -516,6 +538,7 @@ downloading all of the shards to the local node.</p>
             <ul>
 <li><a class="reference internal" href="#">Storage backends and shard cache</a><ul>
 <li><a class="reference internal" href="#reading-from-object-storage">Reading from object storage</a></li>
+<li><a class="reference internal" href="#keeping-shards-between-runs">Keeping shards between runs</a></li>
 </ul>
 </li>
 </ul>
