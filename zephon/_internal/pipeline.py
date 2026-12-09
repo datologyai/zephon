@@ -1271,6 +1271,7 @@ class Pipeline(_RecordOps):
         )
 
     def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
+        self._validate_pin_memory_options()
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")
         # Restores are applied in workers, so the driver cannot know one is
@@ -1280,6 +1281,7 @@ class Pipeline(_RecordOps):
         return _TorchPipelineIterableDataset(self, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
+        self._validate_pin_memory_options(indexable=True)
         if not self.is_indexable:
             raise RuntimeError(
                 "Pipeline is not indexable; cannot build a Map-style Dataset."
@@ -1297,6 +1299,7 @@ class Pipeline(_RecordOps):
                 return len(pipeline.ws)
 
             def __getitem__(self, index: int) -> Any:
+                pipeline._validate_pin_memory_options(indexable=True)
                 sample_id = pipeline.ws.sample_id_at(index)
                 return pipeline._eval_one(sample_id)
 
@@ -1403,10 +1406,15 @@ class Pipeline(_RecordOps):
             raise _ValidationError(report)
         self._validated = True
 
-    def _validate_pin_memory_options(self) -> None:
+    def _validate_pin_memory_options(self, *, indexable: bool = False) -> None:
         opts = self._options
         if not opts.pin_memory:
             return
+        if indexable:
+            raise ValueError(
+                "pin_memory=True requires the MTP prefetch thread. "
+                "Use an iterable pipeline for Zephon pinning."
+            )
         if not opts.mtp_mode or mp.current_process().daemon:
             raise ValueError(
                 "pin_memory=True requires mtp_mode=True in a non-daemon process"

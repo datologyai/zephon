@@ -14,7 +14,6 @@ being materialized.
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 import logging
 import sys
@@ -24,6 +23,7 @@ from typing import Any
 import numpy as np
 
 from zephon._internal.stream import LazyPayload
+from zephon._internal.utils.struct_fields import struct_field_names
 from zephon.types import SampleBatch, SampleRecord
 
 logger = logging.getLogger(__name__)
@@ -103,21 +103,6 @@ _HANDLERS: dict[type, _Handler] = {
 }
 
 
-def _struct_field_names(cls: type) -> tuple[str, ...] | None:
-    """Return field names for dataclass/pydantic/attrs classes, else ``None``."""
-    if dataclasses.is_dataclass(cls):
-        # Match SHM transport (``shm_coalesce._struct_info``), which ships only
-        # init fields, so lazy and eager sizing agree.
-        return tuple(f.name for f in dataclasses.fields(cls) if f.init)
-    if hasattr(cls, "model_fields") and hasattr(cls, "model_construct"):
-        model_fields: Any = getattr(cls, "model_fields")
-        return tuple(model_fields.keys())  # pydantic
-    if hasattr(cls, "__attrs_attrs__"):
-        attrs_fields: Any = getattr(cls, "__attrs_attrs__")
-        return tuple(a.name for a in attrs_fields)  # attrs
-    return None
-
-
 def _struct_handler(names: tuple[str, ...]) -> _Handler:
     def handler(obj: Any) -> int:
         return sum(content_bytes(getattr(obj, name, None)) for name in names)
@@ -142,7 +127,7 @@ def _resolve_handler(cls: type, obj: Any) -> _Handler:
         return _mapping_bytes
     if issubclass(cls, Sequence):
         return lambda seq: sum(map(content_bytes, seq))
-    names = _struct_field_names(cls)
+    names = struct_field_names(cls)
     if names is not None:
         return _struct_handler(names)
     if issubclass(cls, (int, float)):

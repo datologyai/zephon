@@ -72,9 +72,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import TYPE_CHECKING, Any, Iterator, cast
-
-import optree
+from typing import Any, Callable, Iterator, cast
 
 from zephon._internal.notify import (
     NotifyArgs,
@@ -94,10 +92,7 @@ from zephon._internal.utils.ipc import (
 from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
-from zephon.types import SampleBatch, StreamItem
-
-if TYPE_CHECKING:
-    from torch import Tensor
+from zephon.types import StreamItem
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -147,6 +142,7 @@ class _ErrorSentinel:
     """Terminal failure from the subprocess or prefetch thread."""
 
     tb: str
+    from_worker: bool = True
 
 
 class _CheckpointFailureReported(Exception):
@@ -180,71 +176,6 @@ def _lower_thread_priority() -> None:
         os.setpriority(os.PRIO_PROCESS, tid, min(19, nice + _PREFETCH_NICE_DELTA))
     except OSError:
         pass
-
-
-_SCALAR_TYPES = frozenset({int, bool, float, complex, str, bytes, type(None)})
-
-
-class _PayloadPinner:
-    """Pin one received item, reusing copies across records in the batch."""
-
-    def __init__(self, tensor_type: type[Tensor]) -> None:
-        self._tensor_type = tensor_type
-        self._pinned: dict[int, tuple[Tensor, Tensor]] = {}
-
-    def pin(self, value: Any) -> Any:
-        kind = type(value)
-        if kind is dict:
-            children = value.items()
-        elif kind is list or kind is tuple:
-            # As in SHM input ownership, check *every* element's exact type.
-            # A tensor or a custom leaf can sit between two scalar token IDs.
-            if _SCALAR_TYPES.issuperset(map(type, value)):
-                return value
-            children = enumerate(value)
-        elif isinstance(value, self._tensor_type):
-            if not value.is_cpu:
-                return value
-            key = id(value)
-            entry = self._pinned.get(key)
-            if entry is None:
-                entry = self._pinned[key] = (value, value.pin_memory())
-            return entry[1]
-        elif kind in _SCALAR_TYPES:
-            return value
-        elif optree.tree_is_leaf(value):
-            hook = getattr(value, "pin_memory", None)
-            return hook() if callable(hook) else value
-        else:
-            # Let optree reconstruct named tuples and other registered nodes.
-            # Hand their ordinary containers back to the same fast path.
-            return optree.tree_map(self.pin, value, is_leaf=_is_plain_container)
-
-        # The received payload can share containers with metadata or opaque
-        # objects. Copy on the first replacement to preserve those references.
-        result = None
-        for key, child in children:
-            if type(child) in _SCALAR_TYPES:
-                continue
-            replacement = self.pin(child)
-            if replacement is not child:
-                if result is None:
-                    result = value.copy() if kind is dict else list(value)
-                result[key] = replacement
-        if result is None:
-            return value
-        return tuple(result) if kind is tuple else result
-
-
-def _is_plain_container(value: Any) -> bool:
-    return type(value) in (dict, list, tuple)
-
-
-def _pin_item(item: StreamItem, tensor_type: type[Tensor]) -> None:
-    """Pin tensor leaves in the received payloads before exposing the item."""
-    pinner = _PayloadPinner(tensor_type)
-    for record in item.records if isinstance(item, SampleBatch) else (item,):
-        record.payload = pinner.pin(record.payload)
 
 
 class _Prefetcher:
@@ -294,19 +225,30 @@ class _Prefetcher:
     def _loop(self, pin_device: int | None) -> None:
         _lower_thread_priority()
         try:
-            tensor_type = None
+            pin = None
             if pin_device is not None:
                 import torch
 
+                from zephon._internal.pin_memory import pin_item
+
                 torch.cuda.set_device(pin_device)
-                tensor_type = torch.Tensor
-            self._drain(tensor_type)
+                pin = pin_item
+            self._drain(pin)
+            return
         except BaseException:
             # Device setup and pinning failures occupy their stream position,
             # just like a producer failure. Teardown can discard them without ACK.
             self._publish(
-                _ErrorSentinel(tb=f"Trainer prefetch thread:\n{traceback.format_exc()}")
+                _ErrorSentinel(
+                    tb=f"Trainer prefetch thread:\n{traceback.format_exc()}",
+                    from_worker=False,
+                )
             )
+
+        # Leave the exception handler to release tensors held by the traceback.
+        # Final-state capture still needs a reader to unblock the producer,
+        # including a producer trying to enqueue its own terminal error.
+        self._drain(None)
 
     def _publish(self, msg: Any) -> None:
         with self._not_empty:
@@ -314,7 +256,7 @@ class _Prefetcher:
                 self._buf.append(msg)
                 self._not_empty.notify()
 
-    def _drain(self, tensor_type: type[Tensor] | None) -> None:
+    def _drain(self, pin: Callable[[StreamItem], None] | None) -> None:
         while not self._stop_evt.is_set():
             with self._not_full:
                 while len(self._buf) >= self._capacity and not self._stop_evt.is_set():
@@ -332,8 +274,8 @@ class _Prefetcher:
                 msg, terminal = exc, True
             else:
                 terminal = isinstance(msg, (_StopSentinel, _ErrorSentinel))
-                if tensor_type is not None and not terminal and not is_sentinel(msg[0]):
-                    _pin_item(msg[0], tensor_type)
+                if pin is not None and not terminal and not is_sentinel(msg[0]):
+                    pin(msg[0])
             self._publish(msg)
             if terminal:
                 return
@@ -487,7 +429,21 @@ def _mtp_worker(
     except Exception:
         tb = traceback.format_exc()
         try:
-            data_q.put(_ErrorSentinel(tb=tb))
+            error = _ErrorSentinel(tb=tb)
+            while True:
+                try:
+                    data_q.put(error, timeout=0.05)
+                    break
+                except _queue_mod.Full:
+                    # An explicit checkpoint waits on the control pipe without
+                    # consuming data. A failed producer cannot checkpoint.
+                    while ctrl_conn.poll():
+                        tag, _ = ctrl_conn.recv()
+                        if tag == _SHUTDOWN:
+                            return
+                        if tag in (_CHECKPOINT, _LOCAL_CHECKPOINT):
+                            ctrl_conn.send((_CHECKPOINT_ERROR, tb))
+                            return
         except Exception:
             pass
     finally:
@@ -960,10 +916,6 @@ class MTPPipeline:
 
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # Subprocess died — no point waiting.
-            if not self._process.is_alive():
-                break
-
             # Check for STATE_DICT response on ctrl pipe.
             if self._main_conn.poll(0):
                 try:
@@ -980,11 +932,16 @@ class MTPPipeline:
                     )
                 return
 
+            if not self._process.is_alive():
+                return
+
             # Drain one item (no ACK) to free queue space and unblock the
             # subprocess's put-retry → _drain_ctrl loop.
             try:
                 msg = self._prefetch.get(timeout=0.05)
-                if isinstance(msg, (_StopSentinel, _ErrorSentinel)):
+                if isinstance(msg, _StopSentinel) or (
+                    isinstance(msg, _ErrorSentinel) and msg.from_worker
+                ):
                     # Subprocess finished — wait for STATE_DICT response.
                     remaining = max(0.0, deadline - time.monotonic())
                     if self._main_conn.poll(remaining):
@@ -1003,7 +960,9 @@ class MTPPipeline:
                     return
             except _queue_mod.Empty:
                 pass
-            except QueueTransportError:
+            except (QueueTransportError, EOFError, OSError):
+                # A failed child can exit before a shared tensor's handles
+                # are rebuilt. Preserve the original iteration error.
                 return
             except QueueFeederError as exc:
                 # Raising would escape generator teardown into user code —
