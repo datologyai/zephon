@@ -106,8 +106,19 @@ class ShardCatalogHandle:
     def ensure_attached(self, directory: Path | None = None) -> ShardCatalog:
         """Finalize (idempotent: build-or-load once) and attach in one step."""
         directory = directory if directory is not None else _catalog_dir()
-        finalize(self, directory)
-        return attach(self, directory)
+        catalog = self.attach_locally(directory)
+        if catalog is not None:
+            return catalog
+        fp = _ensure_catalog_file(self.dataset, directory, expected_fp=self.fingerprint)
+        path = _schema_dir(directory) / fp
+        try:
+            catalog = _load_and_register(fp, path)
+        except FileNotFoundError:
+            # An eviction can land between publishing the file and opening its mmap.
+            _ensure_catalog_file(self.dataset, directory, expected_fp=fp)
+            catalog = _load_and_register(fp, path)
+        self.fingerprint = fp
+        return catalog
 
 
 def _fs_type(path: Path) -> str | None:
@@ -348,14 +359,9 @@ def _load_and_register(fp: str, path: Path) -> ShardCatalog:
 
 def finalize(handle: ShardCatalogHandle, directory: Path | None = None) -> str:
     """Build-or-load the catalog under the per-source lock; bake the fingerprint."""
-    directory = directory if directory is not None else _catalog_dir()
-    if handle.fingerprint is not None:
-        attach(handle, directory)
-        return handle.fingerprint
-    fp = _ensure_catalog_file(handle.dataset, directory)
-    _load_and_register(fp, _schema_dir(directory) / fp)
-    handle.fingerprint = fp
-    return fp
+    handle.ensure_attached(directory)
+    assert handle.fingerprint is not None
+    return handle.fingerprint
 
 
 def attach(handle: ShardCatalogHandle, directory: Path | None = None) -> ShardCatalog:
@@ -367,13 +373,7 @@ def attach(handle: ShardCatalogHandle, directory: Path | None = None) -> ShardCa
             "Dataset was pickled before finalize() baked it — the Engine "
             "finalizes at construction; call finalize() first."
         )
-    directory = directory if directory is not None else _catalog_dir()
-    catalog = handle.attach_locally(directory)
-    if catalog is not None:
-        return catalog
-    # Cross-node miss: rebuild from source, serialized with finalize().
-    fp = _ensure_catalog_file(handle.dataset, directory, expected_fp=handle.fingerprint)
-    return _load_and_register(fp, _schema_dir(directory) / fp)
+    return handle.ensure_attached(directory)
 
 
 def clear_registry() -> None:
