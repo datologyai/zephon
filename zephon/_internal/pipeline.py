@@ -13,10 +13,13 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Concatenate,
     Generator,
+    Generic,
     Iterator,
     Literal,
     Optional,
+    ParamSpec,
     Protocol,
     TypeAlias,
     TypeVar,
@@ -34,6 +37,13 @@ from zephon._internal.coordination import CheckpointCoordinator, make_coordinato
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split
+from zephon._internal.notify import (
+    _apply_notify_args,
+    _extract_notify_args,
+    _notify_item,
+    is_sentinel,
+    is_tombstone,
+)
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
@@ -76,11 +86,18 @@ from zephon.work.token_estimation import _PreTokenizeReplay, _UnreplayableOp
 _S = TypeVar("_S")
 
 _OpT = TypeVar("_OpT")
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+def _raw_item(item: StreamItem) -> StreamItem:
+    return item
 
 
 # ---------- Private protocol fallbacks (non-public => no D101) ----------
-class _IterableDatasetProto(Protocol):
-    def __iter__(self) -> Iterator[Any]: ...
+class _IterableDatasetProto(Protocol[_T_co]):
+    def __iter__(self) -> Iterator[_T_co]: ...
 
 
 class _DatasetProto(Protocol):
@@ -93,34 +110,39 @@ if TYPE_CHECKING:
     from torch.utils.data import Dataset as _TorchDataset
     from torch.utils.data import IterableDataset as _TorchIterableDataset
 
-    _TorchIterableDatasetType: TypeAlias = _TorchIterableDataset[Any]
+    _TorchIterableDatasetType: TypeAlias = _TorchIterableDataset[_T]
     _TorchDatasetType: TypeAlias = _TorchDataset[Any]
 
     from zephon.validation import ValidationReport
 else:
-    _TorchIterableDatasetType: TypeAlias = _IterableDatasetProto
+    _TorchIterableDatasetType: TypeAlias = _IterableDatasetProto[_T]
     _TorchDatasetType: TypeAlias = _DatasetProto
 
 # ---------- Runtime base (used for inheritance / isinstance) ----------
 if TYPE_CHECKING:
-    _RTIterableDatasetBase = _TorchIterableDataset[Any]
+    _RTIterableDatasetBase = _TorchIterableDataset
 else:
     try:
         from torch.utils.data import IterableDataset as _RTIterableDatasetBase
     except Exception:
-        _RTIterableDatasetBase = object
+
+        class _RTIterableDatasetBase(Generic[_T]):
+            pass
 
 
-class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
+class _TorchPipelineIterableDataset(_RTIterableDatasetBase[_T]):
     """Adapter that just yields from the Zephon Pipeline; no sharding here."""
 
-    def __init__(self, pipeline: "Pipeline", *, stateful: bool = False) -> None:
+    def __init__(
+        self, pipeline: "Pipeline", source: Iterable[_T], *, stateful: bool = False
+    ) -> None:
         self._pipeline = pipeline
+        self._source = source
         self._stateful = stateful
         # Only used when stateful=True.
         self._pending_ckpt: dict[str, Any] | None = None
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[_T]:
         # Defer engine construction & (if stateful) applying checkpoint until we’re in the worker.
         if self._stateful and self._pending_ckpt is not None:
             # restore() will internally _ensure() and apply the checkpoint.
@@ -133,7 +155,7 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
             )
 
         # Worker partitioning handled by Engine/WorkSource internally.
-        yield from self._pipeline
+        yield from self._source
 
     def state_dict(self) -> dict[str, Any]:
         if not self._stateful:
@@ -182,8 +204,6 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
 
 class Pipeline(_RecordOps):
     """Fluent builder that compiles user ops into an executable pipeline."""
-
-    _collate_fn: Callable[[SampleBatch], Any] | None = None
 
     def __init__(self, work_source: WorkSource) -> None:
         self.ws = work_source
@@ -811,16 +831,26 @@ class Pipeline(_RecordOps):
         self._attach("batch", op, placement=placement, parallelism=None)
         return self
 
+    @overload
+    def collate(self, **kwargs: object) -> "CollatedPipeline[dict[str, Any]]": ...
+
+    @overload
+    def collate(
+        self, fn: Callable[Concatenate[SampleBatch, _P], _T], /, **kwargs: object
+    ) -> "CollatedPipeline[_T]": ...
+
     def collate(
         self,
-        fn: Callable[..., Any] = SampleBatch.to_training,
+        fn: Callable[..., _T | dict[str, Any]] = SampleBatch.to_training,
         /,
-        **kwargs: Any,
-    ) -> "Pipeline":
+        **kwargs: object,
+    ) -> "CollatedPipeline[_T | dict[str, Any]]":
         """Yield one consumer value per batch, in stream order.
 
-        Call after batching and any batch transforms, before iteration. By
+        Call after batching and any batch transforms. By
         default, keyword arguments go directly to SampleBatch.to_training().
+        Iterate the returned handle for converted values. The original pipeline
+        still yields raw items. Views share the graph, options and checkpoint state.
         A custom callable receives the original SampleBatch and those keywords.
         It must be deterministic for replay and leave the source records intact.
 
@@ -828,35 +858,13 @@ class Pipeline(_RecordOps):
         must serialize with the pipeline and its CPU results must support IPC.
         Inline iteration calls it in the consumer. Prefetched batches can be
         collated again after restore; keep external side effects out of fn.
+        Inline conversion raises the original exception. MTP reports the remote
+        traceback in a RuntimeError when iteration reaches the failing batch.
 
         Example:
             >>> pipeline.batch(8).collate(return_labels=True)
         """
-        if self._iterating or self._sp is not None:
-            raise RuntimeError("Configure collate() before starting iteration")
-        if self._collate_fn is not None:
-            raise ValueError("collate() can only be called once per pipeline")
-        if self._find_op(Batch) is None:
-            raise ValueError("collate() requires a preceding batch() operator")
-        collator = partial(fn, **kwargs)
-        # Catch misspelled keywords before starting workers. Some extension
-        # callables do not expose a signature and validate their own arguments.
-        try:
-            signature = inspect.signature(fn, follow_wrapped=False)
-        except (TypeError, ValueError):
-            pass
-        else:
-            signature.bind(object(), **kwargs)
-        self._collate_fn = collator
-        return self
-
-    def _collate_batch(self, item: StreamItem) -> Any:
-        if not isinstance(item, SampleBatch):
-            raise TypeError(
-                "collate() requires the pipeline to emit SampleBatch objects"
-            )
-        assert self._collate_fn is not None
-        return self._collate_fn(item)
+        return CollatedPipeline(self, fn, **kwargs)
 
     def _resolve_pack_groups(
         self,
@@ -1191,10 +1199,6 @@ class Pipeline(_RecordOps):
 
     def _invalidate_plan(self) -> None:
         """Invalidate cached plan and derived state when the graph is mutated."""
-        if self._collate_fn is not None:
-            raise ValueError(
-                "collate() is terminal; finish configuring the graph before calling it"
-            )
         self._plan = None
         self._runtime_spec = None
         self._validated = False
@@ -1324,14 +1328,19 @@ class Pipeline(_RecordOps):
             mp_context=self._options.mp_context,
         )
 
-    def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
+    def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType[Any]:
+        return self._torch_dataset(self, stateful)
+
+    def _torch_dataset(
+        self, source: Iterable[_T], stateful: bool
+    ) -> _TorchIterableDatasetType[_T]:
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")
         # Restores are applied in workers, so the driver cannot know one is
         # coming: a resume discards these ratios, costing one wasted census
         # on cold nodes (warm nodes hit the prime cache).
         self._prime_worksource()
-        return _TorchPipelineIterableDataset(self, stateful=stateful)
+        return _TorchPipelineIterableDataset(self, source, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
         if not self.is_indexable:
@@ -1457,7 +1466,10 @@ class Pipeline(_RecordOps):
             raise _ValidationError(report)
         self._validated = True
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[StreamItem]:
+        return self._iterate(_raw_item)
+
+    def _iterate(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         if self._iterating:
             raise RuntimeError(
                 "Pipeline is already being iterated. "
@@ -1467,7 +1479,7 @@ class Pipeline(_RecordOps):
         # after the first next().
         self._run_auto_validation()
         self._prime_worksource()
-        iterator = self._iter_body()
+        iterator = self._iter_body(convert)
         self._iterators.add(iterator)
         return iterator
 
@@ -1490,7 +1502,12 @@ class Pipeline(_RecordOps):
         if error is not None:
             raise error
 
-    def _iter_body(self) -> Generator[Any, None, None]:
+    def _iter_body(
+        self, convert: Callable[[StreamItem], _T]
+    ) -> Generator[_T, None, None]:
+        # Two handles can obtain iterators before either generator starts.
+        if self._iterating:
+            raise RuntimeError("Pipeline is already being iterated.")
         try:
             self._iterating = True
             if self._options.mtp_mode:
@@ -1507,11 +1524,11 @@ class Pipeline(_RecordOps):
                         RuntimeWarning,
                         stacklevel=2,
                     )
-                    yield from self._iter_inline()
+                    yield from self._iter_inline(convert)
                 else:
-                    yield from self._iter_mtp()
+                    yield from self._iter_mtp(convert)
             else:
-                yield from self._iter_inline()
+                yield from self._iter_inline(convert)
         finally:
             self._iterating = False
 
@@ -1538,7 +1555,7 @@ class Pipeline(_RecordOps):
             iterator = buffered_iterable(iterator, final_prefetch, on_stop=engine.close)
         return engine, iterator, use_monotone
 
-    def _iter_inline(self) -> Iterator[Any]:
+    def _iter_inline(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         """Run the engine in the current process."""
         # GC freezing affects the whole interpreter, so inline mode defaults off.
         # This also applies to daemon workers falling back from MTP.
@@ -1551,13 +1568,13 @@ class Pipeline(_RecordOps):
             self._mtp_started = False
             engine, iterator, _ = self._build_raw_iter(restore_ckpt=ckpt)
             try:
-                yield from self._yield_while_notifying(iterator)
+                yield from self._yield_while_notifying(iterator, convert)
             finally:
                 engine.close()
         finally:
             freezer.close()
 
-    def _iter_mtp(self) -> Iterator[Any]:
+    def _iter_mtp(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         """MTP iteration path — Engine runs in a child process."""
         from zephon._internal.mtp import MTPPipeline
 
@@ -1571,6 +1588,7 @@ class Pipeline(_RecordOps):
             self._engine = None
         sp = MTPPipeline(
             self,
+            convert,
             buffer_size=resolve_mtp_buffer(self._options),
             buffer_bytes=self._options.mtp_buffer_bytes,
             transport=self._options.ipc_transport,
@@ -1620,30 +1638,25 @@ class Pipeline(_RecordOps):
                 sp.close()
                 self._sp = None
 
-    def _yield_while_notifying(self, source: Iterable[StreamItem]) -> Iterator[Any]:
-        """Convert data before committing its delivery; controls stay internal."""
-        from zephon._internal.notify import (
-            _apply_notify_args,
-            _extract_notify_args,
-            _notify_item,
-            is_sentinel,
-            is_tombstone,
-        )
-
+    def _yield_while_notifying(
+        self, source: Iterable[StreamItem], convert: Callable[[StreamItem], _T]
+    ) -> Iterator[_T]:
+        """Yield converted values and checkpoint only successful deliveries."""
         engine = self._engine
         assert engine is not None
         assert self._plan is not None
         use_monotone = self._plan.preserves_cursor_order
         for item in source:
             if is_sentinel(item):
+                # Only tombstones carry real offsets. Flush and EOD have dummy cursors.
                 if is_tombstone(item):
                     _notify_item(engine, item, use_monotone)
                 continue
+            # Capture progress from the raw item and commit it once conversion succeeds.
             notify = _extract_notify_args(item, use_monotone)
-            if self._collate_fn is not None:
-                item = self._collate_batch(item)
+            value = convert(item)
             _apply_notify_args(engine, notify)
-            yield item
+            yield value
 
         # After drain, flush cursor-pinned chunks.  During iteration,
         # notify() pins the record_cursor's chunk to keep it in inflight
@@ -1937,4 +1950,71 @@ class Pipeline(_RecordOps):
         # pickled state (set by __getstate__).  _pending_restore is kept.
 
 
-__all__ = ["Pipeline"]
+class CollatedPipeline(Generic[_T_co]):
+    """Terminal view of a batched pipeline yielding the collator's return type.
+
+    Use ``pipeline`` to inspect the shared graph, metrics and queue statistics.
+    Only one iterator can run on that pipeline at a time.
+    """
+
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        fn: Callable[Concatenate[SampleBatch, _P], _T_co],
+        /,
+        **kwargs: object,
+    ) -> None:
+        if pipeline._find_op(Batch) is None:
+            raise ValueError("collate() requires a preceding batch() operator")
+        # Catch misspelled keywords before starting workers. Some extension
+        # callables do not expose a signature and validate their own arguments.
+        try:
+            signature = inspect.signature(fn, follow_wrapped=False)
+        except (TypeError, ValueError):
+            pass
+        else:
+            signature.bind(object(), **kwargs)
+        self.pipeline: Pipeline = pipeline
+        self._collator = partial(fn, **kwargs)
+
+    def _convert(self, item: StreamItem) -> _T_co:
+        if not isinstance(item, SampleBatch):
+            raise TypeError(
+                "collate() requires the pipeline to emit SampleBatch objects"
+            )
+        return self._collator(item)
+
+    def __iter__(self) -> Iterator[_T_co]:
+        return self.pipeline._iterate(self._convert)
+
+    def options(self, **hints: Any) -> "CollatedPipeline[_T_co]":
+        """Configure the underlying pipeline and keep iterating collated values."""
+        self.pipeline.options(**hints)
+        return self
+
+    def to_torch_dataset(
+        self, stateful: bool = True
+    ) -> _TorchIterableDatasetType[_T_co]:
+        """Expose collated values through the pipeline's Torch dataset adapter."""
+        return self.pipeline._torch_dataset(self, stateful)
+
+    @overload
+    def checkpoint(self, *, as_bytes: Literal[False] = False) -> dict[str, Any]: ...
+
+    @overload
+    def checkpoint(self, *, as_bytes: Literal[True]) -> bytes: ...
+
+    def checkpoint(self, *, as_bytes: bool = False) -> dict[str, Any] | bytes:
+        """Capture the underlying pipeline's delivered progress."""
+        return self.pipeline.checkpoint(as_bytes=as_bytes)
+
+    def restore(self, ckpt: dict[str, Any] | bytes) -> None:
+        """Restore the underlying pipeline's progress before the next iteration."""
+        self.pipeline.restore(ckpt)
+
+    def close(self) -> None:
+        """Close the underlying pipeline's active iterator and runtime."""
+        self.pipeline.close()
+
+
+__all__ = ["CollatedPipeline", "Pipeline"]

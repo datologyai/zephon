@@ -1014,7 +1014,7 @@ def test_mtp_passes_gc_freeze_policy_to_child(
     monkeypatch.setattr(mtp, "Finalize", mock.Mock())
     monkeypatch.setattr(mtp.threading, "Thread", mock.Mock())
     monkeypatch.setattr(cloudpickle, "dumps", lambda _pipeline: b"pipeline")
-    MTPPipeline(_mk_pipe(gc_freeze=option))
+    MTPPipeline(_mk_pipe(gc_freeze=option), lambda item: item)
     assert ctx.Process.call_args.kwargs["kwargs"] == {"gc_freeze": option is not False}
 
 
@@ -1059,11 +1059,11 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
             raise RuntimeError("build")
         return engine, iterate(), True
 
-    def deserialize(_data: bytes) -> mock.Mock:
+    def deserialize(_data: bytes) -> tuple[mock.Mock, mock.Mock]:
         events.append("deserialize")
         if failure == "deserialize":
             raise RuntimeError("deserialize")
-        return mock.Mock(_build_raw_iter=build)
+        return mock.Mock(_build_raw_iter=build), mock.Mock()
 
     monkeypatch.setattr(cloudpickle, "loads", deserialize)
     output = mock.Mock()

@@ -232,7 +232,7 @@ def test_controls_do_not_notify_delivery_or_escape_the_tail(use_monotone: bool) 
             )
         yield record
 
-    iterator = pipe._yield_while_notifying(source())
+    iterator = pipe._yield_while_notifying(source(), pipeline_module._raw_item)
     try:
         assert next(iterator) is record
         engine.record_delivery.assert_called_once_with(0)
@@ -275,15 +275,17 @@ def test_inline_gc_freeze_policy_and_close(
 
     engine.close.side_effect = gc_freeze_guard.return_value.close.assert_not_called
     monkeypatch.setattr(pipe, "_build_raw_iter", build)
-    monkeypatch.setattr(pipe, "_yield_while_notifying", lambda iterator: iterator)
+    monkeypatch.setattr(
+        pipe, "_yield_while_notifying", lambda iterator, convert: iterator
+    )
     if daemon_fallback:
         monkeypatch.setattr(
             multiprocessing, "current_process", lambda: Mock(daemon=True)
         )
         with pytest.warns(RuntimeWarning, match="Falling back"):
-            assert list(pipe._iter_body()) == [1, 2]
+            assert list(pipe._iter_body(pipeline_module._raw_item)) == [1, 2]
     else:
-        assert list(pipe._iter_inline()) == [1, 2]
+        assert list(pipe._iter_inline(pipeline_module._raw_item)) == [1, 2]
     engine.close.assert_called_once_with()
     gc_freeze_guard.return_value.close.assert_called_once_with()
 
@@ -297,7 +299,7 @@ def test_inline_releases_gc_freeze_when_engine_construction_fails(
         pipe, "_build_raw_iter", Mock(side_effect=RuntimeError("build"))
     )
     with pytest.raises(RuntimeError, match="build"):
-        next(pipe._iter_inline())
+        next(pipe._iter_inline(pipeline_module._raw_item))
     gc_freeze_guard.assert_called_once_with(True)
     gc_freeze_guard.return_value.close.assert_called_once_with()
 
@@ -321,7 +323,7 @@ def test_mtp_cleanup_captures_local_progress(
     child.checkpoint.return_value = terminal_state
     monkeypatch.setattr("zephon._internal.mtp.MTPPipeline", Mock(return_value=child))
 
-    iterator = pipe._iter_mtp()
+    iterator = pipe._iter_mtp(pipeline_module._raw_item)
     assert next(iterator) == 1
     if termination == "failed":
         with pytest.raises(RuntimeError, match="source failed"):
@@ -402,7 +404,7 @@ def test_mtp_without_final_snapshot_requires_checkpoint_before_exhaustion(
         pipe, "_ensure", Mock(side_effect=AssertionError("fresh engine"))
     )
 
-    iterator = pipe._iter_mtp()
+    iterator = pipe._iter_mtp(pipeline_module._raw_item)
     assert next(iterator) == 1
     assert pipe.checkpoint() == {"live": True}
     assert list(iterator) == []
@@ -446,7 +448,7 @@ def test_inline_checkpoint_after_exhaustion_ignores_mtp_auto_checkpoint(
     )
     monkeypatch.setattr(pipe, "_yield_while_notifying", Mock(return_value=iter([1])))
 
-    assert list(pipe._iter_inline()) == [1]
+    assert list(pipe._iter_inline(pipeline_module._raw_item)) == [1]
     assert pipe.checkpoint() == {"final": True}
     engine.close.assert_called_once_with()
 
@@ -649,16 +651,15 @@ def test_branch_invalidates_the_cached_plan() -> None:
     assert pipe._plan is None
 
 
-def test_collate_requires_batch_and_is_terminal() -> None:
+def test_collate_checks_batch_and_keywords_without_mutating_the_builder() -> None:
     pipe = Pipeline(FakeIndexableWorkSource(make_inmem_dataset("tiny", [{"x": 1}])))
     with pytest.raises(ValueError, match="preceding batch"):
         pipe.collate()
     pipe.batch(2).map_batch(lambda batch: batch)
     with pytest.raises(TypeError, match="return_lables"):
         pipe.collate(return_lables=True)
-    pipe.collate()
-    with pytest.raises(ValueError, match="only be called once"):
-        pipe.collate()
-    with pytest.raises(ValueError, match="terminal"):
-        pipe.map_batch(lambda batch: batch)
-    assert pipe.options(mtp_prefetch=1) is pipe
+    training = pipe.collate()
+    lengths = pipe.collate(lambda batch: len(batch.records))
+    assert training.pipeline is lengths.pipeline is pipe
+    assert lengths.options(mtp_prefetch=1) is lengths
+    assert pipe.map_batch(lambda batch: batch) is pipe

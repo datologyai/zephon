@@ -25,21 +25,18 @@ in order to return incomplete batches as well. Note that in a `Pipeline` that us
 this includes a short batch at each flush — not just at the end of the run. With the
 default `drop_last=True` setting, flushes never produce short batches.
 
-**Collating before delivery.** End a batched pipeline with `collate()` to yield
-the result of `SampleBatch.to_training()` directly. Pass its usual keyword
-arguments to configure the training fields:
+**Collating during pipeline execution.** With MTP, the engine process converts
+each batch before sending it to the training loop. Conversion can overlap training
+on the previous batch. Inline execution converts batches in the consuming process.
+
+Call `collate(**kwargs)` to use `SampleBatch.to_training()` with its usual keyword
+arguments, or `collate(fn, **kwargs)` to call `fn(batch, **kwargs)` on each
+delivered batch. Iterate the returned handle to receive the converted values.
 
 ```python
 for inputs in pipeline.batch(8).collate(return_labels=True, return_padding_mask=True):
     train_step(inputs["input_ids"], inputs["labels"])
 ```
-
-For a custom batch representation, use `collate(fn, **kwargs)`. Zephon calls
-`fn(batch, **kwargs)` for each delivered batch, including short batches when
-enabled. With MTP, the engine process converts batches before sending results
-to the consumer. Inline execution converts them in the consuming process.
-Use a deterministic CPU callable whose results can cross the process boundary.
-Prefetched batches can be converted again after a checkpoint restore.
 
 **From a packed record to a training batch.** Here is what the `to_training()` method
 produces from a single packed record that contains two (extremely) short documents, `A`

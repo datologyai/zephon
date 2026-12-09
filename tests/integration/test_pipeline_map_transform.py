@@ -486,10 +486,35 @@ def test_training_collation_matches_manual_conversion(context: str | None) -> No
     assert list(_token_batches(context).collate(**options)) == expected
 
 
+@pytest.mark.parametrize("context", [None, "spawn"])
+def test_collation_keeps_raw_iterator_and_shares_runtime(context: str | None) -> None:
+    raw = _token_batches(context)
+    ready = raw.collate(lambda batch: len(batch.records)).options(mtp_prefetch=1)
+    raw_iterator = iter(raw)
+    collated_iterator = iter(ready)
+    try:
+        assert isinstance(next(raw_iterator), SampleBatch)
+        checkpoint = ready.checkpoint(as_bytes=True)
+        with pytest.raises(RuntimeError, match="already being iterated"):
+            next(collated_iterator)
+    finally:
+        ready.close()
+
+    ready.restore(checkpoint)
+    assert list(ready) == [2, 2, 2, 1]
+
+
 @pytest.mark.parametrize("context", [None, *multiprocessing.get_all_start_methods()])
-def test_collation_failure_preserves_delivered_prefix(context: str | None) -> None:
+def test_collation_failure_preserves_delivered_prefix(
+    context: str | None, tmp_path: Path
+) -> None:
+    attempts = tmp_path / "collation-attempts.txt"
+
     def convert(batch: SampleBatch, *, fail_at: int | None) -> tuple[int, list[int]]:
         values = [record.payload["ids"][0] for record in batch.records]
+        if fail_at is not None:
+            with attempts.open("a") as f:
+                print(values[0], file=f)
         if fail_at in values:
             raise ValueError("bad training batch")
         return os.getpid(), values
@@ -511,6 +536,7 @@ def test_collation_failure_preserves_delivered_prefix(context: str | None) -> No
         checkpoint = failing.checkpoint()
     finally:
         failing.close()
+    assert attempts.read_text().splitlines() == [str(batch[0]) for batch in batches[:2]]
     resumed = _token_batches(context).collate(convert, fail_at=None)
     resumed.restore(checkpoint)
     assert [values for _, values in resumed] == batches[1:]
@@ -534,7 +560,7 @@ def test_collation_delivers_control_looking_values(context: str | None) -> None:
 def test_default_collation_delivers_training_tensors_from_engine() -> None:
     torch = pytest.importorskip("torch")
     expected = [batch.to_training()["input_ids"] for batch in _token_batches(None)]
-    actual = list(_token_batches("spawn").collate())
+    actual = list(_token_batches("spawn").collate().to_torch_dataset(stateful=False))
     assert len(actual) == len(expected)
     for mapping, inputs in zip(actual, expected):
         torch.testing.assert_close(mapping["input_ids"], inputs)

@@ -13,7 +13,7 @@ Protocol overview::
     [Subprocess]                              [Main Process]
     extract NotifyArgs into pending[seq]
     collate visible data if configured
-    data_q.put((value, seq, hidden))  ──────> pop message
+    data_q.put((value, seq)) or put(seq) ────> pop message
                                              ctrl_conn.send((_ACK, seq))
     apply pending.pop(seq) on ACK     <────── yield visible value
 
@@ -71,7 +71,15 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import Any, Iterator, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Generic,
+    Iterator,
+    TypeVar,
+    cast,
+)
 
 from zephon._internal.notify import (
     NotifyArgs,
@@ -90,6 +98,12 @@ from zephon._internal.utils.ipc import (
 from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
+from zephon.types import StreamItem
+
+if TYPE_CHECKING:
+    from zephon._internal.pipeline import Pipeline
+
+_T = TypeVar("_T")
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -255,8 +269,7 @@ class _Prefetcher:
             msg = self._buf.popleft()
             self._not_full.notify()
         # The drain thread stores exceptions it hit as buffer entries so they
-        # surface here in arrival order.  Genuine data messages are (value, seq, hidden)
-        # tuples or sentinel objects, so this check cannot misfire on data.
+        # surface here in arrival order. User values always travel inside tuples.
         if isinstance(msg, BaseException):
             raise msg
         return msg
@@ -315,7 +328,7 @@ def _mtp_worker(
         # Freeze before deserialization so the new engine and its buffers
         # remain outside the frozen generation.
         freezer = GCFreeze(gc_freeze)
-        pipeline = cloudpickle.loads(pipeline_bytes)
+        pipeline, convert = cloudpickle.loads(pipeline_bytes)
         # We cannot iterate the pipeline directly (``for item in pipeline``)
         # because (a) with mtp_mode=True the pipeline's __iter__ would
         # recursively spawn another MTP subprocess, and (b) the inline path
@@ -334,7 +347,7 @@ def _mtp_worker(
         pending: dict[int, NotifyArgs] = {}
         seq = 0
 
-        terminal: _StopSentinel | _ErrorSentinel = _StopSentinel()
+        failure: _ErrorSentinel | None = None
         shutdown = False
         for item in iterator:
             # Extract lightweight notify args now (before the item leaves
@@ -343,27 +356,26 @@ def _mtp_worker(
             # notification ordering.
             # Flush and EOD have dummy cursors. Omit them from pending so their
             # ACKs cannot report false progress to the engine.
-            hidden = True
+            # Internal controls need an ordered ACK; their payload stays in the child.
+            message = seq
             if should_notify(item):
                 notify = _extract_notify_args(item, use_monotone)
+                if notify.delivered:
+                    try:
+                        message = (convert(item), seq)
+                    except Exception:
+                        # Stop producing immediately. Earlier values can still be
+                        # received and checkpointed before the consumer sees the error.
+                        failure = _ErrorSentinel(
+                            tb=f"collate() failed at sequence {seq}:\n{traceback.format_exc()}"
+                        )
+                        break
                 pending[seq] = notify
-                hidden = not notify.delivered
-            if pipeline._collate_fn is not None and not hidden:
-                try:
-                    item = pipeline._collate_batch(item)
-                except Exception:
-                    # Service ACKs and checkpoints for earlier queued outputs,
-                    # including tensors whose IPC storage still lives here.
-                    del pending[seq]
-                    terminal = _ErrorSentinel(
-                        tb=f"collate() failed at sequence {seq}:\n{traceback.format_exc()}"
-                    )
-                    break
 
             # Put item on queue, draining ctrl while waiting if queue is full
             while True:
                 try:
-                    data_q.put((item, seq, hidden), timeout=0.05)
+                    data_q.put(message, timeout=0.05)
                     break
                 except _queue_mod.Full:
                     if _drain_ctrl(ctrl_conn, pending, engine):
@@ -382,6 +394,7 @@ def _mtp_worker(
             # Send the ordered end-of-stream or conversion error.
             # Use timeout+drain like the item put loop: the main process may
             # not have consumed all items yet, so the queue could be full.
+            terminal = failure if failure is not None else _StopSentinel()
             sentinel_sent = False
             while not sentinel_sent:
                 try:
@@ -548,12 +561,12 @@ def _shutdown_process(
 # ---------------------------------------------------------------------------
 
 
-class MTPPipeline:
+class MTPPipeline(Generic[_T]):
     """Main-process handle managing the MTP worker subprocess and IPC.
 
     Usage::
 
-        sp = MTPPipeline(pipeline, restore_ckpt=None)
+        sp = MTPPipeline(pipeline, convert, restore_ckpt=None)
         for item in sp:
             train(item)
         sp.close()
@@ -569,7 +582,8 @@ class MTPPipeline:
 
     def __init__(
         self,
-        pipeline: Any,
+        pipeline: Pipeline,
+        convert: Callable[[StreamItem], _T],
         *,
         buffer_size: int = 16,
         buffer_bytes: int = DEFAULT_MTP_BUFFER_BYTES,
@@ -579,6 +593,7 @@ class MTPPipeline:
     ) -> None:
         import cloudpickle
 
+        pipeline_bytes = cloudpickle.dumps((pipeline, convert))
         self._buffer_size = buffer_size
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
@@ -609,8 +624,6 @@ class MTPPipeline:
         self._inflight_shm: ctypes.Array[ctypes.c_int] = ctx.RawArray(
             ctypes.c_int, self._INFLIGHT_SHM_LANES
         )
-
-        pipeline_bytes = cloudpickle.dumps(pipeline)
 
         self._process = cast(Any, ctx).Process(
             target=_mtp_worker,
@@ -702,7 +715,7 @@ class MTPPipeline:
         prefetch.stop()
         _shutdown_process(process, main_conn, data_q)
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[_T]:
         """Yield items from the prefetch buffer, ACKing each on dequeue.
 
         ACKs are sent here — not in the prefetch thread — so an item is
@@ -713,7 +726,9 @@ class MTPPipeline:
             # instead of blocking forever.
             while True:
                 try:
-                    msg = self._prefetch.get(timeout=5.0)
+                    msg: tuple[_T, int] | int | _StopSentinel | _ErrorSentinel = (
+                        self._prefetch.get(timeout=5.0)
+                    )
                     break
                 except _queue_mod.Empty:
                     if not self._process.is_alive():
@@ -730,19 +745,18 @@ class MTPPipeline:
                         f"(pid {self._process.pid}, exit code {self._process.exitcode})"
                     ) from exc
 
-            if isinstance(msg, _StopSentinel):
+            if isinstance(msg, tuple):
+                value, seq = msg
+                self._main_conn.send((_ACK, seq))
+                yield value
+            elif isinstance(msg, int):
+                # Control record: acknowledge its sequence without yielding a value.
+                self._main_conn.send((_ACK, msg))
+            else:
                 self._exhausted = True
+                if isinstance(msg, _ErrorSentinel):
+                    raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
                 return
-
-            if isinstance(msg, _ErrorSentinel):
-                self._exhausted = True
-                raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
-
-            item, seq, hidden = msg
-            # ACK immediately on dequeue — seq number only, no payload
-            self._main_conn.send((_ACK, seq))
-            if not hidden:
-                yield item
 
     def queue_stats(self) -> MTPQueueStats:
         """Sample the hand-off queue occupancy."""

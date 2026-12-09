@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+from typing_extensions import assert_type
 
 from zephon import (
     Dataset,
@@ -41,7 +42,7 @@ from zephon.ops import (
     StageInfo,
 )
 from zephon.options import IpcTransport, RuntimeOptions
-from zephon.types import SampleBatch, SampleId, SampleNumeric, SamplePayload
+from zephon.types import SampleBatch, SampleId, SampleNumeric, SamplePayload, StreamItem
 from zephon.validation import ValidationReport
 
 
@@ -212,3 +213,15 @@ def chat_document_tokens(pipe: Pipeline) -> Pipeline:
         eos_token_id=2,
         supervise_assistant_header=True,
     )
+
+
+def collation_output_types(pipe: Pipeline) -> None:
+    def prepare(batch: SampleBatch, *, limit: int) -> tuple[int, ...]:
+        return tuple(batch.lane_ids[:limit])
+
+    raw = pipe.batch(4)
+    assert_type(next(iter(raw.collate(return_labels=True))), dict[str, Any])
+    ready = raw.collate(prepare, limit=2).options(mtp_mode=True)
+    assert_type(next(iter(raw)), StreamItem)
+    assert_type(next(iter(ready)), tuple[int, ...])
+    assert_type(next(iter(ready.to_torch_dataset())), tuple[int, ...])
