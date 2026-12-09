@@ -2,6 +2,7 @@
 
 import multiprocessing as mp
 import os
+import warnings
 from types import SimpleNamespace
 from unittest import mock
 
@@ -49,10 +50,12 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     monkeypatch.setattr(fork_safety.ctypes, "CDLL", lookup)
     fork_safety._resident_cuda_driver.cache_clear()
     try:
-        fork_safety.check_before_start(fork, mtp=True)  # no driver loaded
-        fork_safety.check_before_start(fork, mtp=True)  # driver loaded, before cuInit
-        with pytest.raises(RuntimeError, match="trainer initialized.*mtp_mp_context"):
-            fork_safety.check_before_start(fork, mtp=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            fork_safety.check_before_start(fork)  # no driver loaded
+            fork_safety.check_before_start(fork)  # driver loaded, before cuInit
+        with pytest.warns(RuntimeWarning, match="forking after CUDA initialization"):
+            fork_safety.check_before_start(fork)
         assert lookup.call_args_list == [
             mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
             mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
@@ -61,17 +64,15 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
         fork_safety._resident_cuda_driver.cache_clear()
 
 
-@pytest.mark.parametrize(
-    "method, mtp", [("spawn", True), ("forkserver", True), ("fork", False)]
-)
-def test_cuda_probe_only_runs_for_mtp_fork(
-    monkeypatch: pytest.MonkeyPatch, method: str, mtp: bool
+@pytest.mark.parametrize("method", ["spawn", "forkserver"])
+def test_cuda_probe_only_runs_for_fork(
+    monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     if method not in mp.get_all_start_methods():
         pytest.skip(f"{method} unavailable")
     probe = mock.Mock()
     monkeypatch.setattr(fork_safety, "_cuda_driver_initialized", probe)
-    fork_safety.check_before_start(mp.get_context(method), mtp=mtp)
+    fork_safety.check_before_start(mp.get_context(method))
     probe.assert_not_called()
 
 

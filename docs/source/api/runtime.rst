@@ -12,7 +12,7 @@ Runtime options
 Set ``mp_context`` to choose the start method for operator workers and token
 calibration. MTP inherits this setting by default. Set ``mtp_mp_context``
 to choose a different start method for the process that runs the pipeline.
-On Linux, MTP rejects ``fork`` if it detects that the trainer has initialized CUDA.
+On Linux, Zephon warns before forking if it detects that the parent process has initialized CUDA.
 
 .. automodule:: zephon.options
    :members:

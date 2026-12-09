@@ -1109,5 +1109,5 @@ def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
     with pytest.raises(RuntimeError, match="unsafe fork"):
         MTPPipeline(_mk_pipe(mp_context="spawn"))
     serialize.assert_called_once()
-    guard.assert_called_once_with(multiprocessing.get_context("spawn"), mtp=True)
+    guard.assert_called_once_with(multiprocessing.get_context("spawn"))
     queue_factory.assert_not_called()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import warnings
 from functools import cache
 from multiprocessing.context import BaseContext
 
@@ -33,7 +34,7 @@ def record_obstore_use() -> None:
 @cache
 def _resident_cuda_driver() -> ctypes.CDLL:
     # RTLD_NOLOAD only opens a resident driver. A failed lookup raises, so the
-    # cache retries if a framework loads CUDA between successive MTP starts.
+    # cache retries if a framework loads CUDA between successive forks.
     return ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
 
 
@@ -53,7 +54,7 @@ def _cuda_driver_initialized() -> bool:
         return False
 
 
-def check_before_start(ctx: BaseContext, *, mtp: bool = False) -> None:
+def check_before_start(ctx: BaseContext) -> None:
     if ctx.get_start_method() != "fork":
         return
     if _obstore_pid is not None:
@@ -62,8 +63,11 @@ def check_before_start(ctx: BaseContext, *, mtp: bool = False) -> None:
             "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
             "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
         )
-    if mtp and _cuda_driver_initialized():
-        raise RuntimeError(
-            "Cannot fork MTP after the trainer initialized the NVIDIA CUDA driver. "
-            "Set mtp_mp_context='spawn' or 'forkserver'."
+    if _cuda_driver_initialized():
+        # Use a shared warning location so the default filter warns once across worker starts.
+        warnings.warn(
+            "Zephon is forking after CUDA initialization. Keep CUDA calls out of the forked "
+            "Zephon process, or use 'spawn' or 'forkserver' if it needs CUDA.",
+            RuntimeWarning,
+            stacklevel=1,
         )

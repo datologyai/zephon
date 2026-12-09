@@ -578,7 +578,7 @@ class MTPPipeline:
         )
         # Serializing user objects can initialize native runtimes in the trainer.
         pipeline_bytes = cloudpickle.dumps(pipeline)
-        check_before_start(ctx, mtp=True)
+        check_before_start(ctx)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping

@@ -3,6 +3,7 @@
 import ctypes
 import multiprocessing as mp
 import sys
+import warnings
 from typing import Any
 
 import pytest
@@ -14,12 +15,12 @@ from zephon.work import StaticMixtureWorkSource
 pytestmark = pytest.mark.integration
 
 
-def _pipeline(n_rows: int = 8, **options: Any) -> Pipeline:
+def _pipeline(n_rows: int = 8, *, mtp_mode: bool = True, **options: Any) -> Pipeline:
     ds = Dataset.from_dict(
         "events", {0: InMemoryShard([{"id": i} for i in range(n_rows)])}
     )
     source = StaticMixtureWorkSource([ds], {"events": 1.0}, chunk_size=1)
-    return Pipeline(source).options(mtp_mode=True, max_workers=1, **options)
+    return Pipeline(source).options(mtp_mode=mtp_mode, max_workers=1, **options)
 
 
 @pytest.mark.parametrize("worker_ctx", ["fork", "forkserver"])
@@ -41,9 +42,13 @@ def _exercise_cuda_trainer() -> None:
     except OSError:
         raise SystemExit(_CUDA_UNAVAILABLE) from None
 
-    def run_pipeline(mtp_context: str) -> list[str]:
+    def run_pipeline(mtp_context: str | None) -> list[str]:
         pipe = _pipeline(
-            1, runner="process", mtp_mp_context=mtp_context, mp_context="fork"
+            1,
+            runner="process",
+            mtp_mode=mtp_context is not None,
+            mtp_mp_context=mtp_context,
+            mp_context="fork",
         )
         pipe.map_transform(lambda _: {"method": mp.get_start_method()})
         return [row.payload["method"] for row in pipe]
@@ -55,9 +60,15 @@ def _exercise_cuda_trainer() -> None:
     status = driver.cuInit(0)
     if status != 0:
         raise SystemExit(_CUDA_UNAVAILABLE)
-    with pytest.raises(RuntimeError, match="Cannot fork MTP.*CUDA driver"):
-        run_pipeline("fork")
-    assert run_pipeline("spawn") == ["fork"]
+    warning = "Zephon is forking after CUDA initialization"
+    # Both the MTP fork and a worker forked directly by the trainer can do CPU work.
+    for mtp_context in ("fork", None):
+        with pytest.warns(RuntimeWarning, match=warning):
+            assert run_pipeline(mtp_context) == ["fork"]
+    # The spawned MTP forks its workers from a fresh process.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=warning, category=RuntimeWarning)
+        assert run_pipeline("spawn") == ["fork"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux NVIDIA driver")
