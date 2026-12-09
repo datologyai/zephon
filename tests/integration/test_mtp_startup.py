@@ -3,7 +3,6 @@
 import ctypes
 import multiprocessing as mp
 import sys
-from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
 import pytest
@@ -32,12 +31,15 @@ def test_spawn_mtp_starts_operator_in_requested_context(worker_ctx: str) -> None
     assert [row.payload["method"] for row in pipe] == [worker_ctx]
 
 
-def _exercise_cuda_trainer() -> str | None:
+_CUDA_UNAVAILABLE = 77
+
+
+def _exercise_cuda_trainer() -> None:
     # Run in a fresh trainer so cuInit has no effect on other tests.
     try:
         driver = ctypes.CDLL("libcuda.so.1")
     except OSError:
-        return "NVIDIA driver unavailable"
+        raise SystemExit(_CUDA_UNAVAILABLE) from None
 
     def run_pipeline(mtp_context: str) -> list[str]:
         pipe = _pipeline(
@@ -48,20 +50,29 @@ def _exercise_cuda_trainer() -> str | None:
 
     status = driver.cuDeviceGetCount(ctypes.byref(ctypes.c_int()))
     if status != 3:  # CUDA_ERROR_NOT_INITIALIZED
-        return f"test requires a cold NVIDIA driver (cuDeviceGetCount returned {status})"
+        raise SystemExit(_CUDA_UNAVAILABLE)
     assert run_pipeline("fork") == ["fork"]
     status = driver.cuInit(0)
     if status != 0:
-        return f"cuInit unavailable (CUDA error {status})"
+        raise SystemExit(_CUDA_UNAVAILABLE)
     with pytest.raises(RuntimeError, match="Cannot fork MTP.*CUDA driver"):
         run_pipeline("fork")
     assert run_pipeline("spawn") == ["fork"]
-    return None
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux NVIDIA driver")
 def test_mtp_start_methods_in_cuda_trainer() -> None:
-    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
-        unavailable = pool.submit(_exercise_cuda_trainer).result(timeout=120)
-    if unavailable:
-        pytest.skip(unavailable)
+    trainer = mp.get_context("spawn").Process(target=_exercise_cuda_trainer)
+    trainer.start()
+    try:
+        trainer.join(timeout=120)
+        if trainer.exitcode == _CUDA_UNAVAILABLE:
+            pytest.skip("requires an uninitialized, usable NVIDIA driver")
+        assert trainer.exitcode == 0, (
+            f"CUDA trainer failed or timed out: {trainer.exitcode}"
+        )
+    finally:
+        if trainer.is_alive():
+            trainer.kill()
+        trainer.join()
+        trainer.close()

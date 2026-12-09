@@ -2,6 +2,7 @@
 
 import multiprocessing as mp
 import os
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -40,7 +41,8 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fork = mp.get_context("fork")
-    monkeypatch.setattr(fork_safety.sys, "platform", "linux")
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+    monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [3, 0]
     lookup = mock.Mock(side_effect=[OSError("driver not loaded"), driver])
@@ -79,7 +81,7 @@ def test_cuda_probe_only_runs_for_mtp_fork(
 def test_cuda_probe_ignores_unavailable_driver_state(
     monkeypatch: pytest.MonkeyPatch, outcome: int | Exception
 ) -> None:
-    monkeypatch.setattr(fork_safety.sys, "platform", "linux")
+    monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [outcome]
     monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lambda: driver)
