@@ -110,6 +110,11 @@ class CacheOptions:
     An explicit ``enabled=False`` takes precedence, including across option
     merges. Without a supplied root or enablement, caching stays disabled.
     Configure ``limit_bytes`` to bound disk usage; its default is unlimited.
+
+    ``shared_root`` names a directory that many nodes mount. Each node copies
+    a shard from there, and downloads it into there first when it is absent.
+    The directory must lie outside ``root``. Zephon never deletes from it: a
+    file's mtime is its last use, so expire files by age from outside.
     """
 
     enabled: bool = _option(False)
@@ -129,6 +134,7 @@ class CacheOptions:
     max_slack_bytes: int = _option(64 * 1024 * 1024)  # 64 MiB maximum slack
     # Keep shards across runs; reused only if the next run reads the same shards.
     persist_state: bool = _option(False)
+    shared_root: str | Path | None = _option(None)
     _provided_fields: frozenset[str] = field(
         init=False,
         repr=False,

@@ -101,6 +101,7 @@ _CACHE_FIELDS = (
     "open_retry_max_backoff",
     "min_slack_bytes",
     "max_slack_bytes",
+    "shared_root",
 )
 _PARQUET_RG_CACHE_FIELDS = (
     "enabled",
@@ -217,6 +218,7 @@ def _configured_cache(
         open_retry_max_backoff=3.0,
         min_slack_bytes=30,
         max_slack_bytes=40,
+        shared_root=tmp_path.with_name("shared"),
     )
 
 
@@ -232,9 +234,18 @@ def _configured_parquet_rg_cache(tmp_path) -> ParquetRGCacheOptions:
 def test_cache_options_from_any_and_merge(tmp_path) -> None:
     a = CacheOptions()
     assert a.enabled is False
+    assert a.shared_root is None
 
-    b = CacheOptions.from_any({"enabled": True, "root": tmp_path, "download_retry": 3})
+    b = CacheOptions.from_any(
+        {
+            "enabled": True,
+            "root": tmp_path,
+            "download_retry": 3,
+            "shared_root": "/mnt/shared",
+        }
+    )
     assert b.enabled is True
+    assert b.shared_root == "/mnt/shared"
     assert str(b.root) == str(tmp_path)
     assert b.download_retry == 3
 
@@ -245,6 +256,7 @@ def test_cache_options_from_any_and_merge(tmp_path) -> None:
 
     merged = a.merge(b)
     assert merged.enabled is True
+    assert merged.shared_root == "/mnt/shared"
     assert str(merged.root) == str(tmp_path)
 
     with pytest.raises(TypeError):

@@ -25,6 +25,7 @@ from zephon._internal.io.resolvers.cache.layout import (
 )
 from zephon._internal.io.storage import (
     LocalFSBackend,
+    ReadThroughStorageBackend,
     RouterStorageBackend,
     StorageBackend,
 )
@@ -33,7 +34,7 @@ from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardLocator
 from zephon._internal.utils.disk import check_cache_disk_space
 from zephon.io.dataset import Dataset
-from zephon.io.options import StoreOptions
+from zephon.io.options import CacheOptions, StoreOptions
 
 
 def _cross_check_counts(dataset: Dataset, catalog: ShardCatalog) -> None:
@@ -208,13 +209,34 @@ def _uses_shard_cache(catalog_set: CatalogSet | None, store_opts: StoreOptions) 
     )
 
 
+def _shared_root(cache: CacheOptions) -> Path | None:
+    if cache.shared_root is None:
+        return None
+    if not cache.enabled:
+        raise ValueError(
+            "cache.shared_root requires the shard cache; set cache.enabled=True."
+        )
+    shared = Path(cache.shared_root).expanduser().resolve()
+    root = Path(cache.root).expanduser().resolve()
+    # The shard cache wipes its root, and files under shared_root expire by age.
+    if shared.is_relative_to(root) or root.is_relative_to(shared):
+        raise ValueError(
+            f"cache.shared_root {str(shared)!r} and cache.root {str(root)!r} "
+            "must not contain each other."
+        )
+    return shared
+
+
 def _default_storage(
     catalog_set: CatalogSet | None, store_opts: StoreOptions
 ) -> StorageBackend:
+    shared_root = _shared_root(store_opts.cache)
     # The direct resolver admits only local roots.
-    if _uses_shard_cache(catalog_set, store_opts):
+    if not _uses_shard_cache(catalog_set, store_opts):
+        return LocalFSBackend(root=Path("/"))
+    if shared_root is None:
         return RouterStorageBackend()
-    return LocalFSBackend(root=Path("/"))
+    return ReadThroughStorageBackend(shared_root)
 
 
 def build_resolver(
