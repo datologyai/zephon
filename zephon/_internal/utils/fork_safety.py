@@ -11,6 +11,7 @@ from multiprocessing.context import BaseContext
 
 _obstore_pid: int | None = None
 _first_obstore_call: str | None = None
+_cuda_init_pid: int | None = None
 
 
 def record_obstore_use() -> None:
@@ -40,6 +41,11 @@ def _resident_cuda_driver() -> ctypes.CDLL:
 
 def _cuda_driver_initialized() -> bool:
     """Best-effort check of NVIDIA driver state in this process."""
+    global _cuda_init_pid
+    if _cuda_init_pid is not None:
+        # Only the process that observed cuInit may use its driver. A forked
+        # descendant inherits this PID and must never probe that driver again.
+        return _cuda_init_pid == os.getpid()
     if sys.platform != "linux":
         return False
     try:
@@ -48,10 +54,13 @@ def _cuda_driver_initialized() -> bool:
         get_count.restype = ctypes.c_int
         # cuDeviceGetCount requires prior cuInit. The runtime's cudaGetDeviceCount
         # would initialize CUDA itself. Success matters even if the count is zero.
-        return get_count(ctypes.byref(ctypes.c_int())) == 0
+        if get_count(ctypes.byref(ctypes.c_int())) != 0:
+            return False
     except Exception:
         # The driver, symbol or RTLD_NOLOAD can be unavailable on this system.
         return False
+    _cuda_init_pid = os.getpid()
+    return True
 
 
 def check_before_start(ctx: BaseContext) -> None:

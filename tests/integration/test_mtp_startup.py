@@ -65,7 +65,7 @@ def _exercise_cuda_trainer() -> None:
     for mtp_context in ("fork", None):
         with pytest.warns(RuntimeWarning, match=warning):
             assert run_pipeline(mtp_context) == ["fork"]
-    # The spawned MTP forks its workers from a fresh process.
+    # The trainer spawns MTP, so the trainer should emit no CUDA fork warning.
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=warning, category=RuntimeWarning)
         assert run_pipeline("spawn") == ["fork"]

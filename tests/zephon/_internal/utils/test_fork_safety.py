@@ -44,6 +44,7 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     fork = mp.get_context("fork")
     monkeypatch.setattr(fork_safety, "_obstore_pid", None)
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [3, 0]
     lookup = mock.Mock(side_effect=[OSError("driver not loaded"), driver])
@@ -62,6 +63,21 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
         ]
     finally:
         fork_safety._resident_cuda_driver.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "in_child", [False, True], ids=["same-process", "forked-child"]
+)
+def test_known_cuda_initialization_never_reenters_driver(
+    monkeypatch: pytest.MonkeyPatch, in_child: bool
+) -> None:
+    monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
+    observed_pid = os.getpid() + 1 if in_child else os.getpid()
+    monkeypatch.setattr(fork_safety, "_cuda_init_pid", observed_pid)
+    lookup = mock.Mock()
+    monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lookup)
+    assert fork_safety._cuda_driver_initialized() is (not in_child)
+    lookup.assert_not_called()
 
 
 @pytest.mark.parametrize("method", ["spawn", "forkserver"])
