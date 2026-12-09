@@ -5315,6 +5315,7 @@ def test_token_mode_checkpoint_round_trip_is_bit_identical() -> None:
         (1.0, False),
         ({"a": 1.0, "b": 2.0}, False),
         ({"a": 1.0}, True),
+        ({}, True),
         ("measure", True),
     ],
 )
