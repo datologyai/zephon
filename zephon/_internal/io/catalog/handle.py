@@ -87,10 +87,32 @@ class ShardCatalogHandle:
     def attach(self) -> ShardCatalog:
         return attach(self)
 
-    def ensure_attached(self) -> ShardCatalog:
+    def attach_locally(self, directory: Path) -> ShardCatalog | None:
+        """Pin the mmap from this directory or registry, without a remote rebuild."""
+        fp = self.fingerprint
+        if fp is None:
+            return None
+        cached = _REGISTRY.get((SCHEMA_VERSION, fp))
+        if cached is not None:
+            return cached
+        path = _schema_dir(directory) / fp
+        if not catalog_io.is_valid(path, schema_version=SCHEMA_VERSION):
+            return None
+        try:
+            return _load_and_register(fp, path)
+        except FileNotFoundError:
+            return None  # Removed between validation and opening the file.
+
+    def ensure_attached(self, directory: Path | None = None) -> ShardCatalog:
         """Finalize (idempotent: build-or-load once) and attach in one step."""
-        finalize(self)
-        return attach(self)
+        directory = directory if directory is not None else _catalog_dir()
+        catalog = self.attach_locally(directory)
+        if catalog is not None:
+            return catalog
+        fp = _ensure_catalog_file(self.dataset, directory, expected_fp=self.fingerprint)
+        catalog = _load_and_register(fp, _schema_dir(directory) / fp)
+        self.fingerprint = fp
+        return catalog
 
 
 def _fs_type(path: Path) -> str | None:
@@ -260,7 +282,7 @@ def _source_key(header: DatasetHeader) -> str:
 
 
 def _ensure_catalog_file(
-    header: DatasetHeader, *, expected_fp: str | None = None
+    header: DatasetHeader, directory: Path, *, expected_fp: str | None = None
 ) -> str:
     """Ensure the content-addressed catalog file exists; return its fingerprint.
 
@@ -269,7 +291,7 @@ def _ensure_catalog_file(
     build. The pointer is refreshed either way: a rebuild also warms the next
     unfinalized ``finalize()`` on this node.
     """
-    sdir = _schema_dir(_catalog_dir())
+    sdir = _schema_dir(directory)
     skey = _source_key(header)
     pointer_path = sdir / ".bykey" / f"{skey}.fp"
     lock_path = sdir / ".bykey" / f"{skey}.lock"
@@ -318,26 +340,22 @@ def _ensure_catalog_file(
     return fp
 
 
-def _load_and_register(fp: str) -> ShardCatalog:
+def _load_and_register(fp: str, path: Path) -> ShardCatalog:
     """Mmap the catalog file for ``fp`` and share it via the process registry.
 
     The mmap happens outside the registry lock; on a race the loser's mapping
     is dropped and the winner's is shared.
     """
-    catalog = ShardCatalog(catalog_io.load_mmap(_schema_dir(_catalog_dir()) / fp))
+    catalog = ShardCatalog(catalog_io.load_mmap(path))
     with _REGISTRY_LOCK:
         return _REGISTRY.setdefault((SCHEMA_VERSION, fp), catalog)
 
 
 def finalize(handle: ShardCatalogHandle) -> str:
     """Build-or-load the catalog under the per-source lock; bake the fingerprint."""
-    if handle.fingerprint is not None:
-        attach(handle)
-        return handle.fingerprint
-    fp = _ensure_catalog_file(handle.dataset)
-    _load_and_register(fp)
-    handle.fingerprint = fp
-    return fp
+    handle.ensure_attached()
+    assert handle.fingerprint is not None
+    return handle.fingerprint
 
 
 def attach(handle: ShardCatalogHandle) -> ShardCatalog:
@@ -349,14 +367,7 @@ def attach(handle: ShardCatalogHandle) -> ShardCatalog:
             "Dataset was pickled before finalize() baked it — the Engine "
             "finalizes at construction; call finalize() first."
         )
-    catalog = _REGISTRY.get((SCHEMA_VERSION, handle.fingerprint))
-    if catalog is not None:
-        return catalog
-    path = _schema_dir(_catalog_dir()) / handle.fingerprint
-    if not catalog_io.is_valid(path, schema_version=SCHEMA_VERSION):
-        # Cross-node miss: rebuild from source, serialized with finalize().
-        _ensure_catalog_file(handle.dataset, expected_fp=handle.fingerprint)
-    return _load_and_register(handle.fingerprint)
+    return handle.ensure_attached()
 
 
 def clear_registry() -> None:
