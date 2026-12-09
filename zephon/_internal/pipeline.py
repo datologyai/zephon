@@ -1426,7 +1426,7 @@ class Pipeline(_RecordOps):
         Validation, serialization and launching the MTP process happen in the
         caller. The child calibrates token mixtures, builds its engine, starts
         operators and fills the configured buffers concurrently. The first call to
-        next() still delivers the first unconsumed item. Call close() if abandoning
+        next() delivers the first unconsumed item. Call close() if abandoning
         a started pipeline.
         """
         import multiprocessing as mp
@@ -1475,7 +1475,7 @@ class Pipeline(_RecordOps):
                         error = exc
         if self._sp is not None:
             # Warmed but never iterated: no ACKs were sent and any pending
-            # restore still describes the first item a future run should deliver.
+            # restore describes the first item a future run should deliver.
             sp, self._sp = self._sp, None
             self._mtp_started = False
             try:
@@ -1577,6 +1577,7 @@ class Pipeline(_RecordOps):
         self._mtp_started = True
 
     def _iter_mtp(self) -> Iterator[Any]:
+        """Iterate the stream produced by the engine in the MTP child process."""
         if self._sp is None:
             self._start_mtp()
         sp = self._sp
