@@ -1085,17 +1085,20 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
         assert isinstance(output.put.call_args.args[0], mtp._ErrorSentinel)
 
 
-def test_mtp_checks_fork_safety_before_allocating_ipc(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = mock.Mock()
+    parent, child = ctx.Pipe.return_value = (mock.Mock(), mock.Mock())
+    monkeypatch.setattr(mtp, "_resolve_mp_context", lambda _: ctx)
+    queue = mock.Mock()
+    monkeypatch.setattr(mtp, "NamedQueue", lambda *args, **kwargs: queue)
     guard = mock.Mock(side_effect=RuntimeError("unsafe fork"))
-    queue_factory = mock.Mock()
-    monkeypatch.setattr(mtp, "check_before_start", guard)
-    monkeypatch.setattr(mtp, "NamedQueue", queue_factory)
+    monkeypatch.setattr(mtp, "protect_fork", guard)
     with pytest.raises(RuntimeError, match="unsafe fork"):
-        MTPPipeline(_mk_pipe(mp_context="spawn"))
-    guard.assert_called_once_with(multiprocessing.get_context("spawn"))
-    queue_factory.assert_not_called()
+        MTPPipeline(_mk_pipe())
+    ctx.Process.return_value.start.assert_not_called()
+    guard.assert_called_once_with(ctx)
+    for resource in (parent, child, queue):
+        resource.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize("final", [False, True])

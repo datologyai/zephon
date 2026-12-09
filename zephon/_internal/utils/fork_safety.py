@@ -43,15 +43,6 @@ class UnsafeForkError(RuntimeError):
     """A fork would inherit an initialized obstore runtime."""
 
 
-def _check_obstore_before_fork() -> None:
-    if _obstore_pid is not None:
-        raise UnsafeForkError(
-            f"Cannot fork after Zephon used obstore in PID {_obstore_pid} (first call at {_first_obstore_call}). "
-            "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
-            "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
-        )
-
-
 @contextmanager
 def protect_fork(ctx: BaseContext) -> Generator[None, None, None]:
     """Exclude first obstore use until the actual fork has finished."""
@@ -60,7 +51,12 @@ def protect_fork(ctx: BaseContext) -> Generator[None, None, None]:
         yield
         return
     with _start_lock:
-        _check_obstore_before_fork()
+        if _obstore_pid is not None:
+            raise UnsafeForkError(
+                f"Cannot fork after Zephon used obstore in PID {_obstore_pid} (first call at {_first_obstore_call}). "
+                "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
+                "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
+            )
         was_forking = _forking
         _forking = True
         try:
@@ -92,8 +88,3 @@ def record_obstore_use() -> None:
                 frame = frame.f_back
             _first_obstore_call = f"{frame.f_code.co_filename}:{frame.f_lineno}"
             _obstore_pid = pid
-
-
-def check_before_start(ctx: BaseContext) -> None:
-    if ctx.get_start_method() == "fork":
-        _check_obstore_before_fork()

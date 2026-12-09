@@ -2243,14 +2243,12 @@ def test_failed_start_removes_pre_registered_endpoint(
     close.assert_called_once_with(response, hard=True)
 
 
-@pytest.mark.parametrize("guard_name", ["check_before_start", "protect_fork"])
 def test_unsafe_worker_start_never_launches_process(
     control_runner: ProcessStageRunner,
-    guard_name: str,
 ) -> None:
     proc = Mock()
     with patch(
-        f"zephon._internal.runners.process.{guard_name}",
+        "zephon._internal.runners.process.protect_fork",
         side_effect=RuntimeError("unsafe fork"),
     ) as guard:
         with pytest.raises(RuntimeError, match="unsafe fork"):

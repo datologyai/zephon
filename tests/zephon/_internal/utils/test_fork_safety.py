@@ -18,14 +18,15 @@ def test_first_obstore_use_blocks_subsequent_fork(
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("requires fork")
     fork = mp.get_context("fork")
-    fork_safety.check_before_start(fork)
     fork_safety.record_obstore_use()
     first = fork_safety._first_obstore_call
     fork_safety.record_obstore_use()
     assert fork_safety._first_obstore_call == first
     with pytest.raises(RuntimeError, match="first call at .*test_fork_safety.py"):
-        fork_safety.check_before_start(fork)
-    fork_safety.check_before_start(mp.get_context("spawn"))
+        with fork_safety.protect_fork(fork):
+            pytest.fail("fork after first obstore use")
+    with fork_safety.protect_fork(mp.get_context("spawn")):
+        pass
 
 
 def test_inherited_runtime_is_rejected_before_obstore_use(

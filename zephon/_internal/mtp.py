@@ -83,7 +83,7 @@ from zephon._internal.notify import (
 )
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon._internal.utils.fault_handling import setup_faulthandler
-from zephon._internal.utils.fork_safety import check_before_start, protect_fork
+from zephon._internal.utils.fork_safety import protect_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_TRANSPORT,
@@ -604,10 +604,8 @@ class MTPPipeline:
 
         # The coordinator and its IPC primitives must use the same context.
         ctx = _resolve_mp_context(pipeline._options.mp_context)
-        # A forked child can hang or crash if it uses native state inherited from
-        # the trainer. This check covers Zephon's obstore calls. For CUDA, spawn
-        # starts the coordinator with its own runtime.
-        check_before_start(ctx)
+        # Serialize user objects before allocating IPC or guarding the fork.
+        pipeline_bytes = cloudpickle.dumps(pipeline)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping
@@ -630,8 +628,6 @@ class MTPPipeline:
         self._inflight_shm: ctypes.Array[ctypes.c_int] = ctx.RawArray(
             ctypes.c_int, self._INFLIGHT_SHM_LANES
         )
-
-        pipeline_bytes = cloudpickle.dumps(pipeline)
 
         self._process = cast(Any, ctx).Process(
             target=_mtp_worker,

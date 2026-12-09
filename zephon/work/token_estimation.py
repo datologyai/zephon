@@ -69,7 +69,6 @@ from zephon._internal.token_counting import (
 from zephon._internal.utils.atomic import atomic_write_bytes as _atomic_write_bytes
 from zephon._internal.utils.fork_safety import (
     UnsafeForkError,
-    check_before_start,
     protect_fork,
 )
 from zephon.io.dataset import Dataset
@@ -853,7 +852,6 @@ def _run_census(
         if isinstance(mp_context, str)
         else mp_context or mp.get_context("spawn")
     )
-    check_before_start(ctx)
     try:
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=workers,
