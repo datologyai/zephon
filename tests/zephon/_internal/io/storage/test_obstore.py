@@ -171,3 +171,16 @@ def test_metadata_request_records_obstore_use(monkeypatch: pytest.MonkeyPatch) -
     backend = _MemoryBackend()
     assert not backend.exists("mem://b/missing")
     assert fork_safety._obstore_pid == os.getpid()
+
+
+@pytest.mark.parametrize(
+    "pattern", ["s3:///missing-bucket", "gs://bucket/*", "s3://bucket/"]
+)
+def test_noop_glob_leaves_fork_available(
+    monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    from zephon._internal.utils import fork_safety
+
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+    assert S3Backend().glob(pattern) == []
+    assert fork_safety._obstore_pid is None

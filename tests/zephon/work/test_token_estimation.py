@@ -1306,8 +1306,10 @@ def test_prime_token_ratios_measure_callable_skips_replay(
     assert seen["pre_tokenize_replay"] is None
 
 
+@pytest.mark.parametrize("guard_name", ["check_before_start", "protect_fork"])
 def test_census_propagates_start_guard_instead_of_falling_back(
     monkeypatch: pytest.MonkeyPatch,
+    guard_name: str,
 ) -> None:
     from multiprocessing.context import BaseContext
 
@@ -1315,9 +1317,9 @@ def test_census_propagates_start_guard_instead_of_falling_back(
 
     def reject(ctx: BaseContext) -> None:
         assert ctx.get_start_method() == "spawn"
-        raise RuntimeError("unsafe start")
+        raise token_estimation.UnsafeForkError("unsafe start")
 
-    monkeypatch.setattr(token_estimation, "check_before_start", reject)
+    monkeypatch.setattr(token_estimation, guard_name, reject)
     ds = make_inmem_dataset("tiny", 1, 1)
     with pytest.raises(RuntimeError, match="unsafe start"):
         token_estimation._run_census(
