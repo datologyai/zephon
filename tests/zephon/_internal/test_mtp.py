@@ -1106,12 +1106,15 @@ def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mtp, "_resolve_mp_context", lambda _: ctx)
     queue = mock.Mock()
     monkeypatch.setattr(mtp, "NamedQueue", lambda *args, **kwargs: queue)
-    guard = mock.Mock(side_effect=RuntimeError("unsafe fork"))
-    monkeypatch.setattr(mtp, "protect_fork", guard)
+    calls = mock.Mock()
+    monkeypatch.setattr(cloudpickle, "dumps", calls.serialize)
+    calls.guard.side_effect = RuntimeError("unsafe fork")
+    monkeypatch.setattr(mtp, "protect_fork", calls.guard)
+    pipeline = _mk_pipe()
     with pytest.raises(RuntimeError, match="unsafe fork"):
-        MTPPipeline(_mk_pipe())
+        MTPPipeline(pipeline)
     ctx.Process.return_value.start.assert_not_called()
-    guard.assert_called_once_with(ctx)
+    assert calls.mock_calls == [mock.call.serialize(pipeline), mock.call.guard(ctx)]
     for resource in (parent, child, queue):
         resource.close.assert_called_once_with()
 
