@@ -48,15 +48,6 @@ class UnsafeForkError(RuntimeError):
     """A fork would inherit an initialized obstore runtime."""
 
 
-def _check_obstore_before_fork() -> None:
-    if _obstore_pid is not None:
-        raise UnsafeForkError(
-            f"Cannot fork after Zephon used obstore in PID {_obstore_pid} (first call at {_first_obstore_call}). "
-            "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
-            "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
-        )
-
-
 @contextmanager
 def protect_fork(ctx: BaseContext) -> Generator[None, None, None]:
     """Exclude first obstore use until the actual fork has finished."""
@@ -64,8 +55,21 @@ def protect_fork(ctx: BaseContext) -> Generator[None, None, None]:
     if ctx.get_start_method() != "fork":
         yield
         return
+    if _cuda_driver_initialized():
+        # Use a shared warning location so the default filter warns once across worker starts.
+        warnings.warn(
+            "Zephon is forking after CUDA initialization. Keep CUDA calls out of the forked "
+            "Zephon process, or use 'spawn' or 'forkserver' if it needs CUDA.",
+            RuntimeWarning,
+            stacklevel=1,
+        )
     with _start_lock:
-        _check_obstore_before_fork()
+        if _obstore_pid is not None:
+            raise UnsafeForkError(
+                f"Cannot fork after Zephon used obstore in PID {_obstore_pid} (first call at {_first_obstore_call}). "
+                "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
+                "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
+            )
         was_forking = _forking
         _forking = True
         try:
@@ -140,17 +144,3 @@ def _cuda_driver_initialized() -> bool:
         return False
     _cuda_init_pid = os.getpid()
     return True
-
-
-def check_before_start(ctx: BaseContext) -> None:
-    if ctx.get_start_method() != "fork":
-        return
-    _check_obstore_before_fork()
-    if _cuda_driver_initialized():
-        # Use a shared warning location so the default filter warns once across worker starts.
-        warnings.warn(
-            "Zephon is forking after CUDA initialization. Keep CUDA calls out of the forked "
-            "Zephon process, or use 'spawn' or 'forkserver' if it needs CUDA.",
-            RuntimeWarning,
-            stacklevel=1,
-        )

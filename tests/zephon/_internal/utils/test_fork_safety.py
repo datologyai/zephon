@@ -22,14 +22,15 @@ def test_first_obstore_use_blocks_subsequent_fork(
     if "fork" not in mp.get_all_start_methods():
         pytest.skip("requires fork")
     fork = mp.get_context("fork")
-    fork_safety.check_before_start(fork)
     fork_safety.record_obstore_use()
     first = fork_safety._first_obstore_call
     fork_safety.record_obstore_use()
     assert fork_safety._first_obstore_call == first
     with pytest.raises(RuntimeError, match="first call at .*test_fork_safety.py"):
-        fork_safety.check_before_start(fork)
-    fork_safety.check_before_start(mp.get_context("spawn"))
+        with fork_safety.protect_fork(fork):
+            pytest.fail("fork after first obstore use")
+    with fork_safety.protect_fork(mp.get_context("spawn")):
+        pass
 
 
 def test_inherited_runtime_is_rejected_before_obstore_use(
@@ -57,10 +58,13 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", RuntimeWarning)
-            fork_safety.check_before_start(fork)  # no driver loaded
-            fork_safety.check_before_start(fork)  # driver loaded, before cuInit
+            with fork_safety.protect_fork(fork):  # no driver loaded
+                pass
+            with fork_safety.protect_fork(fork):  # driver loaded, before cuInit
+                pass
         with pytest.warns(RuntimeWarning, match="forking after CUDA initialization"):
-            fork_safety.check_before_start(fork)
+            with fork_safety.protect_fork(fork):
+                pass
         assert lookup.call_args_list == [
             mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
             mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
@@ -92,7 +96,8 @@ def test_cuda_probe_only_runs_for_fork(
         pytest.skip(f"{method} unavailable")
     probe = mock.Mock()
     monkeypatch.setattr(fork_safety, "_cuda_driver_initialized", probe)
-    fork_safety.check_before_start(mp.get_context(method))
+    with fork_safety.protect_fork(mp.get_context(method)):
+        pass
     probe.assert_not_called()
 
 

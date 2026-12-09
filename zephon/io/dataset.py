@@ -5,7 +5,7 @@ from __future__ import annotations
 import urllib.parse
 from _thread import LockType
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +57,11 @@ class _DatasetMetadata:
     # counts from their in-memory shards on each read.
     ids: np.ndarray | None = field(default=None, compare=False, repr=False)
     counts: np.ndarray | None = field(default=None, compare=False, repr=False)
+
+    def inmem_shards(self) -> Mapping[int, InMemoryShard]:
+        shards = self.backend.get("shards")
+        assert self.backend.get("kind") == "inmem" and isinstance(shards, Mapping)
+        return shards
 
     @classmethod
     def from_catalog(
@@ -144,7 +149,7 @@ class Dataset(_DatasetFields):
     name: str
     backend: Mapping[str, object] = field()
     path: str | None = field()
-    _catalog_handle: _ShardCatalogHandle | None = field(init=False, compare=False)
+    _catalog_handle: _ShardCatalogHandle | None = field(kw_only=True, compare=False)
     _ids: np.ndarray | None = field(compare=False, repr=False)
     _counts: np.ndarray | None = field(compare=False, repr=False)
 
@@ -193,33 +198,48 @@ class Dataset(_DatasetFields):
         path: str | None = None,
         _ids: np.ndarray | None = None,
         _counts: np.ndarray | None = None,
+        *,
+        _catalog_handle: _ShardCatalogHandle | None = None,
     ) -> None:
+        # dataclasses.replace supplies the handle with the other fields. Only
+        # copies of the same file-backed source can share its catalog.
+        if _catalog_handle is not None:
+            header = _catalog_handle.dataset
+            if (header.format, header.root, header.path) != (
+                backend.get("kind"),
+                backend.get("path"),
+                path,
+            ):
+                _catalog_handle = None
+            elif header.name != name:
+                _catalog_handle = replace(
+                    _catalog_handle, dataset=replace(header, name=name)
+                )
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "_lock", new_discovery_lock())
         object.__setattr__(
-            self, "_metadata", _DatasetMetadata(backend, path, None, _ids, _counts)
+            self,
+            "_metadata",
+            _DatasetMetadata(backend, path, _catalog_handle, _ids, _counts),
         )
-
-    def _inmem_shards(self) -> Mapping[int, InMemoryShard]:
-        shards = self.backend.get("shards")
-        assert self.backend.get("kind") == "inmem" and isinstance(shards, Mapping)
-        return shards
 
     def ids(self) -> np.ndarray:
         """Return the sorted shard ids as an ``int64`` array."""
-        if self._ids is not None:
-            return self._ids
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().ids()
-        return _inmem_ids_counts(self._inmem_shards())[0]
+        metadata = self._resolve()
+        if metadata.ids is not None:
+            return metadata.ids
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().ids()
+        return _inmem_ids_counts(metadata.inmem_shards())[0]
 
     def counts(self) -> np.ndarray:
         """Return per-shard sample counts (``int64``), aligned with :meth:`ids`."""
-        if self._counts is not None:
-            return self._counts
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().num_rows()
-        return _inmem_ids_counts(self._inmem_shards())[1]
+        metadata = self._resolve()
+        if metadata.counts is not None:
+            return metadata.counts
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().num_rows()
+        return _inmem_ids_counts(metadata.inmem_shards())[1]
 
     def raw_bytes(self) -> np.ndarray:
         """Return per-shard byte sizes (``int64``), aligned with :meth:`ids`.
@@ -227,9 +247,10 @@ class Dataset(_DatasetFields):
         File-backed datasets read the catalog's on-disk shard sizes; in-memory
         shards size their resident payloads lazily (:attr:`InMemoryShard.raw_bytes`).
         """
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().raw_bytes()
-        shards = self._inmem_shards()
+        metadata = self._resolve()
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().raw_bytes()
+        shards = metadata.inmem_shards()
         return np.array([shards[i].raw_bytes for i in sorted(shards)], dtype=np.int64)
 
     def total(self) -> int:

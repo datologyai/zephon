@@ -83,7 +83,7 @@ from zephon._internal.notify import (
 )
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon._internal.utils.fault_handling import setup_faulthandler
-from zephon._internal.utils.fork_safety import check_before_start, protect_fork
+from zephon._internal.utils.fork_safety import protect_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_TRANSPORT,
@@ -609,7 +609,6 @@ class MTPPipeline:
         )
         # Serializing user objects can initialize native runtimes in the trainer.
         pipeline_bytes = cloudpickle.dumps(pipeline)
-        check_before_start(ctx)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping

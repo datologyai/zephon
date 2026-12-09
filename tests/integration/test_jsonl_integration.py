@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from typing import Iterable
@@ -495,3 +496,20 @@ def test_mtp_restore_keeps_discovered_dataset_when_symlink_moves(
     pipeline.restore(checkpoint)
     assert [record.payload["text"] for record in pipeline] == ["A1", "A2"]
     assert dataset.path == str((tmp_path / "A").resolve())
+
+    renamed = replace(dataset, name="renamed")
+    assert len(renamed) == 3
+    copied_pipeline = (
+        PublicPipeline(
+            StaticMixtureWorkSource(
+                [renamed],
+                {"renamed": 1.0},
+                chunk_size=1,
+                shuffle_shards=False,
+                shuffle_within_shard=False,
+            )
+        )
+        .decode_text()
+        .options(runner="inline", mtp_mode=False)
+    )
+    assert [record.payload["text"] for record in copied_pipeline] == ["A0", "A1", "A2"]
