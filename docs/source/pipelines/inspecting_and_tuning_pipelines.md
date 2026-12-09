@@ -122,6 +122,26 @@ the sample preparation, shuffle, mixture, and packing settings identical while y
 doing this, since those settings impact the training data itself.
 
 
+## Pinned memory for CUDA transfers
+
+If host-to-GPU copies are slowing training, try enabling pinned memory. Select
+the rank's CUDA device before iterating. The default MTP prefetch depth works.
+
+```python
+torch.cuda.set_device(local_rank)
+pipeline.options(mtp_mode=True, pin_memory=True)
+```
+
+The trainer's MTP prefetch thread copies CPU tensors into page-locked host
+memory ahead of the training loop. This can speed up even a blocking transfer.
+With `tensor.to(device, non_blocking=True)`, the training thread can also
+continue after enqueueing the copy.
+
+Compare training step time with pinning on and off. Pinning adds a host copy,
+and deeper prefetch queues can hold more page-locked RAM per rank. For custom
+batch types and shared-memory inputs, see
+{attr}`~zephon.options.RuntimeOptions.pin_memory`.
+
 ## Process payload memory
 
 Operators running on a process runner send supported CPU output payloads (Torch tensors, NumPy arrays,

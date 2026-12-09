@@ -221,11 +221,30 @@ class TestMTPBasic:
         assert all(len(b) == 2 for b in batches)
 
 
-@pytest.mark.parametrize("mtp_mode, prefetch", [(False, 1), (True, 0)])
-def test_pin_memory_requires_prefetch_thread(mtp_mode: bool, prefetch: int) -> None:
-    pipe = _mk_pipe(mtp=mtp_mode, mtp_prefetch=prefetch, pin_memory=True)
+@pytest.mark.parametrize("mtp_mode, prefetch", [(False, 1), (True, 0), (True, -1)])
+def test_pin_memory_fails_before_source_setup(mtp_mode: bool, prefetch: int) -> None:
+    pipe = _mk_pipe(
+        mtp=mtp_mode, mtp_prefetch=prefetch, pin_memory=True, auto_validation="off"
+    )
+    with (
+        mock.patch.object(pipe, "_run_auto_validation") as validate,
+        mock.patch.object(pipe, "_prime_worksource") as prime,
+        mock.patch.object(mtp, "MTPPipeline") as start,
+        pytest.raises(ValueError, match="pin_memory=True requires mtp"),
+    ):
+        iter(pipe)
+    validate.assert_not_called()
+    prime.assert_not_called()
+    start.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"mtp_mode": False}, {"mtp_prefetch": 0}])
+def test_pin_memory_rechecked_on_first_next(change: dict[str, Any]) -> None:
+    pipe = _mk_pipe(mtp=False).options(pin_memory=True).options(mtp_mode=True)
+    it = iter(pipe)
+    pipe.options(**change)
     with pytest.raises(ValueError, match="pin_memory=True requires mtp"):
-        next(iter(pipe))
+        next(it)
 
 
 def test_pin_memory_rejects_daemon_fallback() -> None:
@@ -236,7 +255,7 @@ def test_pin_memory_rejects_daemon_fallback() -> None:
         ),
         pytest.raises(ValueError, match="non-daemon"),
     ):
-        next(iter(pipe))
+        iter(pipe)
 
 
 def test_pin_memory_requires_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -282,7 +301,7 @@ def test_pin_nested_batch_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     second = SampleRecord(meta, src)
     batch = SampleBatch((first, second))
-    mtp._pin_item(batch)
+    mtp._pin_item(batch, torch.Tensor)
     assert batch.records == (first, second)
     assert first.meta.tags["skip"] is src
     assert type(first.payload["pair"][1]) is Pair
@@ -312,7 +331,7 @@ def test_pin_copies_only_changed_plain_containers(
     record = SampleRecord(
         SampleMeta((0, 0, 0), 0, 0, tags={"samples": nested}), payload
     )
-    mtp._pin_item(record)
+    mtp._pin_item(record, torch.Tensor)
     assert type(record.payload) is OrderedDict
     assert record.payload["samples"] is not nested
     assert record.payload["samples"][0] is unchanged
@@ -341,9 +360,10 @@ def test_prefetch_pin_error_preserves_checkpoint(
 
     calls = 0
 
-    def pin(item: Any) -> None:
+    def pin(item: Any, tensor_type: type) -> None:
         nonlocal calls
         assert configured == [threading.current_thread()]
+        assert tensor_type is torch.Tensor
         calls += 1
         if calls == 2:
             failed.set()
@@ -384,11 +404,11 @@ def test_cuda_pins_received_shared_tensor(monkeypatch: pytest.MonkeyPatch) -> No
     src = torch.arange(12).reshape(3, 4).T
     pin_item = mtp._pin_item
 
-    def check_received(item: SampleRecord) -> None:
+    def check_received(item: SampleRecord, tensor_type: type) -> None:
         received = item.payload["tensor"]
         assert received.is_shared() and not received.is_pinned()
         assert torch.cuda.current_device() == device
-        pin_item(item)
+        pin_item(item, tensor_type)
         assert received.data_ptr() != item.payload["tensor"].data_ptr()
         assert not received.is_pinned()
 

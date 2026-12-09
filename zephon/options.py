@@ -228,8 +228,18 @@ class RuntimeOptions:
     # each runner decide: on for runners that ship payloads across process or
     # host boundaries (process, remote), off for in-process runners.
     measure_bytes: bool | None = None
-    # Copy CPU tensors in delivered payloads to CUDA-pinned host memory in
-    # the trainer's MTP prefetch thread. Set the rank's device before iteration.
+    #: Pin CPU tensors in each record's payload in the trainer's MTP prefetch
+    #: thread. Requires CUDA, MTP in a non-daemon process, and a positive or
+    #: automatic MTP prefetch depth. Select the rank's CUDA device before iteration.
+    #:
+    #: Zephon traverses dicts, lists, tuples, named tuples, and other optree
+    #: nodes. An opaque leaf, such as an unregistered dataclass, can implement
+    #: ``pin_memory()`` and return its pinned form. Other leaves, including
+    #: NumPy arrays and bytes, pass through unchanged.
+    #:
+    #: A pageable tensor received through shared memory gets a separate pinned
+    #: copy. The original storage stays shared while references to it exist.
+    #: Stacking or casting pinned tensors later can allocate pageable memory.
     pin_memory: bool = False
 
 

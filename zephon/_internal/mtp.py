@@ -72,7 +72,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import Any, Iterator, cast
+from typing import TYPE_CHECKING, Any, Iterator, cast
 
 import optree
 
@@ -95,6 +95,9 @@ from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
 from zephon.types import SampleBatch, StreamItem
+
+if TYPE_CHECKING:
+    from torch import Tensor
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -185,11 +188,9 @@ _SCALAR_TYPES = frozenset({int, bool, float, complex, str, bytes, type(None)})
 class _PayloadPinner:
     """Pin one received item, reusing copies across records in the batch."""
 
-    def __init__(self) -> None:
-        import torch
-
-        self._tensor_type = torch.Tensor
-        self._pinned: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+    def __init__(self, tensor_type: type[Tensor]) -> None:
+        self._tensor_type = tensor_type
+        self._pinned: dict[int, tuple[Tensor, Tensor]] = {}
 
     def pin(self, value: Any) -> Any:
         kind = type(value)
@@ -239,9 +240,9 @@ def _is_plain_container(value: Any) -> bool:
     return type(value) in (dict, list, tuple)
 
 
-def _pin_item(item: StreamItem) -> None:
+def _pin_item(item: StreamItem, tensor_type: type[Tensor]) -> None:
     """Pin tensor leaves in the received payloads before exposing the item."""
-    pinner = _PayloadPinner()
+    pinner = _PayloadPinner(tensor_type)
     for record in item.records if isinstance(item, SampleBatch) else (item,):
         record.payload = pinner.pin(record.payload)
 
@@ -293,11 +294,13 @@ class _Prefetcher:
     def _loop(self, pin_device: int | None) -> None:
         _lower_thread_priority()
         try:
+            tensor_type = None
             if pin_device is not None:
                 import torch
 
                 torch.cuda.set_device(pin_device)
-            self._drain(pin_memory=pin_device is not None)
+                tensor_type = torch.Tensor
+            self._drain(tensor_type)
         except BaseException:
             # Device setup and pinning failures occupy their stream position,
             # just like a producer failure. Teardown can discard them without ACK.
@@ -311,7 +314,7 @@ class _Prefetcher:
                 self._buf.append(msg)
                 self._not_empty.notify()
 
-    def _drain(self, *, pin_memory: bool) -> None:
+    def _drain(self, tensor_type: type[Tensor] | None) -> None:
         while not self._stop_evt.is_set():
             with self._not_full:
                 while len(self._buf) >= self._capacity and not self._stop_evt.is_set():
@@ -329,8 +332,8 @@ class _Prefetcher:
                 msg, terminal = exc, True
             else:
                 terminal = isinstance(msg, (_StopSentinel, _ErrorSentinel))
-                if pin_memory and not terminal and not is_sentinel(msg[0]):
-                    _pin_item(msg[0])
+                if tensor_type is not None and not terminal and not is_sentinel(msg[0]):
+                    _pin_item(msg[0], tensor_type)
             self._publish(msg)
             if terminal:
                 return

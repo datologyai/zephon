@@ -1403,6 +1403,19 @@ class Pipeline(_RecordOps):
             raise _ValidationError(report)
         self._validated = True
 
+    def _validate_pin_memory_options(self) -> None:
+        opts = self._options
+        if not opts.pin_memory:
+            return
+        if not opts.mtp_mode or mp.current_process().daemon:
+            raise ValueError(
+                "pin_memory=True requires mtp_mode=True in a non-daemon process"
+            )
+        if opts.mtp_prefetch is not None and opts.mtp_prefetch <= 0:
+            raise ValueError(
+                "pin_memory=True requires mtp_prefetch >= 1 (or None for auto)"
+            )
+
     def __iter__(self) -> Iterator[Any]:
         if self._iterating:
             raise RuntimeError(
@@ -1411,6 +1424,7 @@ class Pipeline(_RecordOps):
             )
         # Validation runs eagerly so the failure surfaces at iter() time, not
         # after the first next().
+        self._validate_pin_memory_options()
         self._run_auto_validation()
         self._prime_worksource()
         iterator = self._iter_body()
@@ -1439,13 +1453,11 @@ class Pipeline(_RecordOps):
     def _iter_body(self) -> Generator[Any, None, None]:
         try:
             self._iterating = True
+            # options() can change the configuration between iter() and first next().
+            self._validate_pin_memory_options()
             if self._options.mtp_mode and not mp.current_process().daemon:
                 yield from self._iter_mtp()
             else:
-                if self._options.pin_memory:
-                    raise ValueError(
-                        "pin_memory=True requires mtp_mode=True in a non-daemon process"
-                    )
                 if self._options.mtp_mode:
                     warnings.warn(
                         "[zephon] mtp_mode=True but running inside a daemon "

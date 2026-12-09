@@ -128,27 +128,8 @@ instead, such that only finished training-ready batches are handed back to the m
 training process. Both of our [Training integrations](../training_integrations.md) enable
 this mode for their pipelines, and we generally recommend it for production runs.
 
-For CUDA training, select the rank's device before starting iteration and enable
-pinning if you transfer batches with `non_blocking=True`:
-
-```python
-torch.cuda.set_device(local_rank)
-pipeline.options(mtp_mode=True, mtp_prefetch=1, pin_memory=True)
-```
-
-The trainer's MTP prefetch thread copies CPU tensor leaves into page-locked host
-memory before delivery. It traverses each record's payload through standard
-containers such as plain dicts, lists, tuples, and named tuples. Opaque objects,
-including unregistered mapping subclasses and dataclasses, can implement
-`pin_memory()` and return their pinned form. Otherwise they pass through as
-leaves. NumPy arrays and bytes keep their original types. A later collation step
-that stacks or casts tensors can allocate fresh pageable storage.
-
-Pinning is off by default. It requires CUDA, MTP, and a positive prefetch depth
-(the automatic depth also works). A tensor received through shared memory gets
-a separate pinned copy. Other users of the shared storage can keep using it
-until their references are released. Larger prefetch depths keep more pinned
-batches in host RAM, and PyTorch can cache freed pinned allocations for reuse.
+If copying batches to a CUDA GPU is slowing training, you can
+[try pinned memory](inspecting_and_tuning_pipelines.md#pinned-memory-for-cuda-transfers).
 
 Finally, keep in mind that in a distributed training run, every rank that loads data will
 run its own `Pipeline` instance. The [Distributed training](distributed_training.md) page
