@@ -70,7 +70,9 @@ def _exercise_cuda_trainer() -> None:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", RuntimeWarning)
             assert run_pipeline(mtp_context) == ["fork"]
-        assert any(warning in str(w.message) for w in caught) == bool(flags)
+        assert any(warning in str(w.message) for w in caught) == (
+            flags != 0 and not flags & 0x40
+        )
     # The trainer spawns MTP, so the trainer should emit no CUDA fork warning.
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=warning, category=RuntimeWarning)

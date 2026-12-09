@@ -135,7 +135,9 @@ def test_cuda_probe_requires_known_exec_state(
     monkeypatch: pytest.MonkeyPatch, flags: int, can_probe: bool
 ) -> None:
     stat = f"1 (train ) worker) R 1 1 1 0 0 {flags} 0"
-    monkeypatch.setattr(fork_safety.Path, "read_bytes", lambda self: stat.encode())
+    proc_stat = mock.Mock()
+    proc_stat.read_bytes.return_value = stat.encode()
+    monkeypatch.setattr(fork_safety, "Path", lambda path: proc_stat)
     assert fork_safety._can_probe_cuda() is can_probe
 
 
@@ -170,3 +172,20 @@ def test_first_obstore_use_waits_for_fork(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(fork_safety.UnsafeForkError, match="Cannot fork"):
         with fork_safety.protect_fork(ctx):
             pytest.fail("fork after first obstore use")
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_unavailable_process_flags_skip_native_probe(
+    monkeypatch: pytest.MonkeyPatch, unreadable: bool
+) -> None:
+    proc_stat = mock.Mock()
+    proc_stat.read_bytes.return_value = b"malformed"
+    if unreadable:
+        proc_stat.read_bytes.side_effect = PermissionError
+    monkeypatch.setattr(fork_safety, "Path", lambda path: proc_stat)
+    monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
+    lookup = mock.Mock()
+    monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lookup)
+    assert not fork_safety._cuda_driver_initialized()
+    lookup.assert_not_called()
