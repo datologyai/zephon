@@ -573,8 +573,9 @@ class MTPPipeline:
 
         # The coordinator and its IPC primitives must use the same context.
         ctx = _resolve_mp_context(pipeline._options.mp_context)
-        # Spawn starts a fresh interpreter. Fork inherits the trainer's native
-        # state, including CUDA and obstore's Tokio runtime if initialized.
+        # A forked child can hang or crash if it uses native state inherited from
+        # the trainer. This check covers Zephon's obstore calls. For CUDA, spawn
+        # starts the coordinator with its own runtime.
         check_before_start(ctx)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures

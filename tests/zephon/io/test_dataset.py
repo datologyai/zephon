@@ -1,5 +1,6 @@
 import gzip
 import json
+import multiprocessing as mp
 from pathlib import Path
 
 import numpy as np
@@ -325,3 +326,23 @@ def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
     assert replace(ds, name="alias").path == ds.path
     assert pickle.loads(pickle.dumps(ds)) == ds
     assert Dataset.from_path("x", str(tmp_path)) == ds
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+def test_forked_child_can_discover_while_parent_holds_dataset_lock(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    ds = Dataset.from_path("events", str(tmp_path), fmt="jsonl")
+    child = mp.get_context("fork").Process(target=len, args=(ds,))
+    assert ds._lock is not None
+    with ds._lock:
+        child.start()
+        try:
+            child.join(timeout=10)
+            assert child.exitcode == 0, "child could not finish dataset discovery"
+        finally:
+            if child.is_alive():
+                child.kill()
+            child.join()
+            child.close()

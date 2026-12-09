@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import threading
 import urllib.parse
-from _thread import LockType
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from multiprocessing.util import ForkAwareThreadLock
 from pathlib import Path
 from typing import Any
 
@@ -52,22 +51,22 @@ class _DatasetMetadata:
     path: str | None
     # File-backed discovery supplies a handle to the node-local shard catalog.
     handle: _ShardCatalogHandle | None = field(default=None, compare=False)
-    # The driver plans with these arrays before the full catalog exists. Pickling
-    # omits them so workers map the shared catalog or derive counts from in-memory
-    # shards. Neither read path keeps a private copy of the arrays.
+    # The driver plans with these arrays before the full catalog exists. Pickling a
+    # resolved dataset omits them. Workers map the catalog arrays or derive IDs and
+    # counts from their in-memory shards on each read.
     ids: np.ndarray | None = field(default=None, compare=False, repr=False)
     counts: np.ndarray | None = field(default=None, compare=False, repr=False)
 
 
 class _DatasetFields:
-    """Dataset inherits these properties so its frozen dataclass fields resolve on access.
+    """Provide lazy properties for the fields of the frozen Dataset dataclass.
 
-    The first metadata read discovers the source and stores the result on that Dataset.
+    Dataset inherits these properties and caches discovered metadata in this process.
     """
 
     _source: tuple[str, str | None] | None = None
     _metadata: _DatasetMetadata | None = None
-    _lock: LockType | None = None
+    _lock: ForkAwareThreadLock | None = None
 
     def _resolve(self) -> _DatasetMetadata:
         raise NotImplementedError
@@ -157,7 +156,7 @@ class Dataset(_DatasetFields):
         _counts: np.ndarray | None = None,
     ) -> None:
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "_lock", threading.Lock())
+        object.__setattr__(self, "_lock", ForkAwareThreadLock())
         object.__setattr__(
             self, "_metadata", _DatasetMetadata(backend, path, None, _ids, _counts)
         )
@@ -223,7 +222,7 @@ class Dataset(_DatasetFields):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         object.__setattr__(self, "name", state["name"])
-        object.__setattr__(self, "_lock", threading.Lock())
+        object.__setattr__(self, "_lock", ForkAwareThreadLock())
         if "_source" in state:
             object.__setattr__(self, "_source", state["_source"])
         else:

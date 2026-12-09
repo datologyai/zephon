@@ -2476,7 +2476,10 @@ def _schedule_mismatch(
 
 
 class _MixtureInitLock(ForkAwareThreadLock):
-    """Give each mixture its own unlocked mutex after fork or unpickling."""
+    """Serialize cursor setup and step-plan binding within one mixture.
+
+    Multiprocessing fork and unpickling both give the child an unlocked mutex.
+    """
 
     def __reduce__(self) -> tuple[type["_MixtureInitLock"], tuple[()]]:
         return type(self), ()

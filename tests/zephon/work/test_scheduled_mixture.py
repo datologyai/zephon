@@ -1,4 +1,4 @@
-"""Tests for deferred cursor initialization in scheduled work sources."""
+"""Tests for cursor initialization and step-plan binding in scheduled work sources."""
 
 import math
 from concurrent.futures import ThreadPoolExecutor
