@@ -367,7 +367,7 @@ def test_catalog_pin_rejects_concurrent_discovery_of_another_source(
     alias.symlink_to(tmp_path / "b", target_is_directory=True)
     assert len(trainer) == 1
     with pytest.raises(RuntimeError, match="changed during catalog discovery"):
-        trainer._pin_catalog(handle)
+        trainer._pin_catalog(handle, tmp_path)
 
 
 @pytest.mark.parametrize("accessor,expected", [("ids", [0]), ("counts", [2])])
@@ -386,7 +386,7 @@ def test_dataset_read_keeps_one_snapshot_during_pinning(
         metadata = resolve(dataset)
         # Force the interleaving where MTP adopts the pin just after this read.
         if metadata.counts is not None:
-            dataset._pin_catalog(handle)
+            dataset._pin_catalog(handle, tmp_path)
         return metadata
 
     monkeypatch.setattr(Dataset, "_resolve", resolve_then_pin)

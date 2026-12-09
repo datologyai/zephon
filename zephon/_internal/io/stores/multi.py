@@ -59,29 +59,30 @@ def _cross_check_counts(dataset: Dataset, catalog: ShardCatalog) -> None:
         )
 
 
-def _ensure_attached(dataset: Dataset) -> ShardCatalog:
+def _ensure_attached(dataset: Dataset, directory: Path | None = None) -> ShardCatalog:
     """Attach the catalog for a file-backed dataset, finalizing if needed."""
     handle = dataset._catalog_handle
     assert handle is not None
-    catalog = handle.ensure_attached()
+    catalog = handle.ensure_attached(directory)
     _cross_check_counts(dataset, catalog)
     return catalog
 
 
 def finalize_dataset_catalogs(
     datasets: Mapping[int, Dataset], options: StoreOptions | None = None
-) -> None:
-    """Set the process-global catalog dir and finalize each file-backed handle.
+) -> Path:
+    """Finalize file-backed handles and return their node-local catalog directory.
 
     Called by the Engine before runners spawn: this is the one full build per
     node (source-key-locked in ``finalize``), and it bakes each handle's
     ``fingerprint`` onto the shared handle that ships in ctx.
     """
-    set_catalog_dir(StoreOptions.from_any(options))
+    directory = set_catalog_dir(StoreOptions.from_any(options)).absolute()
     for dataset in datasets.values():
         if dataset._catalog_handle is None:
             continue  # in-memory dataset
-        _ensure_attached(dataset)
+        _ensure_attached(dataset, directory)
+    return directory
 
 
 def _attached_entries(

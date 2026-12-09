@@ -1132,7 +1132,9 @@ def test_checkpoint_before_first_record_returns_pending_catalog_pins(
         worker.capture_final_state(local=True)
     else:
         assert worker.checkpoint(local=True) is state
-    target._pin_catalog.assert_called_once_with(mock.sentinel.handle)
+    target._pin_catalog.assert_called_once_with(
+        mock.sentinel.handle, engine._catalog_dir
+    )
     worker._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, (3,)))
     assert worker._last_state is state
     assert not worker._pin_targets

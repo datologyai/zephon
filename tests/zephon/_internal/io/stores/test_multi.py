@@ -9,7 +9,7 @@ import pytest
 
 from tests._catalog_helpers import catalog_set_from_locators
 from tests.helpers.storage import MemoryStorage
-from zephon._internal.io.catalog import CatalogSet
+from zephon._internal.io.catalog import CatalogSet, clear_registry
 from zephon._internal.io.formats.base import ShardOpener
 from zephon._internal.io.formats.jsonl import JsonlFormat
 from zephon._internal.io.resolvers.cache.manager import CacheManager
@@ -188,7 +188,11 @@ def test_finalize_dataset_catalogs_bakes_fingerprints(tmp_path: Path) -> None:
     assert handle is not None
     assert handle.fingerprint is None
 
-    finalize_dataset_catalogs({0: ds}, StoreOptions())
+    options = StoreOptions.from_any({"cache": {"root": str(tmp_path / "cache")}})
+    directory = finalize_dataset_catalogs({0: ds}, options)
+    assert directory.is_absolute()
+    clear_registry()  # Reopen from disk, as a spawned trainer would.
+    assert handle.attach_locally(directory) is not None
     baked = handle.fingerprint
     assert baked is not None
 
