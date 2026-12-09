@@ -8,6 +8,7 @@ import sys
 import warnings
 from functools import cache
 from multiprocessing.context import BaseContext
+from pathlib import Path
 
 _obstore_pid: int | None = None
 _first_obstore_call: str | None = None
@@ -39,6 +40,13 @@ def _resident_cuda_driver() -> ctypes.CDLL:
     return ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
 
 
+def _forked_without_exec() -> bool:
+    # Field 9 of /proc/pid/stat contains PF_FORKNOEXEC (linux/sched.h).
+    # The command in field 2 can contain spaces and closing parentheses.
+    fields = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    return bool(int(fields[6]) & 0x40)
+
+
 def _cuda_driver_initialized() -> bool:
     """Best-effort check of NVIDIA driver state in this process."""
     global _cuda_init_pid
@@ -49,6 +57,9 @@ def _cuda_driver_initialized() -> bool:
     if sys.platform != "linux":
         return False
     try:
+        # A launcher can fork before importing Zephon or before our first probe.
+        if _forked_without_exec():
+            return False
         get_count = _resident_cuda_driver().cuDeviceGetCount
         get_count.argtypes = [ctypes.POINTER(ctypes.c_int)]
         get_count.restype = ctypes.c_int

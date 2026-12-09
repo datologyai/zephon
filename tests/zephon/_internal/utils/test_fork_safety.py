@@ -2,6 +2,7 @@
 
 import multiprocessing as mp
 import os
+import sys
 import warnings
 from types import SimpleNamespace
 from unittest import mock
@@ -45,6 +46,7 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     monkeypatch.setattr(fork_safety, "_obstore_pid", None)
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
+    monkeypatch.setattr(fork_safety, "_forked_without_exec", lambda: False)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [3, 0]
     lookup = mock.Mock(side_effect=[OSError("driver not loaded"), driver])
@@ -99,7 +101,26 @@ def test_cuda_probe_ignores_unavailable_driver_state(
     monkeypatch: pytest.MonkeyPatch, outcome: int | Exception
 ) -> None:
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(fork_safety, "_forked_without_exec", lambda: False)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [outcome]
     monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lambda: driver)
     assert not fork_safety._cuda_driver_initialized()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs and fork")
+def test_launcher_fork_skips_driver_before_first_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = mock.Mock()
+    monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lookup)
+    monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
+    pid = os.fork()
+    if pid == 0:
+        skipped = False
+        try:
+            skipped = not fork_safety._cuda_driver_initialized() and not lookup.called
+        finally:
+            os._exit(0 if skipped else 1)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
