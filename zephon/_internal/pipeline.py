@@ -4,6 +4,7 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import multiprocessing as mp
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -23,6 +24,7 @@ from typing import (
     overload,
 )
 
+from zephon._internal import mtp
 from zephon._internal.branching import Router
 from zephon._internal.checkpoint._aggregation import (
     aggregate_checkpoint,
@@ -189,7 +191,7 @@ class Pipeline(_RecordOps):
         self._plan: Plan | None = None
         self._runtime_spec: RuntimeSpec | None = None
         self._engine: Engine | None = None
-        self._sp: Any = None  # MTPPipeline handle (lazy import)
+        self._sp: mtp.MTPPipeline | None = None
         self._pending_restore: dict[str, Any] | None = None
         self._last_state: dict[str, Any] | None = None
         self._last_local_state: dict[str, Any] | None = None
@@ -1429,8 +1431,6 @@ class Pipeline(_RecordOps):
         next() delivers the first unconsumed item. Call close() if abandoning
         a started pipeline.
         """
-        import multiprocessing as mp
-
         if self._sp is not None:
             return
         if not self._options.mtp_mode or mp.current_process().daemon:
@@ -1474,8 +1474,8 @@ class Pipeline(_RecordOps):
                     if error is None:
                         error = exc
         if self._sp is not None:
-            # Warmed but never iterated: no ACKs were sent and any pending
-            # restore describes the first item a future run should deliver.
+            # start() can launch a child before an iterator takes ownership.
+            # Clear its handle and keep any pending restore for the next start().
             sp, self._sp = self._sp, None
             self._mtp_started = False
             try:
@@ -1490,11 +1490,7 @@ class Pipeline(_RecordOps):
         try:
             self._iterating = True
             if self._options.mtp_mode:
-                import multiprocessing as _mp
-
-                if _mp.current_process().daemon:
-                    import warnings
-
+                if mp.current_process().daemon:
                     warnings.warn(
                         "[zephon] mtp_mode=True but running inside a daemon "
                         "process (e.g. PyTorch DataLoader worker). Falling back "
@@ -1553,10 +1549,8 @@ class Pipeline(_RecordOps):
         finally:
             freezer.close()
 
-    def _start_mtp(self) -> None:
+    def _start_mtp(self) -> mtp.MTPPipeline:
         """Launch the child; leave its output and restore point unconsumed."""
-        from zephon._internal.mtp import MTPPipeline
-
         self._last_state = None
         self._last_local_state = None
         self._final_mtp_coordinator = None
@@ -1565,7 +1559,7 @@ class Pipeline(_RecordOps):
         if self._engine is not None:
             self._engine.close()
             self._engine = None
-        sp = MTPPipeline(
+        sp = mtp.MTPPipeline(
             self,
             buffer_size=resolve_mtp_buffer(self._options),
             buffer_bytes=self._options.mtp_buffer_bytes,
@@ -1575,12 +1569,11 @@ class Pipeline(_RecordOps):
         )
         self._sp = sp
         self._mtp_started = True
+        return sp
 
     def _iter_mtp(self) -> Iterator[Any]:
         """Iterate the stream produced by the engine in the MTP child process."""
-        if self._sp is None:
-            self._start_mtp()
-        sp = self._sp
+        sp = self._sp if self._sp is not None else self._start_mtp()
         self._pending_restore = None
         completed = False
         try:
@@ -1767,16 +1760,14 @@ class Pipeline(_RecordOps):
         return encode_checkpoint(state) if as_bytes else state
 
     def _checkpoint_state(self) -> dict[str, Any]:
-        # A warmed process has not ACKed anything until iteration begins.
-        if self._pending_restore is not None and not self._iterating:
+        # Warmup may prefetch, but only iteration acknowledges records. A pending
+        # restore is the resume point unless an active MTP iterator owns progress.
+        if self._pending_restore is not None and (
+            self._sp is None or not self._iterating
+        ):
             return dict(self._pending_restore)
-        # Live subprocess — ask it for a checkpoint.
         if self._sp is not None:
             return self._sp.checkpoint()
-        # restore() was called but iteration hasn't started yet —
-        # the pending checkpoint supersedes any stale engine / _last_state.
-        if self._pending_restore is not None:
-            return dict(self._pending_restore)
         if self._last_local_state is not None:
             return self._aggregate_final_mtp_state()
         # Inline engine (live or closed) — state_dict() works either way.
@@ -1860,10 +1851,10 @@ class Pipeline(_RecordOps):
         # effects. The Engine reloads it later when iteration starts.
         EngineStateV2.load(ckpt)
         if self._sp is not None and not self._iterating:
+            # The warmed child may have prefetched from another position. Discard
+            # its queue so the next launch receives this checkpoint.
             self.close()
-        # Always stash — applied lazily at the start of iteration in both
-        # _iter_inline() and _iter_mtp().  This keeps restore()
-        # lightweight and avoids eagerly building an Engine.
+        # Both explicit startup and ordinary iteration apply the checkpoint lazily.
         self._pending_restore = ckpt
 
     def __getstate__(self) -> dict[str, Any]:

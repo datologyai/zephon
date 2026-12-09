@@ -159,10 +159,13 @@ format or shape.
 These options apply to worker outputs. The final queue
 to the training process (MTP) is configured separately.
 
-### Preparing the first batch during model setup
+### Overlapping model construction and pipeline setup
 
-If your pipeline uses `mtp_mode=True`, call `pipeline.start()` after restoring
-any checkpoint and before building the model. Zephon prepares the first batches
-while the model loads.
-Then iterate over the pipeline as usual. If setup exits early, call
-`pipeline.close()` to release the workers.
+With `mtp_mode=True`, you can call `pipeline.start()` before building your model.
+Zephon can then start its workers and prefetch batches while the trainer builds
+the model. If you are resuming training, restore the checkpoint before calling
+`start()`.
+
+Iterate over the pipeline as usual when the model is ready. If you skip
+`start()`, iteration starts the pipeline automatically. If you start it and
+exit before training, call `pipeline.close()` to release the workers.

@@ -32,6 +32,26 @@ def test_checkpoint_encoding_wraps_the_collected_state() -> None:
     assert pipe._checkpoint_state.call_count == 2
 
 
+@pytest.mark.parametrize("iterating", [False, True], ids=["warmup", "consuming"])
+def test_mtp_checkpoint_with_a_pending_restore(iterating: bool) -> None:
+    pipe = Pipeline(Mock())
+    pending = {"position": 1}
+    child = Mock()
+    child.checkpoint.return_value = {"position": 2}
+    pipe._sp = child
+    pipe._pending_restore = pending
+    pipe._iterating = iterating
+
+    checkpoint = pipe.checkpoint()
+
+    if iterating:
+        child.checkpoint.assert_called_once_with()
+        assert checkpoint == {"position": 2}
+    else:
+        child.checkpoint.assert_not_called()
+        assert checkpoint == pending and checkpoint is not pending
+
+
 def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
     pipe = object.__new__(Pipeline)
     pipe._engine = None

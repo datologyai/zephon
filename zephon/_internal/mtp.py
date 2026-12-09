@@ -320,9 +320,9 @@ def _mtp_worker(
         # remain outside the frozen generation.
         freezer = GCFreeze(gc_freeze)
         pipeline = cloudpickle.loads(pipeline_bytes)
-        if restore_ckpt is None:
-            # start() leaves calibration to this child. Ordinary iteration has
-            # already primed the work source in the trainer.
+        # start() leaves token calibration to this child. Plain iter() primes in
+        # the trainer and sends the ratios here. A restore loads its saved ratios.
+        if restore_ckpt is None and pipeline.ws.requires_token_priming:
             pipeline._prime_worksource(in_mtp=True)
         # We cannot iterate the pipeline directly (``for item in pipeline``)
         # because (a) with mtp_mode=True the pipeline's __iter__ would

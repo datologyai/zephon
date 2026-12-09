@@ -1113,11 +1113,19 @@ def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
     queue_factory.assert_not_called()
 
 
-@pytest.mark.parametrize("checkpoint", [None, {"version": 2}])
-def test_worker_primes_fresh_stream_and_preserves_restored_ratios(
-    monkeypatch: pytest.MonkeyPatch, checkpoint: dict[str, int] | None
+@pytest.mark.parametrize(
+    ("checkpoint", "needs_priming", "expect_prime"),
+    [(None, True, True), (None, False, False), ({"version": 2}, True, False)],
+    ids=["explicit-start", "primed-in-trainer", "restored-ratios"],
+)
+def test_worker_primes_only_pending_token_ratios(
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoint: dict[str, int] | None,
+    needs_priming: bool,
+    expect_prime: bool,
 ) -> None:
     pipe = mock.Mock()
+    pipe.ws.requires_token_priming = needs_priming
     pipe._build_raw_iter.return_value = (mock.Mock(), iter(()), True)
     monkeypatch.setattr(cloudpickle, "loads", lambda _: pipe)
     monkeypatch.setattr(mtp.signal, "signal", mock.Mock())
@@ -1127,7 +1135,7 @@ def test_worker_primes_fresh_stream_and_preserves_restored_ratios(
         b"pipeline", checkpoint, mock.Mock(), mock.Mock(), 2, gc_freeze=False
     )
     expected = [mock.call._build_raw_iter(restore_ckpt=checkpoint)]
-    if checkpoint is None:
+    if expect_prime:
         expected.insert(0, mock.call._prime_worksource(in_mtp=True))
     assert [
         call
