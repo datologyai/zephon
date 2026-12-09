@@ -67,11 +67,13 @@ from zephon.options import IpcTransport
 # tracebacks to stderr.  Idempotent via ``faulthandler.is_enabled()``.
 setup_faulthandler()
 
+from zephon._internal.branching import Router
 from zephon._internal.flush_context import shutdown_flush
 from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
+from zephon._internal.runners.branching import tag_branches
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
@@ -104,6 +106,8 @@ from zephon._internal.utils.shm_coalesce import (
 )
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.ops.base import BaseOp, OpContext, StageInfo
+from zephon.ops.children import tombstones_for_record
+from zephon.types import SampleRecord, StreamItem
 
 Q = TypeVar("Q")
 
@@ -125,6 +129,9 @@ _SHUTDOWN_WATCHDOG_TIMEOUT = float(os.environ.get("ZEPHON_SHUTDOWN_WATCHDOG", "0
 #: to tighten resubmit-round-trip latency.
 _WATCHDOG_POLL_S = float(os.environ.get("ZEPHON_WATCHDOG_POLL_S", "5.0"))
 _SERVICE_POLL_S = 0.1
+#: How often the watchdog, waiting for room to resubmit a dead worker's
+#: command, checks that the replacement worker is alive and the run continues.
+_RESUBMIT_POLL_S = 0.1
 #: How often a worker waiting for a command or a result permit checks that the
 #: process owning it is still alive.
 _PARENT_POLL_S = 1.0
@@ -402,6 +409,9 @@ class _ProcessWorkerConfig:
     worker_seq_slots: Any = None
     spawn_wall_ns: int = 0  # Main process wall-clock time at spawn start
     memory_policy: PayloadMemoryPolicy | None = DEFAULT_PAYLOAD_MEMORY_POLICY
+    #: When the op is U, its split's router and name, serialized with
+    #: cloudpickle like the op: the worker tags each output with its branch.
+    route_bytes: bytes | None = None
 
 
 QueueFactory = Callable[..., _ClosableQueue[Any]]
@@ -466,6 +476,11 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
         # tokenizers, transform functions, etc.) stays alive for the entire
         # worker lifetime as an unused local variable.
         del op_proto
+        route: tuple[Router, str] | None = (
+            None
+            if config.route_bytes is None
+            else cloudpickle.loads(config.route_bytes)
+        )
         stage_info = StageInfo(
             stage_index=config.stage_index,
             stage_name=config.stage_name,
@@ -512,6 +527,9 @@ def _process_worker_main(config: _ProcessWorkerConfig) -> None:
                 resolve_lazy_payloads(batch)
                 start_ns = time.perf_counter_ns() if command.collect_metrics else 0
                 outputs = op_instance.process_many(batch)
+                if route is not None:
+                    # U's work, done while its outputs are decoded.
+                    outputs = list[StreamItem](tag_branches(outputs, *route))
                 proc_ns = (
                     time.perf_counter_ns() - start_ns if command.collect_metrics else 0
                 )
@@ -644,6 +662,14 @@ class _ProcessOperatorState(QueueDrainOperatorState["RunnerResult | _RelaxSignal
         )
         # note that this is just a temporary q regular queue that we will replace with a proper mp.Queue
         self.result_queue = queue.Queue[RunnerResult | _RelaxSignal](maxsize=1)
+
+    def start_run(self) -> None:
+        """Also drop sentinel results a pump that raised left unhandled.
+
+        ``_launch_workers`` gives each run a new ``result_queue``.
+        """
+        super().start_run()
+        self._local_results.clear()
 
     def _own_retained_inputs(self, items: list[RunnerStreamIn]) -> None:
         # When the accumulator only reads metadata, keep copies inline through
@@ -778,8 +804,8 @@ class ProcessStageRunner(
     Single-operator direct-IPC fast path
     ------------------------------------
 
-    For stages that contain a single operator, the runner enables a direct IPC
-    fast path:
+    For stages that contain a single operator and no branch point, the runner
+    enables a direct IPC fast path:
 
     * Instead of spinning per-operator pump threads in the main process, the
       feeder thread (:meth:`_start_direct_ipc_feeder`) drives buffering and
@@ -867,9 +893,7 @@ class ProcessStageRunner(
         process_factory = cast(ProcessFactory, getattr(ctx, "Process"))
         self._semaphore_factory: SemaphoreFactory = semaphore_factory
         self._process_factory: ProcessFactory = process_factory
-        self._service_queue = cast(
-            _ClosableQueue[_ServiceRequest | None], self._make_ipc_queue("service")
-        )
+        self._service_queue = self._make_service_queue()
         self._service_thread: threading.Thread | None = None
         self._service_stop = threading.Event()
         self._service_responses: dict[int, _ClosableQueue[tuple[bool, Any]]] = {}
@@ -878,7 +902,8 @@ class ProcessStageRunner(
         self._service_cancelled = ctx.Value("b", 0, lock=False)
         self._service_pending: dict[int, _SharedFlag] = {}
         self._next_worker_id = 0
-        self._single_op_direct_ipc = len(stage.nodes) == 1
+        # A stage with a branch point routes and merges on pump threads.
+        self._single_op_direct_ipc = len(stage.nodes) == 1 and not stage.merges
         # Cleanup can reenter shutdown through GC callbacks.
         self._shutdown_lock = threading.RLock()
         self._workers_shutdown = False
@@ -935,6 +960,12 @@ class ProcessStageRunner(
                 transport=self._ipc_transport,
                 buffer_bytes=self._ipc_buffer_bytes,
             ),
+        )
+
+    def _make_service_queue(self) -> _ClosableQueue[_ServiceRequest | None]:
+        """Make the queue workers send context-service requests on."""
+        return cast(
+            _ClosableQueue[_ServiceRequest | None], self._make_ipc_queue("service")
         )
 
     @staticmethod
@@ -1010,6 +1041,11 @@ class ProcessStageRunner(
         super()._start_operator_threads(context)
 
     def _before_run(self, context: ConcurrentRunContext) -> None:
+        if self._workers_shutdown:
+            # The last run's shutdown closed the service queue and released
+            # its semaphores; this run's workers need a live one. Each run's
+            # _launch_workers makes the other queues and semaphores anew.
+            self._service_queue = self._make_service_queue()
         # Reset shutdown flag for runner reuse (start -> stop -> start)
         self._workers_shutdown = False
         self._service_cancelled.value = 0
@@ -1403,6 +1439,13 @@ class ProcessStageRunner(
                     self._exhaust_seq(state, seq, pid, exitcode)
                     continue
                 state.retry_counts[seq] = attempts
+            elif state.retry_counts.get(seq, 0) > self._max_worker_retries:
+                # Exhausted, and its result waits for the pump (see
+                # _exhaust_seq): running it again would kill another worker.
+                # Post the result again instead: with one worker, the result
+                # queue was just replaced, and the old one may still hold it.
+                self._post_dropped_branch_batch(state, seq)
+                continue
             to_resubmit.append(seq)
 
         # Deterministic mode only: post a ``_RelaxSignal`` so the pump
@@ -1423,27 +1466,68 @@ class ProcessStageRunner(
         # Non-det mode doesn't deadlock this way — permits are released
         # on arrival already via ``_forward_ready_result``, so workers
         # never back up against a stuck emit.  Skip the signal.
+        #
+        # The result queue is unbounded, so this put never waits for room.
         if state.deterministic and to_resubmit:
             try:
                 state.result_queue.put(_RelaxSignal(frozenset(to_resubmit)))
-            except ValueError:
-                # Queue closed mid-shutdown.  Pipeline is tearing down;
-                # skipping the signal is the right call.
+            except (ValueError, QueueTransportError):
+                # Queue closed mid-shutdown or aborted.  Pipeline is tearing
+                # down; skipping the signal is the right call.
                 return
 
-        # Resubmit.  The fresh worker is already draining ``task_queue`` so
-        # these puts can't deadlock.
+        # Resubmit.  The replacement drains ``task_queue``, but it can die as
+        # well (e.g. on the first command it takes), and then nothing frees
+        # room in a full queue.  ``_resubmit`` gives up instead of waiting
+        # forever with ``_shutdown_lock`` held; the next poll handles that
+        # death and resubmits whatever is still pending.
         task_queue = state.task_queue
         if task_queue is not None:
             for seq in to_resubmit:
                 cmd = state.pending_commands.get(seq)
                 if cmd is None:
                     continue
-                try:
-                    task_queue.put(cmd)
-                except ValueError:
-                    # Queue closed mid-shutdown.
+                if not self._resubmit(task_queue, cmd, proc):
                     return
+
+    def _resubmit(
+        self,
+        task_queue: _QueueLike[_WorkerCommand],
+        cmd: _WorkerCommand,
+        replacement: BaseProcess,
+    ) -> bool:
+        """Put a dead worker's command back on ``task_queue``.
+
+        The watchdog calls this with ``_shutdown_lock`` held, so it waits for
+        room in short steps and gives up once nothing will make room: the
+        replacement worker died, the run is stopping, or the queue is closed.
+
+        Args:
+            task_queue: The op's task queue.
+            cmd: The command to resubmit.
+            replacement: The worker just spawned in the dead worker's slot.
+
+        Returns:
+            Whether ``cmd`` was queued.  On False the caller stops
+            resubmitting; if the replacement died, the watchdog's next poll
+            handles that death and resubmits every command still pending.
+        """
+        while True:
+            try:
+                task_queue.put(cmd, timeout=_RESUBMIT_POLL_S)
+                return True
+            except queue.Full:
+                pass
+            except (ValueError, QueueTransportError):
+                # Queue closed mid-shutdown or aborted.
+                return False
+            context = self._active_context
+            if (
+                not replacement.is_alive()
+                or self._watchdog_stop.is_set()
+                or (context is not None and context.stop_event.is_set())
+            ):
+                return False
 
     def _log_worker_death(
         self,
@@ -1513,8 +1597,20 @@ class ProcessStageRunner(
 
         Non-deterministic mode: drop the sample silently (log loudly).
         Downstream ordering is not a contract, so consumers see a
-        pipeline that simply skipped a poisoned sample.
+        pipeline that simply skipped a poisoned sample. A branch op still
+        reports the dropped batch, as a result that holds only tombstones
+        for the dropped records: the merge waits for every piece of a slice,
+        and the tombstones let the engine release the records' chunks.
         """
+        if state.in_branch and not state.deterministic:
+            # The command stays pending, so the pump takes this result as the
+            # batch's first arrival before it can see the op idle. Until it
+            # does, the seq is a bystander when another worker dies, which
+            # must not run it again (see _handle_dead_worker).
+            state.retry_counts[seq] = self._max_worker_retries + 1
+            self._post_dropped_branch_batch(state, seq)
+            self._log_dropped_seq(state, seq)
+            return
         state.pending_commands.pop(seq, None)
         state.retry_counts.pop(seq, None)
         if state.deterministic:
@@ -1556,15 +1652,51 @@ class ProcessStageRunner(
             # idle; emit nothing downstream.  We do not rely on the pump
             # to observe this — we adjust the counter directly.
             state.inflight.try_decrement()
-            print(
-                f"[zephon] DROPPED seq={seq} after "
-                f"{self._max_worker_retries} retries (non-deterministic mode). "
-                f"Sample lost; pipeline continues. "
-                f"stage={state.stage_name!r} op={state.node.name!r} "
-                f"({rank_ctx()})",
-                file=sys.stderr,
-                flush=True,
+            self._log_dropped_seq(state, seq)
+
+    def _post_dropped_branch_batch(
+        self, state: "_ProcessOperatorState", seq: int
+    ) -> None:
+        """Report a branch op's dropped batch: a tombstone for each record.
+
+        The merge waits for every piece of a slice, and the tombstones let
+        the engine release the records' chunks. The pump drops a second copy
+        of the result, as it does any result whose seq is no longer pending.
+        """
+        cmd = state.pending_commands.get(seq)
+        tombstones: list[StreamItem] = [
+            tombstone
+            for item in (cmd.batch if cmd is not None else [])
+            if isinstance(item, SampleRecord) and not item.meta.is_sentinel
+            for tombstone in tombstones_for_record(item)
+        ]
+        try:
+            state.result_queue.put(
+                RunnerResult(
+                    seq=seq,
+                    payload=tombstones,
+                    wait_ns=0,
+                    consumed_elements=0,
+                    consumed_bytes=0,
+                    queue_depth_snapshot=-1,
+                    proc_ns=0,
+                    collect_metrics=False,
+                    ack=None,
+                )
             )
+        except Exception:  # noqa: BLE001 - queue closed during shutdown
+            pass
+
+    def _log_dropped_seq(self, state: "_ProcessOperatorState", seq: int) -> None:
+        print(
+            f"[zephon] DROPPED seq={seq} after "
+            f"{self._max_worker_retries} retries (non-deterministic mode). "
+            f"Sample lost; pipeline continues. "
+            f"stage={state.stage_name!r} op={state.node.name!r} "
+            f"({rank_ctx()})",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _start_service_thread(self) -> None:
         if self._service_thread is not None:
@@ -1800,6 +1932,7 @@ class ProcessStageRunner(
         self._service_responses[worker_id] = resp_queue
         self._service_pending[worker_id] = self._mp_context.Value("b", 0, lock=False)
         ctx_payload = self._build_worker_ctx(worker_id, resp_queue)
+        route = state.route
         config = _ProcessWorkerConfig(
             worker_index=worker_index,
             worker_id=worker_id,
@@ -1815,6 +1948,9 @@ class ProcessStageRunner(
             worker_seq_slots=state.worker_seq_slots,
             spawn_wall_ns=spawn_wall_ns,
             memory_policy=self._memory_policy,
+            route_bytes=(
+                None if route is None else cloudpickle.dumps((route.router, route.name))
+            ),
         )
         proc: BaseProcess = self._process_factory(
             target=_process_worker_main,
@@ -2241,24 +2377,29 @@ class ProcessStageRunner(
                 # If queue is full, workers may be blocked on semaphores
                 # Try draining results to release semaphores
                 if state is not None and context is not None:
-                    try:
-                        # Drain a few results to release semaphores
-                        next_queue = self._next_queue_for(state)
-                        for _ in range(3):
-                            try:
-                                item = self._get_result(state)
-                                state.pump_timer.note("batches_completed")
-                                with state.pump_timer.measure("result_handle"):
-                                    self._handle_result(
-                                        state, item, next_queue, context
-                                    )
-                            except queue.Empty:
-                                break
-                        if context.stop_event.is_set():
-                            return
-                    except Exception:
-                        # If draining fails, continue retrying
-                        pass
+                    # Drain a few results to release semaphores
+                    next_queue = self._next_queue_for(state)
+                    for _ in range(3):
+                        try:
+                            item = self._get_result(state)
+                        except (
+                            queue.Empty,
+                            ValueError,
+                            OSError,
+                            EOFError,
+                            QueueTransportError,
+                        ):
+                            # Nothing to read, or the queue closed or broke:
+                            # keep retrying the put.
+                            break
+                        state.pump_timer.note("batches_completed")
+                        # A result that fails here, such as one the merge
+                        # rejects, propagates to the pump's error handler,
+                        # as it does from the pump's own drain.
+                        with state.pump_timer.measure("result_handle"):
+                            self._handle_result(state, item, next_queue, context)
+                    if context.stop_event.is_set():
+                        return
                 continue
         # Only reached when block_on_exhaustion=False
         print(

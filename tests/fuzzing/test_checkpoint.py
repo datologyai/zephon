@@ -28,7 +28,7 @@ pytestmark = [
     ),
 ]
 
-Runner = Literal["inline", "threads"]
+Runner = Literal["inline", "threads", "process"]
 ShuffleAlgorithm = Literal["streaming", "block", "block_warmup"]
 
 _MAX_EXAMPLES = int(os.environ.get("ZEPHON_FUZZ_EXAMPLES", "12"))
@@ -88,7 +88,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
         runners=tuple(
             draw(
                 st.lists(
-                    st.sampled_from(["inline", "threads"]),
+                    st.sampled_from(["inline", "threads", "process"]),
                     min_size=2,
                     max_size=4,
                 )

@@ -34,7 +34,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        python_version: ["3.10", "3.12", "3.13"]
+        python_version: ["3.11", "3.12", "3.13"]
         runner: ["ubuntu-latest"]
         shard: ["process-runner", "remainder"]
         include:
@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python_version: ["3.10", "3.14t"]
+        python_version: ["3.11", "3.14t"]
         tokenizers_version: ["1.0.0rc1", "1.0.0rc2", "1.0.0rc3"]
     steps:
     - uses: actions/checkout@v4
@@ -131,10 +131,9 @@ jobs:
     - name: Setup tokenizers v1 and Transformers parity reference
       run: |
         uv sync --python ${{ matrix.python_version }} --group dev
-        uv venv --python 3.10 "$RUNNER_TEMP/transformers-reference"
+        uv venv --python 3.11 "$RUNNER_TEMP/transformers-reference"
         uv pip install --python "$RUNNER_TEMP/transformers-reference/bin/python" transformers "tokenizers<1"
-        uv pip install transformers pytest-timeout \
-          "${{ matrix.python_version == '3.10' && 'torch==2.5.0' || 'torch' }}"
+        uv pip install transformers pytest-timeout torch
         # Keep real Transformers installed to detect when its v1 support arrives.
         uv pip install --no-deps "tokenizers==${{ matrix.tokenizers_version }}"
     - name: Run tokenizer and pipeline tests
@@ -166,7 +165,7 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
-        python-version: "3.10"
+        python-version: "3.11"
     - name: Expose runner image for cache keys
       run: echo "IMAGE_OS=${ImageOS:?}" >> "$GITHUB_ENV"
     - uses: astral-sh/setup-uv@v6
@@ -176,7 +175,7 @@ jobs:
     - name: Setup
       run: |
         set -ex
-        uv sync --python 3.10 --resolution lowest-direct --group dev --group test --all-extras
+        uv sync --python 3.11 --resolution lowest-direct --group dev --group test --all-extras
     - name: Run Unit Tests
       run: |
         set -ex
@@ -191,7 +190,7 @@ jobs:
             )
             ;;
         esac
-        uv run --python 3.10 --no-sync pytest "${test_targets[@]}" \
+        uv run --python 3.11 --no-sync pytest "${test_targets[@]}" \
           -m "not integration and not requires_ray" --maxfail=10
   packaging:
     name: Packaging Tests

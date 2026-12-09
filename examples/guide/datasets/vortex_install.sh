@@ -1,3 +1,3 @@
-# Install Zephon with the vortex extra (needs Python 3.11 or newer).
+# Install Zephon with the vortex extra.
 
 pip install "zephon[vortex]"

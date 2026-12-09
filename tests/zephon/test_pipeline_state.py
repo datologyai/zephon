@@ -115,7 +115,7 @@ def _branched_pipeline(rows: list[dict[str, Any]], runner: str) -> PublicPipelin
     )
 
 
-@pytest.mark.parametrize("runner", ["inline", "threads"])
+@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
 def test_branched_pipeline_checkpoint_restore_resumes_from_saved_position(
     runner: str,
 ) -> None:

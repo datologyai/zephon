@@ -35,9 +35,17 @@ import types
 import typing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, TypeAlias, TypeVar, Union, cast, get_args, get_origin
-
-from typing_extensions import Self  # typing.Self is 3.11+; project supports 3.10
+from typing import (
+    Any,
+    ClassVar,
+    Self,
+    TypeAlias,
+    TypeVar,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 _V = TypeVar("_V")
 # Engine checkpoints write integer lane IDs; JSON restores supply string keys.

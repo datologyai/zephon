@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 # record through every branch op, so require_runner_support() refuses it.
 # TODO(branching): add each runner as its support lands; once all four are
 # in, delete SUPPORTED_RUNNERS and require_runner_support().
-SUPPORTED_RUNNERS: frozenset[str] = frozenset({"inline", "threads"})
+SUPPORTED_RUNNERS: frozenset[str] = frozenset({"inline", "process", "threads"})
 
 _BATCHING_ONLY_ACCUMULATORS = (CountingAccumulator, PassthroughAccumulator)
 
