@@ -188,7 +188,8 @@ def test_finalize_dataset_catalogs_bakes_fingerprints(tmp_path: Path) -> None:
     assert handle is not None
     assert handle.fingerprint is None
 
-    finalize_dataset_catalogs({0: ds}, StoreOptions())
+    datasets = {0: ds}
+    assert finalize_dataset_catalogs(datasets, StoreOptions()) is datasets
     baked = handle.fingerprint
     assert baked is not None
 
@@ -488,3 +489,30 @@ def test_prepare_cloud_catalogs_skips_local_and_huggingface(
     multi_store.prepare_cloud_catalogs_for_fork(datasets, StoreOptions())
     helper.assert_not_called()
     assert all(ds._metadata is None for ds in datasets.values())
+
+
+def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path)
+    finalize_dataset_catalogs({0: resolved}, StoreOptions())
+    ds._adopt_catalog(resolved)
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+
+    multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+
+    helper.assert_not_called()
+
+
+def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ds = Dataset("mem", {"kind": "inmem", "shards": {}}, path="s3://bucket/data")
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+
+    multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+
+    helper.assert_not_called()

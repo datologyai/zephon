@@ -5,32 +5,22 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any, Mapping, cast
+from urllib.parse import urlparse
 
 from .azure import AzureBackend
 from .base import LocalPathBackend, StorageBackend
+from .gcs import GCSBackend
+from .hf import HFBackend
 from .local import LocalFSBackend
+from .obstore import ObstoreBackend
+from .s3 import S3Backend
 
-
-def _make_s3_backend() -> StorageBackend:
-    from .s3 import S3Backend
-
-    return S3Backend()
-
-
-def _make_gcs_backend() -> StorageBackend:
-    from .gcs import GCSBackend
-
-    return GCSBackend()
-
-
-def _make_azure_backend() -> StorageBackend:
-    return AzureBackend()
-
-
-def _make_hf_backend() -> StorageBackend:
-    from .hf import HFBackend
-
-    return HFBackend()
+_BACKENDS_BY_SCHEME: dict[str, type[StorageBackend]] = {
+    **dict.fromkeys(S3Backend.valid_schemes, S3Backend),
+    **dict.fromkeys(GCSBackend.valid_schemes, GCSBackend),
+    **dict.fromkeys(AzureBackend.valid_schemes, AzureBackend),
+    "hf": HFBackend,
+}
 
 
 class RouterStorageBackend(StorageBackend):
@@ -47,39 +37,34 @@ class RouterStorageBackend(StorageBackend):
 
     def __init__(self, *, local_root: Path | None = None) -> None:
         self._local = LocalFSBackend(root=local_root or Path("/"))
-        self._s3 = None
-        self._gcs = None
-        self._azure = None
-        self._hf = None
+        self._backends: dict[type[StorageBackend], StorageBackend] = {
+            LocalFSBackend: self._local
+        }
 
-    def _backend_for(self, path: str) -> StorageBackend:
-        import urllib.parse as _url
-
+    @staticmethod
+    def _backend_type(path: str) -> type[StorageBackend] | None:
         # ``dataset:v1/x.jsonl`` is a local file that urlparse reads as a scheme.
         if "://" not in path:
-            return self._local
-        scheme = _url.urlparse(path).scheme
-        if scheme == "s3":
-            if self._s3 is None:
-                self._s3 = _make_s3_backend()
-            return self._s3
-        if scheme in {"gs", "gcs"}:
-            if self._gcs is None:
-                self._gcs = _make_gcs_backend()
-            return self._gcs
-        if scheme in AzureBackend.valid_schemes:
-            if self._azure is None:
-                self._azure = _make_azure_backend()
-            return self._azure
-        if scheme == "hf":
-            if self._hf is None:
-                self._hf = _make_hf_backend()
-            return self._hf
-        raise ValueError(
-            f"Unsupported storage URL scheme {scheme!r} in {path!r}; expected a "
-            "local path or one of s3://, gs://, gcs://, az://, azure://, "
-            "abfs://, abfss://, hf://"
-        )
+            return LocalFSBackend
+        return _BACKENDS_BY_SCHEME.get(urlparse(path).scheme)
+
+    @classmethod
+    def uses_obstore(cls, path: str) -> bool:
+        """Identify obstore routes without constructing a backend or opening storage."""
+        backend = cls._backend_type(path)
+        return backend is not None and issubclass(backend, ObstoreBackend)
+
+    def _backend_for(self, path: str) -> StorageBackend:
+        backend = self._backend_type(path)
+        if backend is None:
+            raise ValueError(
+                f"Unsupported storage URL scheme {urlparse(path).scheme!r} in {path!r}; expected a "
+                "local path or one of s3://, gs://, gcs://, az://, azure://, "
+                "abfs://, abfss://, hf://"
+            )
+        if backend not in self._backends:
+            self._backends[backend] = backend()
+        return self._backends[backend]
 
     def open(self, path: str, mode: str = "rb", **kwargs: Any) -> IO[bytes] | IO[str]:
         return self._backend_for(path).open(path, mode, **kwargs)

@@ -13,11 +13,6 @@ Set ``mp_context`` to choose the start method for operator workers and token
 calibration. MTP inherits this setting by default. Set ``mtp_mp_context``
 to choose a different start method for the process that runs the pipeline.
 
-In scripts, put the training entry point under ``if __name__ == "__main__":``
-when using ``spawn``, ``forkserver``, or ``fork`` workers with S3, GCS or Azure
-sources. Zephon starts a helper with ``spawn`` to discover these cloud sources
-before forking workers.
-
 .. automodule:: zephon.options
    :members:
    :show-inheritance:

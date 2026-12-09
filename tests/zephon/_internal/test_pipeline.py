@@ -670,7 +670,7 @@ def test_cloud_preparation_precedes_token_calibration(
     calls: list[str] = []
     work.prime.side_effect = lambda **kwargs: calls.append("prime")
     monkeypatch.setattr(
-        "zephon._internal.io.stores.multi.prepare_cloud_catalogs_for_fork",
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork",
         lambda datasets, options: calls.append("discover"),
     )
     pipe._prime_worksource()

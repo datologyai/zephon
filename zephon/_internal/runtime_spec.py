@@ -73,6 +73,11 @@ class RuntimeSpec:
     final_prefetch: int
     deterministic: bool
 
+    @property
+    def uses_process_runner(self) -> bool:
+        """Whether any resolved stage runs operators in worker processes."""
+        return any(stage.runner_type == "process" for stage in self.stages)
+
     def explain(self, plan: Plan) -> str:
         """ASCII execution graph matching ``Engine.explain()`` format.
 

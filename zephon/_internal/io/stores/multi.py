@@ -7,7 +7,6 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterator, Mapping, cast
-from urllib.parse import urlparse
 
 import numpy as np
 
@@ -27,11 +26,8 @@ from zephon._internal.io.resolvers.cache.layout import (
     validate_raw_cache_dataset_names,
 )
 from zephon._internal.io.storage import (
-    AzureBackend,
-    GCSBackend,
     LocalFSBackend,
     RouterStorageBackend,
-    S3Backend,
     StorageBackend,
 )
 from zephon._internal.io.stores.file_backed import FileBackedDatasetShardView
@@ -76,30 +72,18 @@ def _ensure_attached(dataset: Dataset) -> ShardCatalog:
 
 def finalize_dataset_catalogs(
     datasets: Mapping[int, Dataset], options: StoreOptions | None = None
-) -> None:
-    """Set the process-global catalog dir and finalize each file-backed handle.
+) -> Mapping[int, Dataset]:
+    """Set the catalog directory, finalize file-backed handles, and return the mapping.
 
-    Called by the Engine before runners spawn: this is the one full build per
-    node (source-key-locked in ``finalize``), and it bakes each handle's
-    ``fingerprint`` onto the shared handle that ships in ctx.
+    Engine preflight and the spawned discovery helper use the same source-key
+    lock in ``finalize`` for one full build per node. The returned descriptors
+    carry the catalog fingerprints that workers use to attach.
     """
     set_catalog_dir(StoreOptions.from_any(options))
     for dataset in datasets.values():
         if dataset._catalog_handle is None:
             continue  # in-memory dataset
         _ensure_attached(dataset)
-
-
-_OBSTORE_SCHEMES = (
-    S3Backend.valid_schemes | GCSBackend.valid_schemes | AzureBackend.valid_schemes
-)
-
-
-def _finalize_in_helper(
-    datasets: dict[int, Dataset], options: StoreOptions
-) -> dict[int, Dataset]:
-    finalize_dataset_catalogs(datasets, options)
-    # Dataset pickling sends only pinned handles. Shard arrays stay on disk.
     return datasets
 
 
@@ -110,23 +94,28 @@ def prepare_cloud_catalogs_for_fork(
     cloud = {
         key: ds
         for key, ds in datasets.items()
-        if urlparse(ds._source_path() or "").scheme in _OBSTORE_SCHEMES
+        if RouterStorageBackend.uses_obstore(ds._source_path() or "")
     }
     if not cloud:
         return
     directory = set_catalog_dir(options)
+    # With spawn, preflight can rebuild a missing catalog from cloud storage in this process.
+    # Before fork, check the pinned catalog locally so a helper handles any cloud I/O.
     pending = {
         key: ds
         for key, ds in cloud.items()
-        if ds._metadata is None
-        or ds._metadata.handle is None
-        or not ds._metadata.handle.available_locally(directory)
+        if (metadata := ds._metadata) is None
+        or (
+            metadata.handle is not None
+            and not metadata.handle.available_locally(directory)
+        )
     }
     if pending:
+        # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
         with ProcessPoolExecutor(
             max_workers=1, mp_context=mp.get_context("spawn")
         ) as pool:
-            resolved = pool.submit(_finalize_in_helper, pending, options).result()
+            resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()
         for key, ds in resolved.items():
             pending[key]._adopt_catalog(ds)
 

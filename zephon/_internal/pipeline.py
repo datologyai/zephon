@@ -32,6 +32,7 @@ from zephon._internal.coordination import CheckpointCoordinator, make_coordinato
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split
+from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
@@ -51,6 +52,7 @@ from zephon._internal.runtime_spec import (
 )
 from zephon._internal.stream import EngineSample
 from zephon._internal.utils import buffered_iterable
+from zephon._internal.utils.fork_safety import uses_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.torch_compat import detect_loader_kind
 from zephon.io.options import StoreOptions
@@ -1256,9 +1258,7 @@ class Pipeline(_RecordOps):
         if self._engine is not None and not self._engine._closed:
             # After restore, the live clones already carry checkpointed ratios.
             return
-        from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
-        from zephon._internal.utils.fork_safety import uses_fork
-
+        # Token calibration can read shard metadata and fork workers before an Engine exists.
         opts = self._options
         if uses_fork(opts.mp_context) or (
             opts.mtp_mode and uses_fork(opts.mtp_mp_context)
