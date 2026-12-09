@@ -571,12 +571,10 @@ class MTPPipeline:
         self._buffer_size = buffer_size
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
-        # Use the engine's start method (RuntimeOptions.mp_context, default
-        # "spawn"), never fork: the parent's live CUDA and obstore tokio runtime
-        # don't survive fork(), so a forked child segfaults. The IPC primitives
-        # below must share this context with the Process.
+        # The coordinator and its IPC primitives must use the same context.
         ctx = _resolve_mp_context(pipeline._options.mp_context)
-
+        # Spawn starts a fresh interpreter. Fork inherits the trainer's native
+        # state, including CUDA and obstore's Tokio runtime if initialized.
         check_before_start(ctx)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures

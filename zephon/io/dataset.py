@@ -50,13 +50,20 @@ from zephon.io.memory import InMemoryShard
 class _DatasetMetadata:
     backend: Mapping[str, object]
     path: str | None
+    # File-backed discovery supplies a handle to the node-local shard catalog.
     handle: _ShardCatalogHandle | None = field(default=None, compare=False)
+    # The driver plans with these arrays before the full catalog exists. Pickling
+    # omits them so workers map the shared catalog or derive counts from in-memory
+    # shards. Neither read path keeps a private copy of the arrays.
     ids: np.ndarray | None = field(default=None, compare=False, repr=False)
     counts: np.ndarray | None = field(default=None, compare=False, repr=False)
 
 
-class _DatasetDiscovery:
-    """Process-local discovery state behind the public descriptor fields."""
+class _DatasetFields:
+    """Dataset inherits these properties so its frozen dataclass fields resolve on access.
+
+    The first metadata read discovers the source and stores the result on that Dataset.
+    """
 
     _source: tuple[str, str | None] | None = None
     _metadata: _DatasetMetadata | None = None
@@ -89,7 +96,7 @@ class _DatasetDiscovery:
 
 
 @dataclass(frozen=True, init=False, repr=False)
-class Dataset(_DatasetDiscovery):
+class Dataset(_DatasetFields):
     """Descriptor for a dataset with index and backend info.
 
     Instances are created via ``from_path`` (file-backed) or ``from_dict``
@@ -97,7 +104,7 @@ class Dataset(_DatasetDiscovery):
 
     - ``name``: a user-facing identifier used in mixtures
     - ``backend``: opaque metadata that lets FetchOp build a reader later
-    - ``path``: original filesystem path if file-backed, otherwise ``None``
+    - ``path``: resolved dataset path if file-backed, otherwise ``None``
 
     File-backed datasets also carry a few-KB handle to the node-local shard
     catalog after discovery; this is what travels in ctx, not
@@ -206,6 +213,7 @@ class Dataset(_DatasetDiscovery):
         metadata = self._metadata
         if metadata is None:
             return {"name": self.name, "_source": self._source}
+        # Workers recover IDs and counts from the catalog or the in-memory shards.
         return {
             "name": self.name,
             "backend": metadata.backend,
@@ -219,7 +227,7 @@ class Dataset(_DatasetDiscovery):
         if "_source" in state:
             object.__setattr__(self, "_source", state["_source"])
         else:
-            # The same representation as eager Dataset pickles from older releases.
+            # Restore the discovered backend and its catalog handle.
             object.__setattr__(
                 self,
                 "_metadata",
@@ -241,6 +249,10 @@ class Dataset(_DatasetDiscovery):
         Store the location without reading it. Pipeline startup (or the first
         explicit metadata access, including len(dataset)) resolves and pins the
         source. Missing paths and invalid formats are reported at that point.
+
+        Discovery retains only the shard IDs and row counts the work source needs
+        for planning. The engine builds the full shard catalog once per node, or
+        the store builder finalizes it on demand when used without an engine.
 
         Args:
             name: Logical dataset name used in mixtures and debugging.
@@ -282,7 +294,7 @@ class Dataset(_DatasetDiscovery):
         Discovery raises FileNotFoundError for a missing path and ValueError for
         an invalid dataset directory or unsupported format.
         """
-        # Anchor relative paths now so changing directory cannot change the dataset.
+        # Anchor relative paths at construction so changing directory preserves the source.
         source = path if "://" in path else str(Path(path).absolute())
         dataset = object.__new__(cls)
         dataset.__setstate__({"name": name, "_source": (source, fmt)})

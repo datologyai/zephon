@@ -6,8 +6,10 @@ import pickle
 import random
 import warnings
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from pathlib import Path
+from threading import Barrier
 from typing import Any, Literal
 
 import numpy as np
@@ -5822,3 +5824,23 @@ def test_len_initializes_file_backed_cursors_on_demand(tmp_path: Path) -> None:
     (root / "records.jsonl").write_text('{"v":1}\n{"v":2}\n')
     assert len(source) == 2
     assert source.clone_for_lane(0, 1).next_chunk() is not None
+
+
+def test_independent_mixtures_discover_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    source = StaticMixtureWorkSource(
+        [Dataset.from_path("events", str(tmp_path))], {"events": 1.0}, chunk_size=1
+    )
+    twin = pickle.loads(pickle.dumps(source))
+    discovering = Barrier(2, timeout=5)
+    total = Dataset.total
+
+    def concurrent_total(dataset: Dataset) -> int:
+        discovering.wait()
+        return total(dataset)
+
+    monkeypatch.setattr(Dataset, "total", concurrent_total)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        assert list(threads.map(len, (source, twin))) == [1, 1]

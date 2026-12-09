@@ -37,9 +37,6 @@ from zephon.work.token_estimation import (
     prime_token_ratios,
 )
 
-# Held only during first materialization; recreated in a forked process.
-_CURSOR_INIT_LOCK = ForkAwareThreadLock()
-
 _GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15  # Used to decorrelate derived seeds.
 
 #: Multiplier applied to the largest shard when ``shuffle_block_size="auto"``.
@@ -2478,6 +2475,13 @@ def _schedule_mismatch(
     )
 
 
+class _MixtureInitLock(ForkAwareThreadLock):
+    """Give each mixture its own unlocked mutex after fork or unpickling."""
+
+    def __reduce__(self) -> tuple[type["_MixtureInitLock"], tuple[()]]:
+        return type(self), ()
+
+
 class _MixtureWorkSource(WorkSource):
     """Allocation, cursors, lanes and checkpoints shared by mixture work sources.
 
@@ -2541,6 +2545,7 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
+        self._init_lock = _MixtureInitLock()
         self._cursors: dict[str, _DatasetCursor] = {}
         # The normalized starting weights; a scheduled source may hold some at 0.
         self._weights = {name: weights[name] for name in component_order}
@@ -2682,7 +2687,7 @@ class _MixtureWorkSource(WorkSource):
         """Initialize once when planning first needs physical shard counts."""
         if self._knobs_by_name:
             return
-        with _CURSOR_INIT_LOCK:
+        with self._init_lock:
             if not self._knobs_by_name:
                 self._initialize_cursors()
 
@@ -2838,6 +2843,7 @@ class _MixtureWorkSource(WorkSource):
 
         clone = object.__new__(type(self))
         WorkSource.__init__(clone)
+        clone._init_lock = _MixtureInitLock()
 
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)
@@ -2871,8 +2877,8 @@ class _MixtureWorkSource(WorkSource):
         """Mapping of dataset_id to its Dataset descriptor.
 
         The engine forwards this mapping to FetchOp so it can construct a
-        dataset-aware shard store internally. The descriptors themselves do not
-        perform IO.
+        dataset-aware shard store internally. Reading this mapping does not
+        trigger dataset discovery.
         """
         # We expose a copy to avoid external objects interfering with our internal state.
         return dict(self._datasets_by_id)
