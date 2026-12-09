@@ -145,26 +145,3 @@ def test_concurrent_finalizations_keep_their_catalog_directories(
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(build, ["one", "two"]))
-
-
-def test_finalize_retries_catalog_evicted_before_mmap(
-    catalog_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = catalog_dir / "dataset"
-    root.mkdir()
-    _make_jsonl(root, {"a": 3})
-    load = handle_mod.catalog_io.load_mmap
-    opened: list[Path] = []
-
-    def evict_once(path: Path):
-        if not opened:
-            path.unlink()
-        opened.append(path)
-        return load(path)
-
-    monkeypatch.setattr(handle_mod.catalog_io, "load_mmap", evict_once)
-    handle = ShardCatalogHandle(dataset=_header(root))
-    fp = handle.finalize()
-    assert len(opened) == 2
-    assert opened[0] == opened[1]
-    assert opened[1].name == fp

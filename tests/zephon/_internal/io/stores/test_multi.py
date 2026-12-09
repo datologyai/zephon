@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -516,3 +516,25 @@ def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
     multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
 
     helper.assert_not_called()
+
+
+def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path / "source")
+    handle = resolved._catalog_handle
+    assert handle is not None
+    handle.fingerprint = "missing-fingerprint"
+    pool = Mock()
+    pool.submit.return_value.result.return_value = {0: resolved}
+    monkeypatch.setattr(
+        multi_store, "StartupProcessPool", lambda **_: nullcontext(pool)
+    )
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "catalogs"))
+
+    with pytest.raises(FileNotFoundError, match="demo.*missing-fingerprint.*catalogs"):
+        multi_store.prepare_cloud_catalogs_for_fork({0: dataset}, StoreOptions())
+
+    pool.submit.assert_called_once()
+    assert dataset._metadata is None
