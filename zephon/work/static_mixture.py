@@ -10,7 +10,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from multiprocessing.util import ForkAwareThreadLock
 from types import MemberDescriptorType
 from typing import Any, ClassVar, Literal, cast
 
@@ -23,6 +22,7 @@ from zephon._internal.checkpoint import (
     StaticMixtureStateV7 as _StaticMixtureStateV7,
 )
 from zephon._internal.token_counting import TokenCountingSpec as _TokenCountingSpec
+from zephon._internal.utils.fork_safety import new_discovery_lock
 from zephon._internal.utils.swrr import DeficitRoundRobin as _DeficitRoundRobin
 from zephon.io.dataset import Dataset
 from zephon.types import SampleId
@@ -54,6 +54,18 @@ class _Sentinel(Enum):
 _STOP_AFTER_PASSES_UNSET = _Sentinel.UNSET
 
 
+def _validate_block_size(spec: ShuffleBlockSpec) -> None:
+    if type(spec) is int:  # exact int — bool is an int subclass
+        if spec <= 0:
+            raise ValueError(
+                f"shuffle_block_size must be positive when given as int, got {spec}"
+            )
+    elif spec not in (None, "auto", "global"):
+        raise ValueError(
+            f"shuffle_block_size must be None, a positive int, 'auto', or 'global'; got {spec!r}"
+        )
+
+
 def _resolve_block_size(
     spec: ShuffleBlockSpec, total_samples: int, max_shard: int
 ) -> int | None:
@@ -67,23 +79,15 @@ def _resolve_block_size(
     The clamp to ``total_samples`` lets callers rely on
     ``block_size <= total_samples``.
     """
+    _validate_block_size(spec)
     if spec is None:
         return None
     if spec == "auto":
         resolved = _AUTO_BLOCK_SIZE_FACTOR * max_shard
     elif spec == "global":
         resolved = total_samples
-    elif type(spec) is int:  # exact int — bool is an int subclass
-        if spec <= 0:
-            raise ValueError(
-                f"shuffle_block_size must be positive when given as int, got {spec}"
-            )
-        resolved = spec
     else:
-        raise ValueError(
-            "shuffle_block_size must be None, a positive int, 'auto', or 'global'; "
-            f"got {spec!r}"
-        )
+        resolved = spec
     return min(resolved, total_samples)
 
 
@@ -2539,7 +2543,7 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        self._init_lock = ForkAwareThreadLock()
+        self._init_lock = new_discovery_lock()
         self._cursors: dict[str, _DatasetCursor] = {}
         # The normalized starting weights; a scheduled source may hold some at 0.
         self._weights = {name: weights[name] for name in component_order}
@@ -2549,6 +2553,7 @@ class _MixtureWorkSource(WorkSource):
         self._perm_block: int = -1
         self._perm_order: list[int] = []
 
+        _validate_block_size(shuffle_block_size)
         self._shuffle_block_size_spec: ShuffleBlockSpec = shuffle_block_size
 
         self._dataset_ids = {ds.name: i for i, ds in enumerate(self._datasets)}
@@ -2701,7 +2706,7 @@ class _MixtureWorkSource(WorkSource):
             for name, value in slots.items():
                 object.__setattr__(self, name, value)
         vars(self).update(state)
-        self._init_lock = ForkAwareThreadLock()
+        self._init_lock = new_discovery_lock()
 
     def _ensure_cursors(self) -> None:
         """Initialize once when planning first needs physical shard counts."""
@@ -2863,7 +2868,7 @@ class _MixtureWorkSource(WorkSource):
 
         clone = object.__new__(type(self))
         WorkSource.__init__(clone)
-        clone._init_lock = ForkAwareThreadLock()
+        clone._init_lock = new_discovery_lock()
 
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)

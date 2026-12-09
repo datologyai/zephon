@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from typing import Iterable
@@ -458,3 +459,57 @@ def test_pipeline_reads_dataset_created_after_configuration(tmp_path: Path) -> N
     root.mkdir()
     (root / "0.jsonl").write_text('{"text":"ready"}\n')
     assert [row.payload["text"] for row in pipeline] == ["ready"]
+
+
+def test_mtp_restore_keeps_discovered_dataset_when_symlink_moves(
+    tmp_path: Path,
+) -> None:
+    for name in ("A", "B"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "records.jsonl").write_text(
+            "".join(json.dumps({"text": f"{name}{i}"}) + "\n" for i in range(3))
+        )
+    alias = tmp_path / "current"
+    alias.symlink_to(tmp_path / "A", target_is_directory=True)
+    dataset = Dataset.from_path("events", str(alias))
+    work = StaticMixtureWorkSource(
+        [dataset],
+        {"events": 1.0},
+        chunk_size=1,
+        shuffle_shards=False,
+        shuffle_within_shard=False,
+    )
+    pipeline = (
+        PublicPipeline(work)
+        .decode_text()
+        .options(runner="inline", mtp_mode=True, mp_context="spawn")
+    )
+    it = iter(pipeline)
+    try:
+        assert next(it).payload["text"] == "A0"
+        checkpoint = pipeline.checkpoint()
+    finally:
+        it.close()
+    alias.unlink()
+    alias.symlink_to(tmp_path / "B", target_is_directory=True)
+    pipeline.restore(checkpoint)
+    assert [record.payload["text"] for record in pipeline] == ["A1", "A2"]
+    assert dataset.path == str((tmp_path / "A").resolve())
+
+    renamed = replace(dataset, name="renamed")
+    assert len(renamed) == 3
+    copied_pipeline = (
+        PublicPipeline(
+            StaticMixtureWorkSource(
+                [renamed],
+                {"renamed": 1.0},
+                chunk_size=1,
+                shuffle_shards=False,
+                shuffle_within_shard=False,
+            )
+        )
+        .decode_text()
+        .options(runner="inline", mtp_mode=False)
+    )
+    assert [record.payload["text"] for record in copied_pipeline] == ["A0", "A1", "A2"]

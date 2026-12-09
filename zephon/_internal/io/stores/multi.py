@@ -123,7 +123,7 @@ def prepare_cloud_catalogs_for_fork(
                 f"Discovery finished for {ds.name!r}, but its catalog "
                 f"{handle.fingerprint} could not be opened in {directory}"
             )
-        datasets[key]._adopt_catalog(ds)
+        datasets[key]._pin_catalog(handle)
 
 
 def _attached_entries(

@@ -1030,7 +1030,10 @@ def test_mtp_resolves_context_and_passes_gc_policy(
     MTPPipeline(pipeline)
     resolve.assert_called_once_with(expected)
     assert pipeline._options.mp_context == worker_ctx
-    assert ctx.Process.call_args.kwargs["kwargs"] == {"gc_freeze": option is not False}
+    assert ctx.Process.call_args.kwargs["kwargs"] == {
+        "gc_freeze": option is not False,
+        "pin_ids": (),
+    }
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1097,20 +1100,54 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
         assert isinstance(output.put.call_args.args[0], mtp._ErrorSentinel)
 
 
-def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    serialize = mock.Mock(return_value=b"pipeline")
-    monkeypatch.setattr(cloudpickle, "dumps", serialize)
+def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = mock.Mock()
+    parent, child = ctx.Pipe.return_value = (mock.Mock(), mock.Mock())
+    monkeypatch.setattr(mtp, "_resolve_mp_context", lambda _: ctx)
+    queue = mock.Mock()
+    monkeypatch.setattr(mtp, "NamedQueue", lambda *args, **kwargs: queue)
     guard = mock.Mock(side_effect=RuntimeError("unsafe fork"))
-    queue_factory = mock.Mock()
-    monkeypatch.setattr(mtp, "check_before_start", guard)
-    monkeypatch.setattr(mtp, "NamedQueue", queue_factory)
+    monkeypatch.setattr(mtp, "protect_fork", guard)
     with pytest.raises(RuntimeError, match="unsafe fork"):
-        MTPPipeline(_mk_pipe(mp_context="spawn"))
-    serialize.assert_called_once()
-    guard.assert_called_once_with(multiprocessing.get_context("spawn"))
-    queue_factory.assert_not_called()
+        MTPPipeline(_mk_pipe())
+    ctx.Process.return_value.start.assert_not_called()
+    guard.assert_called_once_with(ctx)
+    for resource in (parent, child, queue):
+        resource.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_checkpoint_before_first_record_returns_pending_catalog_pins(
+    final: bool,
+) -> None:
+    engine = mock.Mock()
+    engine._ctx = {
+        "datasets_by_id": {3: mock.Mock(_catalog_handle=mock.sentinel.handle)}
+    }
+    state = engine._state_dict_local.return_value = {"progress": {}}
+    worker = object.__new__(MTPPipeline)
+    worker._closed = False
+    worker._process = mock.Mock()
+    worker._main_conn = mock.Mock()
+    target = mock.Mock()
+    worker._pin_targets = {3: target}
+
+    def answer(request: tuple[int, tuple[int, ...]]) -> None:
+        tag, ids = request
+        assert (tag, ids) == (_LOCAL_CHECKPOINT, (3,))
+        reply = mock.Mock()
+        _handle_ctrl_msg(tag, ids, {}, engine, reply)
+        worker._main_conn.recv.return_value = reply.send.call_args.args[0]
+
+    worker._main_conn.send.side_effect = answer
+    if final:
+        worker.capture_final_state(local=True)
+    else:
+        assert worker.checkpoint(local=True) is state
+    target._pin_catalog.assert_called_once_with(mock.sentinel.handle)
+    worker._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, (3,)))
+    assert worker._last_state is state
+    assert not worker._pin_targets
 
 
 @pytest.mark.parametrize(
