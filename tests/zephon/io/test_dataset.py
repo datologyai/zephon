@@ -1,6 +1,7 @@
 import gzip
 import json
 import multiprocessing as mp
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from tests._catalog_helpers import attach_catalog, catalog_locators
 from tests._helpers import counts_dict, zstd
 from tests.helpers.storage import _install_obstore_stubs
-from zephon.io.dataset import Dataset
+from zephon.io.dataset import Dataset, _DatasetMetadata
 
 
 @pytest.mark.parametrize("backend_kind", ["local", "s3", "gcs"])  # MDS discovery
@@ -323,8 +324,6 @@ def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
     (tmp_path / "records.jsonl").write_text('{"x": 1}\n')
     ds = Dataset.from_path("x", str(tmp_path))
     assert len(ds) == 1
-    from dataclasses import replace
-
     assert replace(ds, name="alias").path == ds.path
     assert pickle.loads(pickle.dumps(ds)) == ds
     assert Dataset.from_path("x", str(tmp_path)) == ds
@@ -348,3 +347,48 @@ def test_forked_child_can_discover_while_parent_holds_dataset_lock(
                 child.kill()
             child.join()
             child.close()
+
+
+def test_catalog_pin_rejects_concurrent_discovery_of_another_source(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "records.jsonl").write_text('{"v":1}\n')
+    alias = tmp_path / "current"
+    alias.symlink_to(tmp_path / "a", target_is_directory=True)
+    trainer = Dataset.from_path("events", str(alias))
+    child = Dataset.from_path("events", str(alias))
+    handle = child._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    alias.unlink()
+    alias.symlink_to(tmp_path / "b", target_is_directory=True)
+    assert len(trainer) == 1
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        trainer._pin_catalog(handle)
+
+
+@pytest.mark.parametrize("accessor,expected", [("ids", [0]), ("counts", [2])])
+def test_dataset_read_keeps_one_snapshot_during_pinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accessor: str, expected: list[int]
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    ds = Dataset.from_path("events", str(tmp_path))
+    peer = Dataset.from_path("events", str(tmp_path))
+    handle = peer._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    resolve = Dataset._resolve
+
+    def resolve_then_pin(dataset: Dataset) -> _DatasetMetadata:
+        metadata = resolve(dataset)
+        # Force the interleaving where MTP adopts the pin just after this read.
+        if metadata.counts is not None:
+            dataset._pin_catalog(handle)
+        return metadata
+
+    monkeypatch.setattr(Dataset, "_resolve", resolve_then_pin)
+    assert getattr(ds, accessor)().tolist() == expected
+    assert getattr(ds, accessor)().tolist() == expected

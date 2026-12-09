@@ -1335,9 +1335,9 @@ def test_census_propagates_start_guard_instead_of_falling_back(
 
     def reject(ctx: BaseContext) -> None:
         assert ctx.get_start_method() == "spawn"
-        raise RuntimeError("unsafe start")
+        raise token_estimation.UnsafeForkError("unsafe start")
 
-    monkeypatch.setattr(token_estimation, "check_before_start", reject)
+    monkeypatch.setattr(token_estimation, "protect_fork", reject)
     ds = make_inmem_dataset("tiny", 1, 1)
     with pytest.raises(RuntimeError, match="unsafe start"):
         token_estimation._run_census(

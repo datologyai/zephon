@@ -252,8 +252,6 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
         """
         import re
 
-        obs = _obstore()
-
         scheme, bucket, key_pattern = split_url(pattern)
         if scheme not in self.valid_schemes or not bucket:
             return []
@@ -273,6 +271,7 @@ class ObstoreBackend(OpenViaDownloadMixin, ABC):
                 return [pattern]
             return []
 
+        obs = _obstore()
         store = self._get_store(bucket)
         results = []
         for chunk in obs.list(store, prefix=prefix):

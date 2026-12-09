@@ -497,7 +497,9 @@ def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
     ds = Dataset.from_path("demo", "s3://bucket/data")
     resolved = _mk_jsonl_dataset(tmp_path)
     finalize_dataset_catalogs({0: resolved}, StoreOptions())
-    ds._adopt_catalog(resolved)
+    handle = resolved._catalog_handle
+    assert handle is not None
+    ds._pin_catalog(handle)
     helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
     monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
 

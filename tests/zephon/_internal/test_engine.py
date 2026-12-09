@@ -229,7 +229,7 @@ def test_engine_prepares_cloud_catalogs_only_for_forked_process_stages(
         pytest.skip(f"{context} unavailable")
     monkeypatch.setattr(Engine, "_build_runners", lambda self: None)
     guard, discovery = Mock(), Mock()
-    monkeypatch.setattr("zephon._internal.engine.check_before_start", guard)
+    monkeypatch.setattr("zephon._internal.engine.check_obstore_before_fork", guard)
     monkeypatch.setattr(
         "zephon._internal.engine.prepare_cloud_catalogs_for_fork", discovery
     )
@@ -244,7 +244,7 @@ def test_engine_prepares_cloud_catalogs_only_for_forked_process_stages(
     try:
         datasets.assert_called_once_with()
         if prepare:
-            guard.assert_called_once_with(mp.get_context(context))
+            guard.assert_called_once_with()
             discovery.assert_called_once_with(
                 engine._ctx["datasets_by_id"], opts.io_options
             )

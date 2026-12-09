@@ -2248,7 +2248,7 @@ def test_unsafe_worker_start_never_launches_process(
 ) -> None:
     proc = Mock()
     with patch(
-        "zephon._internal.runners.process.check_before_start",
+        "zephon._internal.runners.process.protect_fork",
         side_effect=RuntimeError("unsafe fork"),
     ) as guard:
         with pytest.raises(RuntimeError, match="unsafe fork"):

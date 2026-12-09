@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import urllib.parse
+from _thread import LockType
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from multiprocessing.util import ForkAwareThreadLock
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from zephon._internal.io.storage import (
 )
 from zephon._internal.io.suffixes import detect_format as _detect_format
 from zephon._internal.io.suffixes import format_of as _format_of
+from zephon._internal.utils.fork_safety import new_discovery_lock
 from zephon.io.memory import InMemoryShard
 
 
@@ -57,6 +58,27 @@ class _DatasetMetadata:
     ids: np.ndarray | None = field(default=None, compare=False, repr=False)
     counts: np.ndarray | None = field(default=None, compare=False, repr=False)
 
+    def inmem_shards(self) -> Mapping[int, InMemoryShard]:
+        shards = self.backend.get("shards")
+        assert self.backend.get("kind") == "inmem" and isinstance(shards, Mapping)
+        return shards
+
+    @classmethod
+    def from_catalog(
+        cls,
+        handle: _ShardCatalogHandle,
+        ids: np.ndarray | None = None,
+        counts: np.ndarray | None = None,
+    ) -> _DatasetMetadata:
+        header = handle.dataset
+        return cls(
+            {"kind": header.format, "path": header.root},
+            header.path,
+            handle,
+            ids,
+            counts,
+        )
+
 
 class _DatasetFields:
     """Provide lazy properties for the fields of the frozen Dataset dataclass.
@@ -66,7 +88,7 @@ class _DatasetFields:
 
     _source: tuple[str, str | None] | None = None
     _metadata: _DatasetMetadata | None = None
-    _lock: ForkAwareThreadLock | None = None
+    _lock: LockType | None = None
 
     def _resolve(self) -> _DatasetMetadata:
         raise NotImplementedError
@@ -127,7 +149,7 @@ class Dataset(_DatasetFields):
     name: str
     backend: Mapping[str, object] = field()
     path: str | None = field()
-    _catalog_handle: _ShardCatalogHandle | None = field(init=False, compare=False)
+    _catalog_handle: _ShardCatalogHandle | None = field(kw_only=True, compare=False)
     _ids: np.ndarray | None = field(compare=False, repr=False)
     _counts: np.ndarray | None = field(compare=False, repr=False)
 
@@ -147,24 +169,27 @@ class Dataset(_DatasetFields):
         """Return a location for routing without triggering discovery."""
         return self._source[0] if self._source is not None else self.path
 
-    def _adopt_catalog(self, resolved: Dataset) -> None:
-        metadata = resolved._resolve()
-        assert metadata.handle is not None and metadata.handle.fingerprint is not None
-        assert self._lock is not None
+    def _needs_catalog_pin(self) -> bool:
+        metadata = self._metadata
+        return metadata is None or (
+            metadata.handle is not None and metadata.handle.fingerprint is None
+        )
+
+    def _pin_catalog(self, handle: _ShardCatalogHandle) -> None:
+        """Remember the catalog finalized in another process, without storage I/O."""
+        assert handle.fingerprint is not None and self._lock is not None
         with self._lock:
             current = self._metadata
             if current is not None and (
-                current.path != metadata.path
-                or (
-                    current.handle is not None
-                    and current.handle.fingerprint
-                    not in (None, metadata.handle.fingerprint)
-                )
+                current.handle is None
+                or current.handle.dataset != handle.dataset
+                or current.handle.fingerprint not in (None, handle.fingerprint)
             ):
                 raise RuntimeError(
                     f"Dataset {self.name!r} changed during catalog discovery."
                 )
-            object.__setattr__(self, "_metadata", metadata)
+            # Counts come from the same pinned catalog as the process that finalized it.
+            object.__setattr__(self, "_metadata", _DatasetMetadata.from_catalog(handle))
 
     def __repr__(self) -> str:
         return f"Dataset(name={self.name!r}, path={self._source_path()!r})"
@@ -176,33 +201,48 @@ class Dataset(_DatasetFields):
         path: str | None = None,
         _ids: np.ndarray | None = None,
         _counts: np.ndarray | None = None,
+        *,
+        _catalog_handle: _ShardCatalogHandle | None = None,
     ) -> None:
+        # dataclasses.replace supplies the handle with the other fields. Only
+        # copies of the same file-backed source can share its catalog.
+        if _catalog_handle is not None:
+            header = _catalog_handle.dataset
+            if (header.format, header.root, header.path) != (
+                backend.get("kind"),
+                backend.get("path"),
+                path,
+            ):
+                _catalog_handle = None
+            elif header.name != name:
+                _catalog_handle = replace(
+                    _catalog_handle, dataset=replace(header, name=name)
+                )
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "_lock", ForkAwareThreadLock())
+        object.__setattr__(self, "_lock", new_discovery_lock())
         object.__setattr__(
-            self, "_metadata", _DatasetMetadata(backend, path, None, _ids, _counts)
+            self,
+            "_metadata",
+            _DatasetMetadata(backend, path, _catalog_handle, _ids, _counts),
         )
-
-    def _inmem_shards(self) -> Mapping[int, InMemoryShard]:
-        shards = self.backend.get("shards")
-        assert self.backend.get("kind") == "inmem" and isinstance(shards, Mapping)
-        return shards
 
     def ids(self) -> np.ndarray:
         """Return the sorted shard ids as an ``int64`` array."""
-        if self._ids is not None:
-            return self._ids
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().ids()
-        return _inmem_ids_counts(self._inmem_shards())[0]
+        metadata = self._resolve()
+        if metadata.ids is not None:
+            return metadata.ids
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().ids()
+        return _inmem_ids_counts(metadata.inmem_shards())[0]
 
     def counts(self) -> np.ndarray:
         """Return per-shard sample counts (``int64``), aligned with :meth:`ids`."""
-        if self._counts is not None:
-            return self._counts
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().num_rows()
-        return _inmem_ids_counts(self._inmem_shards())[1]
+        metadata = self._resolve()
+        if metadata.counts is not None:
+            return metadata.counts
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().num_rows()
+        return _inmem_ids_counts(metadata.inmem_shards())[1]
 
     def raw_bytes(self) -> np.ndarray:
         """Return per-shard byte sizes (``int64``), aligned with :meth:`ids`.
@@ -210,9 +250,10 @@ class Dataset(_DatasetFields):
         File-backed datasets read the catalog's on-disk shard sizes; in-memory
         shards size their resident payloads lazily (:attr:`InMemoryShard.raw_bytes`).
         """
-        if self._catalog_handle is not None:
-            return self._catalog_handle.ensure_attached().raw_bytes()
-        shards = self._inmem_shards()
+        metadata = self._resolve()
+        if metadata.handle is not None:
+            return metadata.handle.ensure_attached().raw_bytes()
+        shards = metadata.inmem_shards()
         return np.array([shards[i].raw_bytes for i in sorted(shards)], dtype=np.int64)
 
     def total(self) -> int:
@@ -245,7 +286,7 @@ class Dataset(_DatasetFields):
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Rebuild the descriptor without performing discovery."""
         object.__setattr__(self, "name", state["name"])
-        object.__setattr__(self, "_lock", ForkAwareThreadLock())
+        object.__setattr__(self, "_lock", new_discovery_lock())
         if "_source" in state:
             # Undiscovered file-backed dataset: keep (path, format) for first access.
             object.__setattr__(self, "_source", state["_source"])
@@ -366,10 +407,9 @@ def _discover(name: str, path: str, fmt: str | None) -> _DatasetMetadata:
     ids.setflags(write=False)
     counts.setflags(write=False)
 
-    backend = {"kind": kind, "path": root_str}
     header = _DatasetHeader(name=name, root=root_str, format=kind, path=root_str)
     handle = _ShardCatalogHandle(dataset=header)
-    return _DatasetMetadata(backend, root_str, handle, ids, counts)
+    return _DatasetMetadata.from_catalog(handle, ids, counts)
 
 
 def _inmem_ids_counts(
