@@ -2,8 +2,10 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import pickle
 import random
+import signal
 import warnings
 from collections import Counter
 from collections.abc import Iterator
@@ -5887,3 +5889,29 @@ def test_pickle_preserves_subclass_slots() -> None:
     restored = pickle.loads(pickle.dumps(source))
     assert restored.tag == source.tag
     assert len(restored) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires raw fork")
+def test_raw_fork_can_initialize_locked_mixture_and_dataset(tmp_path: Path) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    dataset = Dataset.from_path("events", str(tmp_path), fmt="jsonl")
+    work = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    assert dataset._lock is not None
+    with work._init_lock, dataset._lock:
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(5)
+            try:
+                os._exit(0 if len(work) == 1 else 1)
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def test_invalid_shuffle_block_precedes_discovery(tmp_path: Path) -> None:
+    ds = Dataset.from_path("missing", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="shuffle_block_size must be positive"):
+        StaticMixtureWorkSource(
+            [ds], {"missing": 1.0}, chunk_size=1, shuffle_block_size=0
+        )
+    assert ds._metadata is None

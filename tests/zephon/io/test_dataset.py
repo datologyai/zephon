@@ -348,3 +348,24 @@ def test_forked_child_can_discover_while_parent_holds_dataset_lock(
                 child.kill()
             child.join()
             child.close()
+
+
+def test_catalog_pin_rejects_concurrent_discovery_of_another_source(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "records.jsonl").write_text('{"v":1}\n')
+    alias = tmp_path / "current"
+    alias.symlink_to(tmp_path / "a", target_is_directory=True)
+    trainer = Dataset.from_path("events", str(alias))
+    child = Dataset.from_path("events", str(alias))
+    handle = child._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    alias.unlink()
+    alias.symlink_to(tmp_path / "b", target_is_directory=True)
+    assert len(trainer) == 1
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        trainer._pin_catalog(handle)

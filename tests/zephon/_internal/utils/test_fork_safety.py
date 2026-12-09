@@ -4,6 +4,8 @@ import multiprocessing as mp
 import os
 import sys
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest import mock
 
@@ -135,3 +137,36 @@ def test_cuda_probe_requires_known_exec_state(
     stat = f"1 (train ) worker) R 1 1 1 0 0 {flags} 0"
     monkeypatch.setattr(fork_safety.Path, "read_bytes", lambda self: stat.encode())
     assert fork_safety._can_probe_cuda() is can_probe
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+def test_first_obstore_use_waits_for_fork(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+    monkeypatch.setattr(fork_safety, "_first_obstore_call", None)
+    attempting = Event()
+
+    def start_obstore() -> None:
+        attempting.set()
+        fork_safety.record_obstore_use()
+
+    ctx = mp.get_context("fork")
+    with ThreadPoolExecutor(max_workers=1) as threads:
+        with fork_safety.protect_fork(ctx):
+            task = threads.submit(start_obstore)
+            assert attempting.wait(5)
+            # A child forked inside this window can safely make its own first call.
+            child = ctx.Process(target=fork_safety.record_obstore_use)
+            child.start()
+            child.join(5)
+            try:
+                assert child.exitcode == 0
+                assert not task.done()
+            finally:
+                if child.is_alive():
+                    child.kill()
+                child.join()
+                child.close()
+        task.result(timeout=5)
+    with pytest.raises(fork_safety.UnsafeForkError, match="Cannot fork"):
+        with fork_safety.protect_fork(ctx):
+            pytest.fail("fork after first obstore use")

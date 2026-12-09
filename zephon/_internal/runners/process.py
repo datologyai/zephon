@@ -58,7 +58,7 @@ from zephon._internal.utils import (
 )
 from zephon._internal.utils.cleanup import cleanup_budget
 from zephon._internal.utils.fault_handling import ShutdownWatchdog, setup_faulthandler
-from zephon._internal.utils.fork_safety import check_before_start
+from zephon._internal.utils.fork_safety import check_before_start, protect_fork
 from zephon._internal.utils.ipc import DEFAULT_IPC_BUFFER_BYTES, DEFAULT_IPC_TRANSPORT
 from zephon._internal.utils.rank import rank_ctx
 from zephon.options import IpcTransport
@@ -1854,7 +1854,8 @@ class ProcessStageRunner(
         """Start with the reply endpoint installed, cleaning it on failure."""
         try:
             check_before_start(self._mp_context)
-            proc.start()
+            with protect_fork(self._mp_context):
+                proc.start()
         except BaseException:
             response = self._service_responses.pop(worker_id, None)
             self._service_pending.pop(worker_id, None)

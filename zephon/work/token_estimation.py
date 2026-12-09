@@ -67,7 +67,11 @@ from zephon._internal.token_counting import (
     TokenCountingSpec as _TokenCountingSpec,
 )
 from zephon._internal.utils.atomic import atomic_write_bytes as _atomic_write_bytes
-from zephon._internal.utils.fork_safety import check_before_start
+from zephon._internal.utils.fork_safety import (
+    UnsafeForkError,
+    check_before_start,
+    protect_fork,
+)
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
 from zephon.ops.base import OpContext, StageInfo
@@ -865,10 +869,12 @@ def _run_census(
                 pre_tokenize_replay,
             ),
         ) as pool:
-            pending = {
-                pool.submit(_measure_in_worker, dataset_id): dataset.name
-                for dataset_id, dataset in order
-            }
+            # A fork-context executor launches its workers on the first submit.
+            with protect_fork(ctx):
+                pending = {
+                    pool.submit(_measure_in_worker, dataset_id): dataset.name
+                    for dataset_id, dataset in order
+                }
             for fut in concurrent.futures.as_completed(pending):
                 name = pending[fut]
                 try:
@@ -884,7 +890,7 @@ def _run_census(
                     out[name] = _fallback(
                         estimation, None, f"measurement crashed: {exc}", retryable=True
                     )
-    except _FatalCountError:
+    except (_FatalCountError, UnsafeForkError):
         raise
     except Exception as exc:  # noqa: BLE001 — priming is best-effort by contract
         # Parent-side pool failure, e.g. census inputs that defeat pickling at

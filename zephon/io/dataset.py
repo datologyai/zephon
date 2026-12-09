@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import urllib.parse
+from _thread import LockType
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from multiprocessing.util import ForkAwareThreadLock
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from zephon._internal.io.storage import (
 )
 from zephon._internal.io.suffixes import detect_format as _detect_format
 from zephon._internal.io.suffixes import format_of as _format_of
+from zephon._internal.utils.fork_safety import new_discovery_lock
 from zephon.io.memory import InMemoryShard
 
 
@@ -66,7 +67,7 @@ class _DatasetFields:
 
     _source: tuple[str, str | None] | None = None
     _metadata: _DatasetMetadata | None = None
-    _lock: ForkAwareThreadLock | None = None
+    _lock: LockType | None = None
 
     def _resolve(self) -> _DatasetMetadata:
         raise NotImplementedError
@@ -143,6 +144,32 @@ class Dataset(_DatasetFields):
                     object.__setattr__(self, "_metadata", metadata)
         return metadata
 
+    def _needs_catalog_pin(self) -> bool:
+        metadata = self._metadata
+        return metadata is None or (
+            metadata.handle is not None and metadata.handle.fingerprint is None
+        )
+
+    def _pin_catalog(self, handle: _ShardCatalogHandle) -> None:
+        """Remember the catalog finalized by the MTP engine, without storage I/O."""
+        assert handle.fingerprint is not None and self._lock is not None
+        with self._lock:
+            current = self._metadata
+            if current is not None and (
+                current.handle is None
+                or current.handle.dataset != handle.dataset
+                or current.handle.fingerprint not in (None, handle.fingerprint)
+            ):
+                raise RuntimeError(
+                    f"Dataset {self.name!r} changed during catalog discovery."
+                )
+            # Counts come from the same pinned catalog as the restarted engine.
+            header = handle.dataset
+            backend = {"kind": header.format, "path": header.root}
+            object.__setattr__(
+                self, "_metadata", _DatasetMetadata(backend, header.path, handle)
+            )
+
     def __repr__(self) -> str:
         source = self._source[0] if self._source is not None else self.path
         return f"Dataset(name={self.name!r}, path={source!r})"
@@ -156,7 +183,7 @@ class Dataset(_DatasetFields):
         _counts: np.ndarray | None = None,
     ) -> None:
         object.__setattr__(self, "name", name)
-        object.__setattr__(self, "_lock", ForkAwareThreadLock())
+        object.__setattr__(self, "_lock", new_discovery_lock())
         object.__setattr__(
             self, "_metadata", _DatasetMetadata(backend, path, None, _ids, _counts)
         )
@@ -223,7 +250,7 @@ class Dataset(_DatasetFields):
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Rebuild the descriptor without performing discovery."""
         object.__setattr__(self, "name", state["name"])
-        object.__setattr__(self, "_lock", ForkAwareThreadLock())
+        object.__setattr__(self, "_lock", new_discovery_lock())
         if "_source" in state:
             # Undiscovered file-backed dataset: keep (path, format) for first access.
             object.__setattr__(self, "_source", state["_source"])

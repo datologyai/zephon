@@ -10,6 +10,7 @@ import queue
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -34,7 +35,9 @@ from zephon._internal.mtp import (
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
+from zephon.io import Dataset
 from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
+from zephon.work import StaticMixtureWorkSource
 
 
 @pytest.mark.parametrize("finalize", [False, True])
@@ -1030,7 +1033,10 @@ def test_mtp_resolves_context_and_passes_gc_policy(
     MTPPipeline(pipeline)
     resolve.assert_called_once_with(expected)
     assert pipeline._options.mp_context == worker_ctx
-    assert ctx.Process.call_args.kwargs["kwargs"] == {"gc_freeze": option is not False}
+    assert ctx.Process.call_args.kwargs["kwargs"] == {
+        "gc_freeze": option is not False,
+        "pin_ids": (),
+    }
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1111,3 +1117,31 @@ def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
     serialize.assert_called_once()
     guard.assert_called_once_with(multiprocessing.get_context("spawn"))
     queue_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_checkpoint_before_first_record_pins_catalog_without_ack(
+    tmp_path: Path, final: bool
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"text":"first"}\n')
+    ds = Dataset.from_path("events", str(tmp_path))
+    work = StaticMixtureWorkSource([ds], {"events": 1.0}, chunk_size=1)
+    pipe = (
+        PublicPipeline(work)
+        .decode_text()
+        .options(runner="inline", mp_context="spawn", mtp_mode=True)
+    )
+    worker = MTPPipeline(pipe, buffer_size=1, prefetch=0)
+    try:
+        if final:
+            worker.capture_final_state(timeout=10, local=True)
+            state = worker._last_state
+        else:
+            state = worker.checkpoint(timeout=10, local=True)
+        assert ds._metadata is not None
+        assert ds._catalog_handle is not None and ds._catalog_handle.fingerprint
+        assert isinstance(state, dict)
+    finally:
+        worker.close()
+    pipe.restore(state)
+    assert [record.payload["text"] for record in pipe] == ["first"]
