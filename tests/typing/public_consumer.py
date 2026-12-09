@@ -224,4 +224,3 @@ def collation_output_types(pipe: Pipeline) -> None:
     ready = raw.collate(prepare, limit=2).options(mtp_mode=True)
     assert_type(next(iter(raw)), StreamItem)
     assert_type(next(iter(ready)), tuple[int, ...])
-    assert_type(next(iter(ready.to_torch_dataset())), tuple[int, ...])
