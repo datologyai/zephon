@@ -1,6 +1,7 @@
 """Unit tests for pipeline options and output notification."""
 
 import gc
+import inspect
 import multiprocessing
 import pickle
 from collections.abc import Generator, Iterator
@@ -650,6 +651,13 @@ def test_branch_invalidates_the_cached_plan() -> None:
     pipe.branch(_route, {"text": lambda b: b})
 
     assert pipe._plan is None
+
+
+def test_collate_defaults_to_sample_batch_to_training() -> None:
+    assert (
+        inspect.signature(Pipeline.collate).parameters["fn"].default
+        is SampleBatch.to_training
+    )
 
 
 def test_collate_checks_batch_and_keywords_without_mutating_the_builder() -> None:

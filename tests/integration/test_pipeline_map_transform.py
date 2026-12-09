@@ -7,7 +7,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Never
+from typing import TYPE_CHECKING, Never
 
 import pytest
 
@@ -480,27 +480,6 @@ def _token_batches(context: str | None) -> PublicPipeline:
             mtp_prefetch=2,
         )
     )
-
-
-class _TrainingBatch(SampleBatch):
-    def to_training(self, **kwargs: Any) -> dict[str, Any]:
-        return {"custom_ids": super().to_training(**kwargs)["input_ids"]}
-
-
-def _specialize_batch(batch: SampleBatch) -> SampleBatch:
-    return _TrainingBatch(batch.records)
-
-
-@pytest.mark.parametrize("context", [None, "spawn"])
-def test_default_collation_uses_batch_override(context: str | None) -> None:
-    def batches() -> PublicPipeline:
-        return _token_batches(context).map_batch(_specialize_batch)
-
-    expected = [
-        batch.to_training(tokens_field="ids", dtype=None) for batch in batches()
-    ]
-    assert "custom_ids" in expected[0]
-    assert list(batches().collate(tokens_field="ids", dtype=None)) == expected
 
 
 @pytest.mark.parametrize("context", [None, "spawn"])

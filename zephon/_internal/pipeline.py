@@ -89,10 +89,6 @@ _T = TypeVar("_T")
 _T_co = TypeVar("_T_co", covariant=True)
 
 
-def _to_training(batch: SampleBatch, **kwargs: Any) -> dict[str, Any]:
-    return batch.to_training(**kwargs)
-
-
 def _raw_item(item: StreamItem) -> StreamItem:
     return item
 
@@ -843,7 +839,7 @@ class Pipeline(_RecordOps):
 
     def collate(
         self,
-        fn: Callable[..., _T | dict[str, Any]] = _to_training,
+        fn: Callable[..., _T | dict[str, Any]] = SampleBatch.to_training,
         /,
         **kwargs: object,
     ) -> "CollatedPipeline[_T | dict[str, Any]]":
@@ -1974,9 +1970,7 @@ class CollatedPipeline(Generic[_T_co]):
         # Catch misspelled keywords before starting workers. Some extension
         # callables do not expose a signature and validate their own arguments.
         try:
-            signature = inspect.signature(
-                SampleBatch.to_training if fn is _to_training else fn
-            )
+            signature = inspect.signature(fn)
         except (TypeError, ValueError):
             pass
         else:
