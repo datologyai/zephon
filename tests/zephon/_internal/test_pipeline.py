@@ -675,3 +675,21 @@ def test_cloud_preparation_precedes_token_calibration(
     )
     pipe._prime_worksource()
     assert calls == (["discover", "prime"] if expect_discovery else ["prime"])
+
+
+@pytest.mark.parametrize(
+    ("runner", "launch_mtp", "mtp_ctx", "expected"),
+    [
+        ("inline", False, None, False),
+        ("process", False, None, True),
+        ("process", True, "spawn", False),
+        ("inline", True, None, True),
+    ],
+)
+def test_pinned_priming_only_prepares_for_a_fork_in_this_process(
+    runner: str, launch_mtp: bool, mtp_ctx: str | None, expected: bool
+) -> None:
+    pipe = Pipeline(Mock(_priming_may_start_workers=False)).options(
+        runner=runner, mp_context="fork", mtp_mp_context=mtp_ctx
+    )
+    assert pipe._priming_needs_fork_preparation(launch_mtp=launch_mtp) is expected

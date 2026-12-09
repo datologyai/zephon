@@ -14,6 +14,7 @@ from zephon import Pipeline
 from zephon.build_index import build_index
 from zephon.io.dataset import Dataset
 from zephon.work.static_mixture import StaticMixtureWorkSource
+from zephon.work.token_estimation import TokenEstimation
 
 pytestmark = pytest.mark.integration
 
@@ -22,14 +23,20 @@ def _read_cloud(
     cache: Path, worker_ctx: str, mtp_ctx: str | None, scenario: str
 ) -> None:
     dataset = Dataset.from_path("demo", "s3://bucket/data", fmt="jsonl")
-    if scenario != "cold":
+    if scenario in {"after_count", "reject_fork_after_count"}:
         assert len(dataset) == 2
-    work = StaticMixtureWorkSource([dataset], {"demo": 1.0}, chunk_size=2)
+    pinned = scenario == "daemon_pinned"
+    work = StaticMixtureWorkSource(
+        [dataset],
+        {"demo": 1.0},
+        chunk_size=2,
+        token_estimation=TokenEstimation(primer=1.0) if pinned else None,
+    )
     pipe = (
         Pipeline(work)
         .decode_text()
         .options(
-            runner="process",
+            runner="inline" if pinned else "process",
             max_workers=1,
             mtp_mode=mtp_ctx is not None,
             mp_context=worker_ctx,
@@ -50,6 +57,7 @@ def _read_cloud(
     ("worker_ctx", "mtp_ctx", "scenario"),
     [
         ("fork", None, "cold"),
+        ("fork", None, "daemon_pinned"),
         ("fork", "spawn", "cold"),
         ("fork", "fork", "cold"),
         ("spawn", None, "cold"),
@@ -80,7 +88,9 @@ def test_cloud_pipeline_startup(
     thread.start()
     # Fresh interpreter with no pytest plugins or HTTP server threads to inherit.
     proc = mp.get_context("spawn").Process(
-        target=_read_cloud, args=(tmp_path / "cache", worker_ctx, mtp_ctx, scenario)
+        target=_read_cloud,
+        args=(tmp_path / "cache", worker_ctx, mtp_ctx, scenario),
+        daemon=scenario == "daemon_pinned",
     )
     try:
         proc.start()

@@ -4,6 +4,7 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import multiprocessing as mp
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -1242,6 +1243,18 @@ class Pipeline(_RecordOps):
             ops.append(node.op)
         return _PreTokenizeReplay(ops) if ops else None
 
+    def _priming_needs_fork_preparation(self, *, launch_mtp: bool) -> bool:
+        # Daemon loaders cannot launch multiprocessing children and MTP runs inline.
+        if mp.current_process().daemon:
+            return False
+        opts = self._options
+        if launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context):
+            return True
+        return uses_fork(opts.mp_context) and (
+            self.ws._priming_may_start_workers
+            or (not launch_mtp and self._compile().uses_process_runner)
+        )
+
     def _prime_worksource(self) -> None:
         """Prime token-aware work sources before worker pickling.
 
@@ -1260,9 +1273,7 @@ class Pipeline(_RecordOps):
             return
         # Token calibration can read shard metadata and fork workers before an Engine exists.
         opts = self._options
-        if uses_fork(opts.mp_context) or (
-            opts.mtp_mode and uses_fork(opts.mtp_mp_context)
-        ):
+        if self._priming_needs_fork_preparation(launch_mtp=opts.mtp_mode):
             prepare_cloud_catalogs_for_fork(self.ws.datasets_by_id, opts.io_options)
         self.ws.prime(
             io_options=self._options.io_options,
