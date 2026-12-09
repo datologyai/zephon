@@ -11,6 +11,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from multiprocessing.util import ForkAwareThreadLock
+from types import MemberDescriptorType
 from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
@@ -2475,16 +2476,6 @@ def _schedule_mismatch(
     )
 
 
-class _MixtureInitLock(ForkAwareThreadLock):
-    """Serialize cursor setup and step-plan binding within one mixture.
-
-    Multiprocessing fork and unpickling both give the child an unlocked mutex.
-    """
-
-    def __reduce__(self) -> tuple[type["_MixtureInitLock"], tuple[()]]:
-        return type(self), ()
-
-
 class _MixtureWorkSource(WorkSource):
     """Allocation, cursors, lanes and checkpoints shared by mixture work sources.
 
@@ -2548,7 +2539,7 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        self._init_lock = _MixtureInitLock()
+        self._init_lock = ForkAwareThreadLock()
         self._cursors: dict[str, _DatasetCursor] = {}
         # The normalized starting weights; a scheduled source may hold some at 0.
         self._weights = {name: weights[name] for name in component_order}
@@ -2685,6 +2676,32 @@ class _MixtureWorkSource(WorkSource):
         self._knobs_by_name: dict[str, _DatasetKnobs] = {}
         if all(ds._metadata is not None for ds in datasets):
             self._ensure_cursors()
+
+    def __getstate__(self) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
+        """Capture the source before or after cursor setup and step-plan binding."""
+        with self._init_lock:
+            state = vars(self).copy()
+            del state["_init_lock"]
+            # Pickle keeps slots declared by subclasses separate from the instance dict.
+            slots = {}
+            for cls in type(self).__mro__:
+                if vars(cls).get("__slots__"):
+                    for name, member in vars(cls).items():
+                        if isinstance(member, MemberDescriptorType) and hasattr(
+                            self, name
+                        ):
+                            slots[name] = getattr(self, name)
+            return (state, slots) if slots else state
+
+    def __setstate__(
+        self, state: dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]
+    ) -> None:
+        if isinstance(state, tuple):
+            state, slots = state
+            for name, value in slots.items():
+                object.__setattr__(self, name, value)
+        vars(self).update(state)
+        self._init_lock = ForkAwareThreadLock()
 
     def _ensure_cursors(self) -> None:
         """Initialize once when planning first needs physical shard counts."""
@@ -2846,7 +2863,7 @@ class _MixtureWorkSource(WorkSource):
 
         clone = object.__new__(type(self))
         WorkSource.__init__(clone)
-        clone._init_lock = _MixtureInitLock()
+        clone._init_lock = ForkAwareThreadLock()
 
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)

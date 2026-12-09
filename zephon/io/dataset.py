@@ -221,19 +221,20 @@ class Dataset(_DatasetFields):
         }
 
     def __setstate__(self, state: dict[str, Any]) -> None:
+        """Rebuild the descriptor without performing discovery."""
         object.__setattr__(self, "name", state["name"])
         object.__setattr__(self, "_lock", ForkAwareThreadLock())
         if "_source" in state:
+            # Undiscovered file-backed dataset: keep (path, format) for first access.
             object.__setattr__(self, "_source", state["_source"])
-        else:
-            # Restore the discovered backend and its catalog handle.
-            object.__setattr__(
-                self,
-                "_metadata",
-                _DatasetMetadata(
-                    state["backend"], state.get("path"), state.get("_catalog_handle")
-                ),
-            )
+            return
+
+        # Resolved dataset: the handle locates a file-backed catalog, or the
+        # in-memory backend carries the shards themselves.
+        metadata = _DatasetMetadata(
+            state["backend"], state.get("path"), state.get("_catalog_handle")
+        )
+        object.__setattr__(self, "_metadata", metadata)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "Dataset":
         # Share, don't copy: a base-WorkSource deepcopy-clone must not duplicate

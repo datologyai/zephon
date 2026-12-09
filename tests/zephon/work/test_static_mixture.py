@@ -6,10 +6,12 @@ import pickle
 import random
 import warnings
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from typing import Any, Literal
 
 import numpy as np
@@ -5844,3 +5846,44 @@ def test_independent_mixtures_discover_concurrently(
     monkeypatch.setattr(Dataset, "total", concurrent_total)
     with ThreadPoolExecutor(max_workers=2) as threads:
         assert list(threads.map(len, (source, twin))) == [1, 1]
+
+
+def test_pickle_waits_for_cursor_initialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    source = StaticMixtureWorkSource(
+        [Dataset.from_path("events", str(tmp_path))], {"events": 1.0}, chunk_size=1
+    )
+    lock = source._init_lock
+    serializing = Event()
+
+    @contextmanager
+    def observe_lock() -> Iterator[None]:
+        serializing.set()
+        with lock:
+            yield
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with lock:
+            monkeypatch.setattr(source, "_init_lock", observe_lock())
+            snapshot = executor.submit(pickle.dumps, source)
+            assert serializing.wait(timeout=5)
+            source._initialize_cursors()
+        restored = pickle.loads(snapshot.result(timeout=5))
+
+    assert restored._knobs_by_name == source._knobs_by_name
+    assert restored.total_samples == 1
+    assert restored._init_lock is not lock
+
+
+class _TaggedMixture(StaticMixtureWorkSource):
+    __slots__ = ("tag",)
+
+
+def test_pickle_preserves_subclass_slots() -> None:
+    source = _TaggedMixture([make_dataset("events", 1)], {"events": 1.0}, chunk_size=1)
+    source.tag = "validation"
+    restored = pickle.loads(pickle.dumps(source))
+    assert restored.tag == source.tag
+    assert len(restored) == 1

@@ -166,6 +166,7 @@ def test_from_path_dataset_pickle_is_small(tmp_path: Path) -> None:
     assert len(blob) < 4096, f"Dataset pickle too large: {len(blob)} bytes"
 
     restored = pickle.loads(blob)
+    assert restored._metadata is not None
     assert "shards" not in restored.backend  # no per-shard graph travels
     assert restored._ids is None  # count arrays dropped
     assert restored._catalog_handle is not None
@@ -308,6 +309,7 @@ def test_unresolved_dataset_survives_pickle_and_retries_discovery(
     dataset = Dataset.from_path("events", str(root))
     assert str(root) in repr(dataset)
     restored = pickle.loads(pickle.dumps(dataset))
+    assert restored._metadata is None
     with pytest.raises(FileNotFoundError):
         len(restored)
     root.mkdir()
