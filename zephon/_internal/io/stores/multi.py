@@ -34,7 +34,7 @@ from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardLocator
 from zephon._internal.utils.disk import check_cache_disk_space
 from zephon.io.dataset import Dataset
-from zephon.io.options import CacheOptions, StoreOptions
+from zephon.io.options import StoreOptions
 
 
 def _cross_check_counts(dataset: Dataset, catalog: ShardCatalog) -> None:
@@ -209,7 +209,8 @@ def _uses_shard_cache(catalog_set: CatalogSet | None, store_opts: StoreOptions) 
     )
 
 
-def _shared_root(cache: CacheOptions) -> Path | None:
+def _shared_root(store_opts: StoreOptions) -> Path | None:
+    cache = store_opts.cache
     if cache.shared_root is None:
         return None
     if not cache.enabled:
@@ -230,13 +231,13 @@ def _shared_root(cache: CacheOptions) -> Path | None:
 def _default_storage(
     catalog_set: CatalogSet | None, store_opts: StoreOptions
 ) -> StorageBackend:
-    shared_root = _shared_root(store_opts.cache)
+    shared_root = _shared_root(store_opts)
     # The direct resolver admits only local roots.
-    if not _uses_shard_cache(catalog_set, store_opts):
-        return LocalFSBackend(root=Path("/"))
-    if shared_root is None:
+    if _uses_shard_cache(catalog_set, store_opts):
+        if shared_root is not None:
+            return ReadThroughStorageBackend(shared_root)
         return RouterStorageBackend()
-    return ReadThroughStorageBackend(shared_root)
+    return LocalFSBackend(root=Path("/"))
 
 
 def build_resolver(

@@ -236,16 +236,8 @@ def test_cache_options_from_any_and_merge(tmp_path) -> None:
     assert a.enabled is False
     assert a.shared_root is None
 
-    b = CacheOptions.from_any(
-        {
-            "enabled": True,
-            "root": tmp_path,
-            "download_retry": 3,
-            "shared_root": "/mnt/shared",
-        }
-    )
+    b = CacheOptions.from_any({"enabled": True, "root": tmp_path, "download_retry": 3})
     assert b.enabled is True
-    assert b.shared_root == "/mnt/shared"
     assert str(b.root) == str(tmp_path)
     assert b.download_retry == 3
 
@@ -256,7 +248,9 @@ def test_cache_options_from_any_and_merge(tmp_path) -> None:
 
     merged = a.merge(b)
     assert merged.enabled is True
-    assert merged.shared_root == "/mnt/shared"
+    shared = CacheOptions.from_any({"shared_root": "/mnt/shared"})
+    assert shared.shared_root == "/mnt/shared"
+    assert merged.merge(shared).shared_root == "/mnt/shared"
     assert str(merged.root) == str(tmp_path)
 
     with pytest.raises(TypeError):
