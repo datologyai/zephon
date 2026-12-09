@@ -5330,6 +5330,17 @@ def test_priming_workers_only_for_unpinned_datasets(primer, may_fork: bool) -> N
     assert ws._priming_may_start_workers is may_fork
 
 
+def test_priming_worker_check_rejects_unknown_pins_before_discovery(
+    tmp_path: Path,
+) -> None:
+    dataset = Dataset.from_path("a", str(tmp_path / "missing"), fmt="jsonl")
+    ws = StaticMixtureWorkSource(
+        [dataset], {"a": 1.0}, token_estimation=TokenEstimation(primer={"ghost": 0.5})
+    )
+    with pytest.raises(ValueError, match="pins unknown datasets.*ghost"):
+        _ = ws._priming_may_start_workers
+
+
 def test_token_mode_restore_does_not_reprime() -> None:
     """Restored sources take ratios from the checkpoint verbatim."""
     ds = make_token_dataset("a", 10, n_shards=2)
