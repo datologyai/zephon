@@ -5,6 +5,7 @@
 
 import importlib.util as _importlib_util
 import multiprocessing as mp
+import os
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -34,6 +35,7 @@ from zephon._internal.coordination import CheckpointCoordinator, make_coordinato
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split
+from zephon._internal.io.catalog import set_catalog_dir
 from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
@@ -1281,6 +1283,7 @@ class Pipeline(_RecordOps):
         if self._engine is not None and not self._engine._closed:
             # After restore, the live clones already carry checkpointed ratios.
             return
+        set_catalog_dir(self._options.io_options)
         # Token calibration can read shard metadata and fork workers before an Engine exists.
         opts = self._options
         if self._priming_needs_fork_preparation(launch_mtp=opts.mtp_mode and not in_mtp):
@@ -1452,12 +1455,15 @@ class Pipeline(_RecordOps):
             self._validate_token_mixture_graph()
         self._start_mtp()
 
-    def __iter__(self) -> Iterator[Any]:
+    def _check_iterator_available(self) -> None:
         if self._iterating:
             raise RuntimeError(
                 "Pipeline is already being iterated. "
                 "Close the existing iterator before starting a new one."
             )
+
+    def __iter__(self) -> Iterator[Any]:
+        self._check_iterator_available()
         # Validation runs eagerly so the failure surfaces at iter() time, not
         # after the first next().
         if self._sp is None:
@@ -1483,20 +1489,24 @@ class Pipeline(_RecordOps):
                 except BaseException as exc:
                     if error is None:
                         error = exc
-        if self._sp is not None:
-            # start() can launch a child before an iterator takes ownership.
-            # Clear its handle and keep any pending restore for the next start().
-            sp, self._sp = self._sp, None
-            self._mtp_started = False
-            try:
-                sp.close()
-            except BaseException as exc:
-                if error is None:
-                    error = exc
+        try:
+            self._close_warmed_mtp()
+        except BaseException as exc:
+            if error is None:
+                error = exc
         if error is not None:
             raise error
 
+    def _close_warmed_mtp(self) -> None:
+        # No iterator owns this child. Keep any pending restore for the next start().
+        if self._sp is not None:
+            sp, self._sp = self._sp, None
+            self._mtp_started = False
+            sp.close()
+
     def _iter_body(self) -> Generator[Any, None, None]:
+        # Two generators can be acquired before either one advances.
+        self._check_iterator_available()
         try:
             self._iterating = True
             if self._options.mtp_mode:
@@ -1561,14 +1571,10 @@ class Pipeline(_RecordOps):
 
     def _start_mtp(self) -> mtp.MTPPipeline:
         """Launch the child; leave its output and restore point unconsumed."""
-        self._last_state = None
-        self._last_local_state = None
-        self._final_mtp_coordinator = None
-        self._mtp_started = False
-        # The child owns stream progress; release any checkpoint-only parent engine.
+        # Quiesce a checkpoint-only parent engine before launching. Its saved
+        # position remains available if serialization or process creation fails.
         if self._engine is not None:
             self._engine.close()
-            self._engine = None
         sp = mtp.MTPPipeline(
             self,
             buffer_size=resolve_mtp_buffer(self._options),
@@ -1577,6 +1583,11 @@ class Pipeline(_RecordOps):
             prefetch=self._options.mtp_prefetch,
             restore_ckpt=self._pending_restore,
         )
+        self._engine = None
+        self._last_state = None
+        self._last_local_state = None
+        self._final_mtp_coordinator = None
+        _mtp_pipelines.add(self)
         self._sp = sp
         self._mtp_started = True
         return sp
@@ -1777,7 +1788,12 @@ class Pipeline(_RecordOps):
         ):
             return dict(self._pending_restore)
         if self._sp is not None:
-            return self._sp.checkpoint()
+            try:
+                return self._sp.checkpoint()
+            except RuntimeError:
+                if not self._iterating and self._sp._closed:
+                    self._close_warmed_mtp()
+                raise
         if self._last_local_state is not None:
             return self._aggregate_final_mtp_state()
         # Inline engine (live or closed) — state_dict() works either way.
@@ -1863,7 +1879,7 @@ class Pipeline(_RecordOps):
         if self._sp is not None and not self._iterating:
             # The warmed child may have prefetched from another position. Discard
             # its queue so the next launch receives this checkpoint.
-            self.close()
+            self._close_warmed_mtp()
         # Both explicit startup and ordinary iteration apply the checkpoint lazily.
         self._pending_restore = ckpt
 
@@ -1940,6 +1956,26 @@ class Pipeline(_RecordOps):
         self._iterators = weakref.WeakSet()
         # _engine, _plan, _runtime_spec, _sp are already None in the
         # pickled state (set by __getstate__).  _pending_restore is kept.
+
+
+_mtp_pipelines: weakref.WeakSet[Pipeline] = weakref.WeakSet()
+
+
+def _detach_mtp_after_fork() -> None:
+    # Trainer IPC and prefetch threads belong to the parent. A forked loader
+    # worker starts its own iterator and must never close or ACK the parent's stream.
+    for pipe in _mtp_pipelines:
+        if pipe._sp is not None:
+            pipe._sp._closed = True
+            pipe._sp = None
+            pipe._mtp_started = False
+            pipe._iterating = False
+            pipe._iterators = weakref.WeakSet()
+    _mtp_pipelines.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_detach_mtp_after_fork)
 
 
 __all__ = ["Pipeline"]

@@ -688,14 +688,27 @@ def test_priming_is_single_flight_across_ranks(tmp_path) -> None:
             assert other[name][1] == source
 
 
-def test_start_primes_token_work_source_in_mtp(tmp_path: Path) -> None:
+def test_start_primes_token_work_source_in_mtp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default_catalog = tmp_path / "unconfigured-catalog"
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(default_catalog))
     ws = make_work_source(tmp_path, mixture_unit="tokens")
-    pipe = make_pipe(ws, mtp_mode=True, runner="inline")
+    for dataset in ws.datasets_by_id.values():
+        assert len(dataset) > 0
+    pipe = make_pipe(
+        ws,
+        mtp_mode=True,
+        runner="inline",
+        mtp_mp_context="spawn",
+        io_options={"cache": {"root": str(tmp_path / "cache"), "limit_bytes": 1 << 27}},
+    )
     try:
         pipe.start()
         assert ws.requires_token_priming
         records = [row for row in pipe if isinstance(row, SampleRecord)]
         assert token_share_by_dataset(records)[0] == pytest.approx(0.5, abs=0.03)
+        assert not default_catalog.exists()
         assert ws.requires_token_priming
     finally:
         pipe.close()
