@@ -11,6 +11,8 @@ took.
 import json
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -98,7 +100,7 @@ def test_only_discovery_inputs_key_a_scan_catalog(
     assert len(builds) == 2
 
 
-def test_available_locally_finds_cached_or_persisted_catalog(
+def test_attach_locally_pins_catalog_from_selected_directory(
     catalog_dir: Path, tmp_path: Path
 ) -> None:
     root = tmp_path / "data"
@@ -106,9 +108,40 @@ def test_available_locally_finds_cached_or_persisted_catalog(
     _make_jsonl(root, {"records": 1})
     handle = ShardCatalogHandle(dataset=_header(root))
     other_dir = tmp_path / "other"
-    assert not handle.available_locally(catalog_dir)
-    handle.ensure_attached()
-    assert handle.available_locally(other_dir)
+    assert handle.attach_locally(catalog_dir) is None
+    catalog = handle.ensure_attached()
+    assert handle.attach_locally(other_dir) is catalog
     clear_registry()
-    assert handle.available_locally(catalog_dir)
-    assert not handle.available_locally(other_dir)
+    assert handle.attach_locally(other_dir) is None
+    mapped = handle.attach_locally(catalog_dir)
+    assert mapped is not None
+    assert handle.attach_locally(other_dir) is mapped
+
+
+def test_concurrent_finalizations_keep_their_catalog_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both builds proceed only after the process-global directory has been set twice.
+    barrier = threading.Barrier(2)
+    build_file = handle_mod._ensure_catalog_file
+
+    def synchronized_build(*args, **kwargs):
+        barrier.wait(timeout=10)
+        return build_file(*args, **kwargs)
+
+    monkeypatch.setattr(handle_mod, "_ensure_catalog_file", synchronized_build)
+
+    def build(name: str) -> None:
+        root = tmp_path / name
+        root.mkdir()
+        _make_jsonl(root, {name: 1})
+        options = StoreOptions.from_any(
+            {"cache": {"root": str(root), "limit_bytes": 1 << 20}}
+        )
+        directory = set_catalog_dir(options)
+        handle = ShardCatalogHandle(dataset=_header(root, name))
+        handle.ensure_attached(directory)
+        assert (handle_mod._schema_dir(directory) / handle.fingerprint).is_file()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(build, ["one", "two"]))
