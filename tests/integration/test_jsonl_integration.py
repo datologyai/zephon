@@ -513,3 +513,30 @@ def test_mtp_restore_keeps_discovered_dataset_when_symlink_moves(
         .options(runner="inline", mtp_mode=False)
     )
     assert [record.payload["text"] for record in copied_pipeline] == ["A0", "A1", "A2"]
+
+
+def test_mtp_length_reuses_child_catalog_after_eager_count(tmp_path: Path) -> None:
+    source = tmp_path / "data"
+    source.mkdir()
+    shard = source / "records.jsonl"
+    shard.write_text('{"text":"one"}\n{"text":"two"}\n')
+    dataset = Dataset.from_path("events", str(source))
+    assert len(dataset) == 2
+    pipe = (
+        PublicPipeline(
+            StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+        )
+        .decode_text()
+        .options(
+            runner="inline",
+            mtp_mode=True,
+            mp_context="spawn",
+            io_options={
+                "cache": {"root": str(tmp_path / "cache"), "limit_bytes": 1 << 20}
+            },
+        )
+    )
+    assert sorted(row.payload["text"] for row in pipe) == ["one", "two"]
+    # The trainer can read the child's catalog even when the source is unavailable.
+    shard.unlink()
+    assert len(dataset) == 2

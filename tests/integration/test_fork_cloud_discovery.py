@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-import os
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from zephon import Pipeline
-from zephon._internal.io.catalog import ShardCatalogHandle, set_catalog_dir
 from zephon.build_index import build_index
 from zephon.io.dataset import Dataset
-from zephon.io.options import StoreOptions
 from zephon.work.static_mixture import StaticMixtureWorkSource
 from zephon.work.token_estimation import TokenEstimation
 
@@ -52,27 +48,13 @@ def _read_cloud(
         with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
             list(pipe)
         return
-    if scenario == "cache_dir_changed":
-        attach = ShardCatalogHandle.attach_locally
-        parent = os.getpid()
-
-        def switch_cache_before_attach(handle, directory):
-            if os.getpid() == parent:
-                # Another engine selects its cache between helper discovery and parent attachment.
-                set_catalog_dir(
-                    StoreOptions.from_any(
-                        {"cache": {"root": str(cache.parent / "other")}}
-                    )
-                )
-            return attach(handle, directory)
-
-        with patch.object(
-            ShardCatalogHandle, "attach_locally", switch_cache_before_attach
-        ):
-            records = list(pipe)
-    else:
-        records = list(pipe)
+    records = list(pipe)
     assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
+    if mtp_ctx is not None:
+        requests = cache.parent / "requests.log"
+        before = requests.stat().st_size
+        assert len(dataset) == 2
+        assert requests.stat().st_size == before
 
 
 @pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
@@ -81,7 +63,6 @@ def _read_cloud(
     [
         ("fork", None, "cold"),
         ("fork", None, "daemon_pinned"),
-        ("fork", None, "cache_dir_changed"),
         ("fork", "spawn", "cold"),
         ("fork", "fork", "cold"),
         ("spawn", None, "cold"),
@@ -101,9 +82,13 @@ def test_cloud_pipeline_startup(
     root.mkdir(parents=True)
     (root / "data.jsonl").write_text('{"text":"hello"}\n{"text":"world"}\n')
     build_index("jsonl", root, progress=False)
-    server = ThreadingHTTPServer(
-        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=tmp_path)
-    )
+
+    class Handler(SimpleHTTPRequestHandler):
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+            with (tmp_path / "requests.log").open("a") as log:
+                print(self.requestline, file=log)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=tmp_path))
     monkeypatch.setenv("S3_ENDPOINT_URL", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")

@@ -9,7 +9,7 @@ import pytest
 
 from tests._catalog_helpers import catalog_set_from_locators
 from tests.helpers.storage import MemoryStorage
-from zephon._internal.io.catalog import CatalogSet
+from zephon._internal.io.catalog import CatalogSet, clear_registry, set_catalog_dir
 from zephon._internal.io.formats.base import ShardOpener
 from zephon._internal.io.formats.jsonl import JsonlFormat
 from zephon._internal.io.resolvers.cache.manager import CacheManager
@@ -188,8 +188,11 @@ def test_finalize_dataset_catalogs_bakes_fingerprints(tmp_path: Path) -> None:
     assert handle is not None
     assert handle.fingerprint is None
 
-    datasets = {0: ds}
-    assert finalize_dataset_catalogs(datasets, StoreOptions()) is datasets
+    options = StoreOptions.from_any({"cache": {"root": str(tmp_path / "cache")}})
+    directory = finalize_dataset_catalogs({0: ds}, options)
+    assert directory.is_absolute()
+    clear_registry()  # Reopen from disk, as a spawned trainer would.
+    assert handle.attach_locally(directory) is not None
     baked = handle.fingerprint
     assert baked is not None
 
@@ -499,7 +502,7 @@ def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
     finalize_dataset_catalogs({0: resolved}, StoreOptions())
     handle = resolved._catalog_handle
     assert handle is not None
-    ds._pin_catalog(handle)
+    ds._pin_catalog(handle, tmp_path)
     helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
     monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
 
@@ -529,7 +532,10 @@ def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
     assert handle is not None
     handle.fingerprint = "missing-fingerprint"
     pool = Mock()
-    pool.submit.return_value.result.return_value = {0: resolved}
+    pool.submit.return_value.result.return_value = (
+        tmp_path / "catalogs",
+        {0: resolved},
+    )
     monkeypatch.setattr(
         multi_store, "StartupProcessPool", lambda **_: nullcontext(pool)
     )
@@ -540,3 +546,29 @@ def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
 
     pool.submit.assert_called_once()
     assert dataset._metadata is None
+
+
+def test_prepare_cloud_catalogs_attaches_from_helper_after_directory_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "requested"))
+    dataset = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path / "source")
+    options = StoreOptions()
+
+    def helper_result() -> tuple[Path, dict[int, Dataset]]:
+        directory = finalize_dataset_catalogs({0: resolved}, options)
+        clear_registry()  # The helper and trainer have separate mmap registries.
+        monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "other"))
+        set_catalog_dir(options)  # Another engine starts before the trainer attaches.
+        return directory, {0: resolved}
+
+    pool = Mock()
+    pool.submit.return_value.result.side_effect = helper_result
+    monkeypatch.setattr(
+        multi_store, "StartupProcessPool", lambda **_: nullcontext(pool)
+    )
+    multi_store.prepare_cloud_catalogs_for_fork({0: dataset}, options)
+
+    assert len(dataset) == 3
+    assert not (tmp_path / "other").exists()

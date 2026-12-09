@@ -72,6 +72,7 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, cast
 
 from zephon._internal.notify import (
@@ -151,12 +152,13 @@ class _ErrorSentinel:
 
 @dataclass(slots=True)
 class _CatalogPins:
+    directory: Path
     handles: dict[int, ShardCatalogHandle]
 
     @classmethod
     def from_engine(cls, engine: Any, ids: tuple[int, ...]) -> _CatalogPins:
         datasets = engine._ctx["datasets_by_id"]
-        return cls({i: datasets[i]._catalog_handle for i in ids})
+        return cls(engine._catalog_dir, {i: datasets[i]._catalog_handle for i in ids})
 
 
 class _CheckpointFailureReported(Exception):
@@ -733,7 +735,7 @@ class MTPPipeline:
         targets = self._pin_targets
         if targets:
             for i, handle in pins.handles.items():
-                targets[i]._pin_catalog(handle)
+                targets[i]._pin_catalog(handle, pins.directory)
             self._pin_targets = None
 
     def _request_checkpoint(self, local: bool) -> None:

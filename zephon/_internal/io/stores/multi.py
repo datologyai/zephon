@@ -72,19 +72,26 @@ def _ensure_attached(dataset: Dataset, directory: Path | None = None) -> ShardCa
 
 def finalize_dataset_catalogs(
     datasets: Mapping[int, Dataset], options: StoreOptions | None = None
-) -> Mapping[int, Dataset]:
-    """Set the catalog directory, finalize file-backed handles, and return the mapping.
+) -> Path:
+    """Finalize file-backed handles and return their node-local catalog directory.
 
     Engine preflight and the spawned discovery helper use the same source-key
-    lock in ``finalize`` for one full build per node. The returned descriptors
+    lock in ``finalize`` for one full build per node. The finalized descriptors
     carry the catalog fingerprints that workers use to attach.
     """
-    directory = set_catalog_dir(StoreOptions.from_any(options))
+    directory = set_catalog_dir(StoreOptions.from_any(options)).absolute()
     for dataset in datasets.values():
         if dataset._catalog_handle is None:
             continue  # in-memory dataset
         _ensure_attached(dataset, directory)
-    return datasets
+    return directory
+
+
+def _discover_cloud_catalogs(
+    datasets: Mapping[int, Dataset], options: StoreOptions
+) -> tuple[Path, Mapping[int, Dataset]]:
+    """Return finalized descriptors and the directory where the helper built them."""
+    return finalize_dataset_catalogs(datasets, options), datasets
 
 
 def prepare_cloud_catalogs_for_fork(
@@ -114,16 +121,13 @@ def prepare_cloud_catalogs_for_fork(
         return
     # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
     with StartupProcessPool(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
-        resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()
+        directory, resolved = pool.submit(
+            _discover_cloud_catalogs, pending, options
+        ).result()
     for key, ds in resolved.items():
         handle = ds._catalog_handle
         assert handle is not None
-        if handle.attach_locally(directory) is None:
-            raise FileNotFoundError(
-                f"Discovery finished for {ds.name!r}, but its catalog "
-                f"{handle.fingerprint} could not be opened in {directory}"
-            )
-        datasets[key]._pin_catalog(handle)
+        datasets[key]._pin_catalog(handle, directory)
 
 
 def _attached_entries(
