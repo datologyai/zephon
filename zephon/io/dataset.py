@@ -175,8 +175,8 @@ class Dataset(_DatasetFields):
             metadata.handle is not None and metadata.handle.fingerprint is None
         )
 
-    def _pin_catalog(self, handle: _ShardCatalogHandle) -> None:
-        """Remember the catalog finalized in another process, without storage I/O."""
+    def _pin_catalog(self, handle: _ShardCatalogHandle, directory: Path) -> None:
+        """Attach the producing process's catalog locally before publishing its handle."""
         assert handle.fingerprint is not None and self._lock is not None
         with self._lock:
             current = self._metadata
@@ -187,6 +187,11 @@ class Dataset(_DatasetFields):
             ):
                 raise RuntimeError(
                     f"Dataset {self.name!r} changed during catalog discovery."
+                )
+            if handle.attach_locally(directory) is None:
+                raise FileNotFoundError(
+                    f"Discovery finished for {self.name!r}, but its catalog "
+                    f"{handle.fingerprint} could not be opened in {directory}"
                 )
             # Counts come from the same pinned catalog as the process that finalized it.
             object.__setattr__(self, "_metadata", _DatasetMetadata.from_catalog(handle))
