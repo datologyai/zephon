@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterator, Mapping, cast
@@ -34,6 +33,7 @@ from zephon._internal.io.stores.file_backed import FileBackedDatasetShardView
 from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardLocator
 from zephon._internal.utils.disk import check_cache_disk_space
+from zephon._internal.utils.startup_pool import StartupProcessPool
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
 
@@ -115,7 +115,7 @@ def prepare_cloud_catalogs_for_fork(
         if not pending:
             return
         # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
-        with ProcessPoolExecutor(
+        with StartupProcessPool(
             max_workers=1, mp_context=mp.get_context("spawn")
         ) as pool:
             resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()

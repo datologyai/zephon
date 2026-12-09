@@ -68,6 +68,9 @@ from zephon._internal.token_counting import (
 )
 from zephon._internal.utils.atomic import atomic_write_bytes as _atomic_write_bytes
 from zephon._internal.utils.fork_safety import check_before_start
+from zephon._internal.utils.startup_pool import (
+    StartupProcessPool as _StartupProcessPool,
+)
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
 from zephon.ops.base import OpContext, StageInfo
@@ -851,7 +854,7 @@ def _run_census(
     )
     check_before_start(ctx)
     try:
-        with concurrent.futures.ProcessPoolExecutor(
+        with _StartupProcessPool(
             max_workers=workers,
             mp_context=ctx,
             initializer=_init_prime_worker,

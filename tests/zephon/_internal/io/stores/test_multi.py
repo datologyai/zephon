@@ -481,7 +481,7 @@ def test_prepare_cloud_catalogs_skips_local_and_huggingface(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
-    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
     datasets = {
         0: Dataset.from_path("local", str(tmp_path / "missing")),
         1: Dataset.from_path("hf", "hf://org/example/train"),
@@ -499,7 +499,7 @@ def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
     finalize_dataset_catalogs({0: resolved}, StoreOptions())
     ds._adopt_catalog(resolved)
     helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
-    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
 
     multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
 
@@ -511,7 +511,7 @@ def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
 ) -> None:
     ds = Dataset("mem", {"kind": "inmem", "shards": {}}, path="s3://bucket/data")
     helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
-    monkeypatch.setattr(multi_store, "ProcessPoolExecutor", helper)
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
 
     multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
 
