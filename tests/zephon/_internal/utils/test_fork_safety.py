@@ -46,7 +46,7 @@ def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
     monkeypatch.setattr(fork_safety, "_obstore_pid", None)
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
-    monkeypatch.setattr(fork_safety, "_forked_without_exec", lambda: False)
+    monkeypatch.setattr(fork_safety, "_can_probe_cuda", lambda: True)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [3, 0]
     lookup = mock.Mock(side_effect=[OSError("driver not loaded"), driver])
@@ -101,7 +101,7 @@ def test_cuda_probe_ignores_unavailable_driver_state(
     monkeypatch: pytest.MonkeyPatch, outcome: int | Exception
 ) -> None:
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(fork_safety, "_forked_without_exec", lambda: False)
+    monkeypatch.setattr(fork_safety, "_can_probe_cuda", lambda: True)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
     driver.cuDeviceGetCount.side_effect = [outcome]
     monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lambda: driver)
@@ -124,3 +124,14 @@ def test_launcher_fork_skips_driver_before_first_probe(
             os._exit(0 if skipped else 1)
     _, status = os.waitpid(pid, 0)
     assert os.waitstatus_to_exitcode(status) == 0
+
+
+@pytest.mark.parametrize(
+    ("flags", "can_probe"), [(0, False), (0x400040, False), (0x400000, True)]
+)
+def test_cuda_probe_requires_known_exec_state(
+    monkeypatch: pytest.MonkeyPatch, flags: int, can_probe: bool
+) -> None:
+    stat = f"1 (train ) worker) R 1 1 1 0 0 {flags} 0"
+    monkeypatch.setattr(fork_safety.Path, "read_bytes", lambda self: stat.encode())
+    assert fork_safety._can_probe_cuda() is can_probe

@@ -40,11 +40,13 @@ def _resident_cuda_driver() -> ctypes.CDLL:
     return ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
 
 
-def _forked_without_exec() -> bool:
+def _can_probe_cuda() -> bool:
     # Field 9 of /proc/pid/stat contains PF_FORKNOEXEC (linux/sched.h).
     # The command in field 2 can contain spaces and closing parentheses.
     fields = Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()
-    return bool(int(fields[6]) & 0x40)
+    flags = int(fields[6])
+    # Some container runtimes report zero for both parent and child.
+    return flags != 0 and not (flags & 0x40)
 
 
 def _cuda_driver_initialized() -> bool:
@@ -58,7 +60,7 @@ def _cuda_driver_initialized() -> bool:
         return False
     try:
         # A launcher can fork before importing Zephon or before our first probe.
-        if _forked_without_exec():
+        if not _can_probe_cuda():
             return False
         get_count = _resident_cuda_driver().cuDeviceGetCount
         get_count.argtypes = [ctypes.POINTER(ctypes.c_int)]

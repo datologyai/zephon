@@ -4,6 +4,7 @@ import ctypes
 import multiprocessing as mp
 import sys
 import warnings
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -61,10 +62,15 @@ def _exercise_cuda_trainer() -> None:
     if status != 0:
         raise SystemExit(_CUDA_UNAVAILABLE)
     warning = "Zephon is forking after CUDA initialization"
+    # Container procfs implementations may omit process flags. Zephon then skips
+    # the native probe because the driver could have been inherited across fork.
+    flags = int(Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()[6])
     # Both the MTP fork and a worker forked directly by the trainer can do CPU work.
     for mtp_context in ("fork", None):
-        with pytest.warns(RuntimeWarning, match=warning):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
             assert run_pipeline(mtp_context) == ["fork"]
+        assert any(warning in str(w.message) for w in caught) == bool(flags)
     # The trainer spawns MTP, so the trainer should emit no CUDA fork warning.
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=warning, category=RuntimeWarning)
