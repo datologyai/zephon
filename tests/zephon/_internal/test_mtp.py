@@ -1097,14 +1097,17 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
         assert isinstance(output.put.call_args.args[0], mtp._ErrorSentinel)
 
 
-def test_mtp_checks_fork_safety_before_allocating_ipc(
+def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    serialize = mock.Mock(return_value=b"pipeline")
+    monkeypatch.setattr(cloudpickle, "dumps", serialize)
     guard = mock.Mock(side_effect=RuntimeError("unsafe fork"))
     queue_factory = mock.Mock()
     monkeypatch.setattr(mtp, "check_before_start", guard)
     monkeypatch.setattr(mtp, "NamedQueue", queue_factory)
     with pytest.raises(RuntimeError, match="unsafe fork"):
         MTPPipeline(_mk_pipe(mp_context="spawn"))
-    guard.assert_called_once_with(multiprocessing.get_context("spawn"))
+    serialize.assert_called_once()
+    guard.assert_called_once_with(multiprocessing.get_context("spawn"), mtp=True)
     queue_factory.assert_not_called()

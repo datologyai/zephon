@@ -1,7 +1,8 @@
-"""Process-local obstore tracking and pre-fork diagnostics."""
+"""Process-local obstore and CUDA pre-fork diagnostics."""
 
 import multiprocessing as mp
 import os
+from unittest import mock
 
 import pytest
 
@@ -32,3 +33,54 @@ def test_inherited_runtime_is_rejected_before_obstore_use(
     monkeypatch.setattr(fork_safety, "_obstore_pid", os.getpid() + 1)
     with pytest.raises(RuntimeError, match="inheriting its runtime"):
         fork_safety.record_obstore_use()
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+def test_cuda_probe_observes_driver_loaded_and_initialized_between_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fork = mp.get_context("fork")
+    monkeypatch.setattr(fork_safety.sys, "platform", "linux")
+    driver = mock.Mock(spec=["cuDeviceGetCount"])
+    driver.cuDeviceGetCount.side_effect = [3, 0]
+    lookup = mock.Mock(side_effect=[OSError("driver not loaded"), driver])
+    monkeypatch.setattr(fork_safety.ctypes, "CDLL", lookup)
+    fork_safety._resident_cuda_driver.cache_clear()
+    try:
+        fork_safety.check_before_start(fork, mtp=True)  # no driver loaded
+        fork_safety.check_before_start(fork, mtp=True)  # driver loaded, before cuInit
+        with pytest.raises(RuntimeError, match="trainer initialized.*mtp_mp_context"):
+            fork_safety.check_before_start(fork, mtp=True)
+        assert lookup.call_args_list == [
+            mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
+            mock.call("libcuda.so.1", mode=os.RTLD_NOLOAD),
+        ]
+    finally:
+        fork_safety._resident_cuda_driver.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "method, mtp", [("spawn", True), ("forkserver", True), ("fork", False)]
+)
+def test_cuda_probe_only_runs_for_mtp_fork(
+    monkeypatch: pytest.MonkeyPatch, method: str, mtp: bool
+) -> None:
+    if method not in mp.get_all_start_methods():
+        pytest.skip(f"{method} unavailable")
+    probe = mock.Mock()
+    monkeypatch.setattr(fork_safety, "_cuda_driver_initialized", probe)
+    fork_safety.check_before_start(mp.get_context(method), mtp=mtp)
+    probe.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "outcome", [34, 700, AttributeError("missing symbol"), OSError("driver error")]
+)
+def test_cuda_probe_ignores_unavailable_driver_state(
+    monkeypatch: pytest.MonkeyPatch, outcome: int | Exception
+) -> None:
+    monkeypatch.setattr(fork_safety.sys, "platform", "linux")
+    driver = mock.Mock(spec=["cuDeviceGetCount"])
+    driver.cuDeviceGetCount.side_effect = [outcome]
+    monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lambda: driver)
+    assert not fork_safety._cuda_driver_initialized()

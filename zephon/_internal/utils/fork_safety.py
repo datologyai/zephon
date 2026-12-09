@@ -1,9 +1,11 @@
-"""Track native runtimes initialized by Zephon before starting a process."""
+"""Check native runtime state before Zephon forks a process."""
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
+from functools import cache
 from multiprocessing.context import BaseContext
 
 _obstore_pid: int | None = None
@@ -28,10 +30,40 @@ def record_obstore_use() -> None:
         _obstore_pid = pid
 
 
-def check_before_start(ctx: BaseContext) -> None:
-    if ctx.get_start_method() == "fork" and _obstore_pid is not None:
+@cache
+def _resident_cuda_driver() -> ctypes.CDLL:
+    # RTLD_NOLOAD only opens a resident driver. A failed lookup raises, so the
+    # cache retries if a framework loads CUDA between successive MTP starts.
+    return ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
+
+
+def _cuda_driver_initialized() -> bool:
+    """Best-effort check of NVIDIA driver state in this process."""
+    if sys.platform != "linux":
+        return False
+    try:
+        get_count = _resident_cuda_driver().cuDeviceGetCount
+        get_count.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        get_count.restype = ctypes.c_int
+        # cuDeviceGetCount requires prior cuInit. The runtime's cudaGetDeviceCount
+        # would initialize CUDA itself. Success matters even if the count is zero.
+        return get_count(ctypes.byref(ctypes.c_int())) == 0
+    except Exception:
+        # The driver, symbol or RTLD_NOLOAD can be unavailable on this system.
+        return False
+
+
+def check_before_start(ctx: BaseContext, *, mtp: bool = False) -> None:
+    if ctx.get_start_method() != "fork":
+        return
+    if _obstore_pid is not None:
         raise RuntimeError(
             f"Cannot fork after Zephon used obstore in PID {_obstore_pid} (first call at {_first_obstore_call}). "
             "Early cloud dataset metadata access (including len(dataset)) can initialize Tokio. "
             "Use spawn or forkserver, or defer cloud discovery until pipeline startup."
+        )
+    if mtp and _cuda_driver_initialized():
+        raise RuntimeError(
+            "Cannot fork MTP after the trainer initialized the NVIDIA CUDA driver. "
+            "Set mtp_mp_context='spawn' or 'forkserver'."
         )

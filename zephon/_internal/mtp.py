@@ -576,10 +576,9 @@ class MTPPipeline:
         ctx = _resolve_mp_context(
             opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
         )
-        # A forked child can hang or crash if it uses native state inherited from
-        # the trainer. This check covers Zephon's obstore calls. For CUDA, spawn
-        # starts the coordinator with its own runtime.
-        check_before_start(ctx)
+        # Serializing user objects can initialize native runtimes in the trainer.
+        pipeline_bytes = cloudpickle.dumps(pipeline)
+        check_before_start(ctx, mtp=True)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping
@@ -602,8 +601,6 @@ class MTPPipeline:
         self._inflight_shm: ctypes.Array[ctypes.c_int] = ctx.RawArray(
             ctypes.c_int, self._INFLIGHT_SHM_LANES
         )
-
-        pipeline_bytes = cloudpickle.dumps(pipeline)
 
         self._process = cast(Any, ctx).Process(
             target=_mtp_worker,

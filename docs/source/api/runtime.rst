@@ -12,8 +12,12 @@ Runtime options
 Set ``mp_context`` to choose the start method for operator workers and token
 calibration. MTP inherits this setting by default. Set ``mtp_mp_context``
 to choose a different start method for the process that runs the pipeline.
-Use ``spawn`` or ``forkserver`` for MTP if the trainer has initialized CUDA.
-Zephon's pre-fork check covers obstore calls made through Zephon.
+On Linux, Zephon refuses to fork MTP when it detects an initialized NVIDIA CUDA
+driver. The check works across frameworks, does not initialize CUDA, and lets
+startup proceed if the driver state is unavailable.
+Set ``mtp_mp_context`` to ``"spawn"`` or ``"forkserver"`` in GPU trainers. The MTP
+process can still fork its own CPU workers. Zephon also checks its own obstore
+calls before starting any process with ``fork``.
 
 .. automodule:: zephon.options
    :members:
