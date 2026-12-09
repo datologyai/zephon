@@ -1286,7 +1286,9 @@ class Pipeline(_RecordOps):
         set_catalog_dir(self._options.io_options)
         # Token calibration can read shard metadata and fork workers before an Engine exists.
         opts = self._options
-        if self._priming_needs_fork_preparation(launch_mtp=opts.mtp_mode and not in_mtp):
+        if self._priming_needs_fork_preparation(
+            launch_mtp=opts.mtp_mode and not in_mtp
+        ):
             prepare_cloud_catalogs_for_fork(self.ws.datasets_by_id, opts.io_options)
         self.ws.prime(
             io_options=self._options.io_options,

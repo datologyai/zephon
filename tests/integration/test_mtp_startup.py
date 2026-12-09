@@ -211,6 +211,30 @@ def test_forked_loader_cannot_consume_or_close_warmed_parent() -> None:
         pipe.close()
 
 
+def test_failed_launch_preserves_exhausted_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _pipeline(6)
+    resumed = _pipeline(6)
+    try:
+        assert [r.payload["id"] for r in pipe] == list(range(6))
+        checkpoint = pipe.checkpoint()
+
+        def fail_start(*args: Any, **kwargs: Any) -> None:
+            raise OSError("could not launch MTP")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("zephon._internal.mtp.MTPPipeline", fail_start)
+            with pytest.raises(OSError, match="could not launch MTP"):
+                pipe.start()
+        assert pipe.checkpoint() == checkpoint
+        resumed.restore(checkpoint)
+        assert list(resumed) == []
+    finally:
+        pipe.close()
+        resumed.close()
+
+
 def _block_startup_worker(*_args: Any) -> int:
     marker = Path(os.environ["ZEPHON_TEST_STARTUP_PID"])
     temporary = marker.with_suffix(".tmp")
