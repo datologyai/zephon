@@ -11,6 +11,7 @@ import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import cloudpickle
 import numpy as np
@@ -819,12 +820,7 @@ def test_prime_token_ratios_measures_only_unpinned_datasets(
     monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path))
     datasets = [make_inmem_dataset(name, 4, 3) for name in ("a", "b")]
 
-    def census(
-        measured_datasets: dict[int, Dataset], *_args: Any, **_kwargs: Any
-    ) -> dict[str, _DatasetMeasurement]:
-        assert list(measured_datasets) == [1]
-        return {"b": _DatasetMeasurement(TokenRatio(0.4, "measured"))}
-
+    census = Mock(return_value={"b": _DatasetMeasurement(TokenRatio(0.4, "measured"))})
     monkeypatch.setattr(token_estimation, "_run_census", census)
     ratios = prime_token_ratios(
         datasets=datasets,
@@ -832,6 +828,8 @@ def test_prime_token_ratios_measures_only_unpinned_datasets(
         estimation=TokenEstimation(primer={"a": 0.3}),
         counting_spec=None,
     )
+    census.assert_called_once()
+    assert census.call_args.args[0] == {1: datasets[1]}
     assert ratios == {"a": TokenRatio(0.3, "pinned"), "b": TokenRatio(0.4, "measured")}
 
 
