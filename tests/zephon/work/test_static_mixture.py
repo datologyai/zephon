@@ -5309,6 +5309,26 @@ def test_token_mode_checkpoint_round_trip_is_bit_identical() -> None:
         assert _flatten_components(ca) == _flatten_components(cb)
 
 
+@pytest.mark.parametrize(
+    ("primer", "may_fork"),
+    [
+        (1.0, False),
+        ({"a": 1.0, "b": 2.0}, False),
+        ({"a": 1.0}, True),
+        ("measure", True),
+    ],
+)
+def test_priming_workers_only_for_unpinned_datasets(primer, may_fork: bool) -> None:
+    datasets = [make_token_dataset(name, 10) for name in ("a", "b")]
+    ws = StaticMixtureWorkSource(
+        datasets,
+        {"a": 0.5, "b": 0.5},
+        chunk_size=16,
+        token_estimation=TokenEstimation(primer=primer),
+    )
+    assert ws._priming_may_start_workers is may_fork
+
+
 def test_token_mode_restore_does_not_reprime() -> None:
     """Restored sources take ratios from the checkpoint verbatim."""
     ds = make_token_dataset("a", 10, n_shards=2)

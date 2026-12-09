@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterator, Mapping, cast
@@ -34,6 +33,7 @@ from zephon._internal.io.stores.file_backed import FileBackedDatasetShardView
 from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardLocator
 from zephon._internal.utils.disk import check_cache_disk_space
+from zephon._internal.utils.startup_pool import StartupProcessPool
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
 
@@ -61,11 +61,11 @@ def _cross_check_counts(dataset: Dataset, catalog: ShardCatalog) -> None:
         )
 
 
-def _ensure_attached(dataset: Dataset) -> ShardCatalog:
+def _ensure_attached(dataset: Dataset, directory: Path | None = None) -> ShardCatalog:
     """Attach the catalog for a file-backed dataset, finalizing if needed."""
     handle = dataset._catalog_handle
     assert handle is not None
-    catalog = handle.ensure_attached()
+    catalog = handle.ensure_attached(directory)
     _cross_check_counts(dataset, catalog)
     return catalog
 
@@ -79,11 +79,11 @@ def finalize_dataset_catalogs(
     lock in ``finalize`` for one full build per node. The returned descriptors
     carry the catalog fingerprints that workers use to attach.
     """
-    set_catalog_dir(StoreOptions.from_any(options))
+    directory = set_catalog_dir(StoreOptions.from_any(options))
     for dataset in datasets.values():
         if dataset._catalog_handle is None:
             continue  # in-memory dataset
-        _ensure_attached(dataset)
+        _ensure_attached(dataset, directory)
     return datasets
 
 
@@ -107,17 +107,30 @@ def prepare_cloud_catalogs_for_fork(
         if (metadata := ds._metadata) is None
         or (
             metadata.handle is not None
-            and not metadata.handle.available_locally(directory)
+            and metadata.handle.attach_locally(directory) is None
         )
     }
-    if pending:
+    # Retry in a fresh helper if the file disappears before the parent maps it.
+    for _ in range(2):
+        if not pending:
+            return
         # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
-        with ProcessPoolExecutor(
+        with StartupProcessPool(
             max_workers=1, mp_context=mp.get_context("spawn")
         ) as pool:
             resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()
+        pending = {}
         for key, ds in resolved.items():
-            pending[key]._adopt_catalog(ds)
+            handle = ds._catalog_handle
+            assert handle is not None
+            if handle.attach_locally(directory) is None:
+                pending[key] = ds
+            else:
+                datasets[key]._adopt_catalog(ds)
+    if pending:
+        raise FileNotFoundError(
+            f"Discovery completed but the catalogs for {list(pending)} are missing from {directory}"
+        )
 
 
 def _attached_entries(

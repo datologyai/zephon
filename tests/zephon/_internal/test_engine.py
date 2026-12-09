@@ -8,7 +8,7 @@ import weakref
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import pytest
 
@@ -238,11 +238,16 @@ def test_engine_prepares_cloud_catalogs_only_for_forked_process_stages(
     plan = Planner().make_plan(graph)
     opts = RuntimeOptions(runner=runner, mp_context=context)
     work = _DummyWorkSource()
+    datasets = PropertyMock(return_value={})
+    monkeypatch.setattr(_DummyWorkSource, "datasets_by_id", datasets)
     engine = Engine(plan, opts, work, resolve_runtime_spec(plan, opts))
     try:
+        datasets.assert_called_once_with()
         if prepare:
             guard.assert_called_once_with(mp.get_context(context))
-            discovery.assert_called_once_with(work.datasets_by_id, opts.io_options)
+            discovery.assert_called_once_with(
+                engine._ctx["datasets_by_id"], opts.io_options
+            )
         else:
             guard.assert_not_called()
             discovery.assert_not_called()

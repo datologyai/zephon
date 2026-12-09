@@ -291,8 +291,9 @@ class Engine:
                 self._world.canonical_replicas,
                 self._world.dp_degree,
             )
+        datasets_by_id = work.datasets_by_id
         base_ctx: dict[str, Any] = {
-            "datasets_by_id": work.datasets_by_id,
+            "datasets_by_id": datasets_by_id,
             "io_options": opts.io_options,
             # A Batch pads tokenize(padding=True) rows per batch; when no
             # tokenizer pads that way, Batch skips looking for its tags.
@@ -306,9 +307,9 @@ class Engine:
         # Pipeline construction leaves discovery lazy. Resolve pending cloud catalogs here before workers fork.
         if uses_fork(self._mp_context) and runtime_spec.uses_process_runner:
             check_before_start(self._mp_context)
-            prepare_cloud_catalogs_for_fork(work.datasets_by_id, opts.io_options)
-        if has_cacheable_dataset(work.datasets_by_id):
-            validate_store_cache_disk_space(work.datasets_by_id, opts.io_options)
+            prepare_cloud_catalogs_for_fork(datasets_by_id, opts.io_options)
+        if has_cacheable_dataset(datasets_by_id):
+            validate_store_cache_disk_space(datasets_by_id, opts.io_options)
         # Mixture query service for EnsureMixture operator
         base_ctx["get_chunk_mixture"] = self._get_chunk_mixture
         base_ctx["get_component_name"] = self._get_component_name
@@ -324,7 +325,7 @@ class Engine:
         # mmap the file), baking the handle fingerprint that ships in ctx so
         # workers attach the shared mapping instead of unpickling a per-shard
         # metadata copy.
-        if datasets_by_id := self._ctx["datasets_by_id"]:
+        if datasets_by_id:
             finalize_dataset_catalogs(datasets_by_id, opts.io_options)
         work._validate_execution(
             deterministic=self._opts.deterministic,
