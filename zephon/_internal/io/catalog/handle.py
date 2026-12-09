@@ -110,13 +110,7 @@ class ShardCatalogHandle:
         if catalog is not None:
             return catalog
         fp = _ensure_catalog_file(self.dataset, directory, expected_fp=self.fingerprint)
-        path = _schema_dir(directory) / fp
-        try:
-            catalog = _load_and_register(fp, path)
-        except FileNotFoundError:
-            # An eviction can land between publishing the file and opening its mmap.
-            _ensure_catalog_file(self.dataset, directory, expected_fp=fp)
-            catalog = _load_and_register(fp, path)
+        catalog = _load_and_register(fp, _schema_dir(directory) / fp)
         self.fingerprint = fp
         return catalog
 
@@ -357,14 +351,14 @@ def _load_and_register(fp: str, path: Path) -> ShardCatalog:
         return _REGISTRY.setdefault((SCHEMA_VERSION, fp), catalog)
 
 
-def finalize(handle: ShardCatalogHandle, directory: Path | None = None) -> str:
+def finalize(handle: ShardCatalogHandle) -> str:
     """Build-or-load the catalog under the per-source lock; bake the fingerprint."""
-    handle.ensure_attached(directory)
+    handle.ensure_attached()
     assert handle.fingerprint is not None
     return handle.fingerprint
 
 
-def attach(handle: ShardCatalogHandle, directory: Path | None = None) -> ShardCatalog:
+def attach(handle: ShardCatalogHandle) -> ShardCatalog:
     """Load the catalog for a finalized handle (registry -> file -> rebuild)."""
     if handle.fingerprint is None:
         raise RuntimeError(
@@ -373,7 +367,7 @@ def attach(handle: ShardCatalogHandle, directory: Path | None = None) -> ShardCa
             "Dataset was pickled before finalize() baked it — the Engine "
             "finalizes at construction; call finalize() first."
         )
-    return handle.ensure_attached(directory)
+    return handle.ensure_attached()
 
 
 def clear_registry() -> None:

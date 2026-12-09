@@ -110,27 +110,20 @@ def prepare_cloud_catalogs_for_fork(
             and metadata.handle.attach_locally(directory) is None
         )
     }
-    # Retry in a fresh helper if the file disappears before the parent maps it.
-    for _ in range(2):
-        if not pending:
-            return
-        # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
-        with StartupProcessPool(
-            max_workers=1, mp_context=mp.get_context("spawn")
-        ) as pool:
-            resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()
-        pending = {}
-        for key, ds in resolved.items():
-            handle = ds._catalog_handle
-            assert handle is not None
-            if handle.attach_locally(directory) is None:
-                pending[key] = ds
-            else:
-                datasets[key]._adopt_catalog(ds)
-    if pending:
-        raise FileNotFoundError(
-            f"Discovery completed but the catalogs for {list(pending)} are missing from {directory}"
-        )
+    if not pending:
+        return
+    # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
+    with StartupProcessPool(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
+        resolved = pool.submit(finalize_dataset_catalogs, pending, options).result()
+    for key, ds in resolved.items():
+        handle = ds._catalog_handle
+        assert handle is not None
+        if handle.attach_locally(directory) is None:
+            raise FileNotFoundError(
+                f"Discovery finished for {ds.name!r}, but its catalog "
+                f"{handle.fingerprint} could not be opened in {directory}"
+            )
+        datasets[key]._adopt_catalog(ds)
 
 
 def _attached_entries(

@@ -14,7 +14,6 @@ import pytest
 
 from zephon import Pipeline
 from zephon._internal.io.catalog import ShardCatalogHandle, set_catalog_dir
-from zephon._internal.io.catalog.io import SCHEMA_VERSION
 from zephon.build_index import build_index
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
@@ -53,16 +52,13 @@ def _read_cloud(
         with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
             list(pipe)
         return
-    if scenario == "catalog_removed":
+    if scenario == "cache_dir_changed":
         attach = ShardCatalogHandle.attach_locally
         parent = os.getpid()
-        removed = []
 
-        def remove_before_attach(handle, directory):
-            if os.getpid() == parent and handle.fingerprint and not removed:
-                removed.append(handle.fingerprint)
-                (directory / f"v{SCHEMA_VERSION}" / handle.fingerprint).unlink()
-                # Simulate another engine selecting its own cache in this process.
+        def switch_cache_before_attach(handle, directory):
+            if os.getpid() == parent:
+                # Another engine selects its cache between helper discovery and parent attachment.
                 set_catalog_dir(
                     StoreOptions.from_any(
                         {"cache": {"root": str(cache.parent / "other")}}
@@ -70,9 +66,10 @@ def _read_cloud(
                 )
             return attach(handle, directory)
 
-        with patch.object(ShardCatalogHandle, "attach_locally", remove_before_attach):
+        with patch.object(
+            ShardCatalogHandle, "attach_locally", switch_cache_before_attach
+        ):
             records = list(pipe)
-        assert len(removed) == 1
     else:
         records = list(pipe)
     assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
@@ -84,7 +81,7 @@ def _read_cloud(
     [
         ("fork", None, "cold"),
         ("fork", None, "daemon_pinned"),
-        ("fork", None, "catalog_removed"),
+        ("fork", None, "cache_dir_changed"),
         ("fork", "spawn", "cold"),
         ("fork", "fork", "cold"),
         ("spawn", None, "cold"),
