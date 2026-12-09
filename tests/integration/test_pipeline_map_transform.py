@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Never
 
 import pytest
 
@@ -15,6 +16,9 @@ from zephon import Pipeline as PublicPipeline
 from zephon.io import Dataset
 from zephon.types import SampleBatch, SampleRecord
 from zephon.work import MixtureSpec, StaticMixtureWorkSource
+
+if TYPE_CHECKING:
+    from torch import Tensor
 
 pytestmark = pytest.mark.integration
 
@@ -478,6 +482,27 @@ def _token_batches(context: str | None) -> PublicPipeline:
     )
 
 
+class _TrainingBatch(SampleBatch):
+    def to_training(self, **kwargs: Any) -> dict[str, Any]:
+        return {"custom_ids": super().to_training(**kwargs)["input_ids"]}
+
+
+def _specialize_batch(batch: SampleBatch) -> SampleBatch:
+    return _TrainingBatch(batch.records)
+
+
+@pytest.mark.parametrize("context", [None, "spawn"])
+def test_default_collation_uses_batch_override(context: str | None) -> None:
+    def batches() -> PublicPipeline:
+        return _token_batches(context).map_batch(_specialize_batch)
+
+    expected = [
+        batch.to_training(tokens_field="ids", dtype=None) for batch in batches()
+    ]
+    assert "custom_ids" in expected[0]
+    assert list(batches().collate(tokens_field="ids", dtype=None)) == expected
+
+
 @pytest.mark.parametrize("context", [None, "spawn"])
 def test_training_collation_matches_manual_conversion(context: str | None) -> None:
     options = dict(tokens_field="ids", return_labels=True, dtype=None)
@@ -531,8 +556,15 @@ def test_collation_failure_preserves_delivered_prefix(
         # A checkpoint must still work while failure on the next batch may
         # already be queued in the engine.
         failing.checkpoint()
-        with pytest.raises((ValueError, RuntimeError), match="bad training batch"):
-            next(iterator)
+        if context is None:
+            with pytest.raises(ValueError, match="^bad training batch$"):
+                next(iterator)
+        else:
+            with pytest.raises(
+                RuntimeError, match=r"collate\(\) failed at sequence 1:"
+            ) as exc:
+                next(iterator)
+            assert "ValueError: bad training batch" in str(exc.value)
         checkpoint = failing.checkpoint()
     finally:
         failing.close()
@@ -540,6 +572,43 @@ def test_collation_failure_preserves_delivered_prefix(
     resumed = _token_batches(context).collate(convert, fail_at=None)
     resumed.restore(checkpoint)
     assert [values for _, values in resumed] == batches[1:]
+
+
+class _UnpicklableResult:
+    def __reduce__(self) -> Never:
+        raise TypeError("cannot serialize model inputs")
+
+
+@pytest.mark.parametrize("bad_index", [1, 4], ids=["middle", "last"])
+@pytest.mark.parametrize("prefetch", [0, 8])
+def test_mtp_serialization_failure_preserves_prefix(
+    bad_index: int, prefetch: int
+) -> None:
+    expected = [batch.records[0].payload["ids"][0] for batch in _token_batches(None)]
+
+    def convert(batch: SampleBatch) -> int | _UnpicklableResult:
+        value = batch.records[0].payload["ids"][0]
+        return _UnpicklableResult() if value == expected[bad_index] else value
+
+    failing = (
+        _token_batches("spawn")
+        .options(mtp_buffer=16, mtp_prefetch=prefetch)
+        .collate(convert)
+    )
+    iterator = iter(failing)
+    try:
+        assert [next(iterator) for _ in range(bad_index)] == expected[:bad_index]
+        with pytest.raises(RuntimeError, match="cannot serialize model inputs"):
+            next(iterator)
+        checkpoint = failing.checkpoint()
+    finally:
+        failing.close()
+
+    resumed = _token_batches("spawn").collate(
+        lambda batch: batch.records[0].payload["ids"][0]
+    )
+    resumed.restore(checkpoint)
+    assert list(resumed) == expected[bad_index:]
 
 
 @pytest.mark.parametrize("context", [None, "spawn"])
@@ -565,3 +634,28 @@ def test_default_collation_delivers_training_tensors_from_engine() -> None:
     for mapping, inputs in zip(actual, expected):
         torch.testing.assert_close(mapping["input_ids"], inputs)
         assert "labels" not in mapping
+
+
+def _worker_inputs(batch: SampleBatch, *, tokens_field: str) -> tuple[int, "Tensor"]:
+    return os.getpid(), batch.to_training(tokens_field=tokens_field)["input_ids"]
+
+
+def test_collation_in_spawned_torch_dataloader_worker() -> None:
+    torch = pytest.importorskip("torch")
+    dataset = (
+        _token_batches(None)
+        .collate(_worker_inputs, tokens_field="ids")
+        .to_torch_dataset(stateful=False)
+    )
+    loader = torch.utils.data.DataLoader(
+        dataset, batch_size=None, num_workers=1, multiprocessing_context="spawn"
+    )
+    actual = list(loader)
+    expected = [
+        batch.to_training(tokens_field="ids")["input_ids"]
+        for batch in _token_batches(None)
+    ]
+    assert len(actual) == len(expected)
+    for (pid, tensor), reference in zip(actual, expected):
+        assert pid != os.getpid()
+        torch.testing.assert_close(tensor, reference)

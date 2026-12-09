@@ -4,6 +4,7 @@ import gc
 import multiprocessing
 import pickle
 from collections.abc import Generator, Iterator
+from functools import wraps
 from typing import Any
 from unittest.mock import Mock, patch
 from weakref import ref
@@ -15,7 +16,7 @@ from zephon._internal import pipeline as pipeline_module
 from zephon._internal.graph import Merge, Plan, Split
 from zephon._internal.pipeline import Pipeline
 from zephon._internal.record_ops import Branch
-from zephon.types import SampleMeta, SampleRecord
+from zephon.types import SampleBatch, SampleMeta, SampleRecord
 
 
 def test_checkpoint_encoding_wraps_the_collected_state() -> None:
@@ -663,3 +664,22 @@ def test_collate_checks_batch_and_keywords_without_mutating_the_builder() -> Non
     assert training.pipeline is lengths.pipeline is pipe
     assert lengths.options(mtp_prefetch=1) is lengths
     assert pipe.map_batch(lambda batch: batch) is pipe
+
+
+def test_collate_validates_decorated_callable_before_iteration() -> None:
+    pipe = Pipeline(
+        FakeIndexableWorkSource(make_inmem_dataset("tiny", [{"x": 1}]))
+    ).batch(1)
+
+    def prepare(batch: SampleBatch, *, limit: int) -> int:
+        return min(len(batch.records), limit)
+
+    @wraps(prepare)
+    def decorated(*args: Any, **kwargs: Any) -> int:
+        return prepare(*args, **kwargs)
+
+    with pytest.raises(TypeError, match="limti"):
+        pipe.collate(decorated, limit=2, limti=2)
+    with pytest.raises(TypeError, match="limit"):
+        pipe.collate(decorated)
+    pipe.collate(decorated, limit=2)

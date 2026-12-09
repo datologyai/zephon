@@ -19,7 +19,6 @@ from typing import (
     Iterator,
     Literal,
     Optional,
-    ParamSpec,
     Protocol,
     TypeAlias,
     TypeVar,
@@ -86,9 +85,12 @@ from zephon.work.token_estimation import _PreTokenizeReplay, _UnreplayableOp
 _S = TypeVar("_S")
 
 _OpT = TypeVar("_OpT")
-_P = ParamSpec("_P")
 _T = TypeVar("_T")
 _T_co = TypeVar("_T_co", covariant=True)
+
+
+def _to_training(batch: SampleBatch, **kwargs: Any) -> dict[str, Any]:
+    return batch.to_training(**kwargs)
 
 
 def _raw_item(item: StreamItem) -> StreamItem:
@@ -836,12 +838,12 @@ class Pipeline(_RecordOps):
 
     @overload
     def collate(
-        self, fn: Callable[Concatenate[SampleBatch, _P], _T], /, **kwargs: object
+        self, fn: Callable[Concatenate[SampleBatch, ...], _T], /, **kwargs: object
     ) -> "CollatedPipeline[_T]": ...
 
     def collate(
         self,
-        fn: Callable[..., _T | dict[str, Any]] = SampleBatch.to_training,
+        fn: Callable[..., _T | dict[str, Any]] = _to_training,
         /,
         **kwargs: object,
     ) -> "CollatedPipeline[_T | dict[str, Any]]":
@@ -856,6 +858,9 @@ class Pipeline(_RecordOps):
 
         With MTP the engine process collates before transport, so the callable
         must serialize with the pipeline and its CPU results must support IPC.
+        The consumer may retain returned storage, including tensor views. Leave
+        that storage untouched after returning. If you reuse a scratch buffer,
+        return a clone of the result.
         Inline iteration calls it in the consumer. Prefetched batches can be
         collated again after restore; keep external side effects out of fn.
         Inline conversion raises the original exception. MTP reports the remote
@@ -1960,7 +1965,7 @@ class CollatedPipeline(Generic[_T_co]):
     def __init__(
         self,
         pipeline: Pipeline,
-        fn: Callable[Concatenate[SampleBatch, _P], _T_co],
+        fn: Callable[Concatenate[SampleBatch, ...], _T_co],
         /,
         **kwargs: object,
     ) -> None:
@@ -1969,7 +1974,9 @@ class CollatedPipeline(Generic[_T_co]):
         # Catch misspelled keywords before starting workers. Some extension
         # callables do not expose a signature and validate their own arguments.
         try:
-            signature = inspect.signature(fn, follow_wrapped=False)
+            signature = inspect.signature(
+                SampleBatch.to_training if fn is _to_training else fn
+            )
         except (TypeError, ValueError):
             pass
         else:
@@ -1995,7 +2002,12 @@ class CollatedPipeline(Generic[_T_co]):
     def to_torch_dataset(
         self, stateful: bool = True
     ) -> _TorchIterableDatasetType[_T_co]:
-        """Expose collated values through the pipeline's Torch dataset adapter."""
+        """Expose collated values through the pipeline's Torch dataset adapter.
+
+        With spawned DataLoader workers, the callable and bound arguments
+        must support standard Python pickling. Use a module-level function
+        or a picklable callable instance. Zephon's own MTP uses cloudpickle.
+        """
         return self.pipeline._torch_dataset(self, stateful)
 
     @overload
