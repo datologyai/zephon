@@ -813,6 +813,28 @@ def test_prime_token_ratios_float_primer_pins_all_without_io():
     )
 
 
+def test_prime_token_ratios_measures_only_unpinned_datasets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path))
+    datasets = [make_inmem_dataset(name, 4, 3) for name in ("a", "b")]
+
+    def census(
+        measured_datasets: dict[int, Dataset], *_args: Any, **_kwargs: Any
+    ) -> dict[str, _DatasetMeasurement]:
+        assert list(measured_datasets) == [1]
+        return {"b": _DatasetMeasurement(TokenRatio(0.4, "measured"))}
+
+    monkeypatch.setattr(token_estimation, "_run_census", census)
+    ratios = prime_token_ratios(
+        datasets=datasets,
+        dataset_ids={"a": 0, "b": 1},
+        estimation=TokenEstimation(primer={"a": 0.3}),
+        counting_spec=None,
+    )
+    assert ratios == {"a": TokenRatio(0.3, "pinned"), "b": TokenRatio(0.4, "measured")}
+
+
 def test_prime_token_ratios_rejects_unknown_pins():
     with pytest.raises(ValueError, match="unknown datasets"):
         prime_token_ratios(
