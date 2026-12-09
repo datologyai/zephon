@@ -10,7 +10,6 @@ import queue
 import threading
 import time
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -35,9 +34,7 @@ from zephon._internal.mtp import (
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
-from zephon.io import Dataset
 from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
-from zephon.work import StaticMixtureWorkSource
 
 
 @pytest.mark.parametrize("finalize", [False, True])
@@ -1120,28 +1117,34 @@ def test_mtp_checks_fork_safety_after_serialization_before_allocating_ipc(
 
 
 @pytest.mark.parametrize("final", [False, True])
-def test_checkpoint_before_first_record_pins_catalog_without_ack(
-    tmp_path: Path, final: bool
+def test_checkpoint_before_first_record_returns_pending_catalog_pins(
+    final: bool,
 ) -> None:
-    (tmp_path / "records.jsonl").write_text('{"text":"first"}\n')
-    ds = Dataset.from_path("events", str(tmp_path))
-    work = StaticMixtureWorkSource([ds], {"events": 1.0}, chunk_size=1)
-    pipe = (
-        PublicPipeline(work)
-        .decode_text()
-        .options(runner="inline", mp_context="spawn", mtp_mode=True)
-    )
-    worker = MTPPipeline(pipe, buffer_size=1, prefetch=0)
-    try:
-        if final:
-            worker.capture_final_state(timeout=10, local=True)
-            state = worker._last_state
-        else:
-            state = worker.checkpoint(timeout=10, local=True)
-        assert ds._metadata is not None
-        assert ds._catalog_handle is not None and ds._catalog_handle.fingerprint
-        assert isinstance(state, dict)
-    finally:
-        worker.close()
-    pipe.restore(state)
-    assert [record.payload["text"] for record in pipe] == ["first"]
+    engine = mock.Mock()
+    engine._ctx = {
+        "datasets_by_id": {3: mock.Mock(_catalog_handle=mock.sentinel.handle)}
+    }
+    state = engine._state_dict_local.return_value = {"progress": {}}
+    worker = object.__new__(MTPPipeline)
+    worker._closed = False
+    worker._process = mock.Mock()
+    worker._main_conn = mock.Mock()
+    target = mock.Mock()
+    worker._pin_targets = {3: target}
+
+    def answer(request: tuple[int, tuple[int, ...]]) -> None:
+        tag, ids = request
+        assert (tag, ids) == (_LOCAL_CHECKPOINT, (3,))
+        reply = mock.Mock()
+        _handle_ctrl_msg(tag, ids, {}, engine, reply)
+        worker._main_conn.recv.return_value = reply.send.call_args.args[0]
+
+    worker._main_conn.send.side_effect = answer
+    if final:
+        worker.capture_final_state(local=True)
+    else:
+        assert worker.checkpoint(local=True) is state
+    target._pin_catalog.assert_called_once_with(mock.sentinel.handle)
+    worker._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, (3,)))
+    assert worker._last_state is state
+    assert not worker._pin_targets

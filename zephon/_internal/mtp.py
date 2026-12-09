@@ -72,9 +72,8 @@ from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import Any, Iterator, cast
+from typing import TYPE_CHECKING, Any, Iterator, cast
 
-from zephon._internal.io.catalog import ShardCatalogHandle
 from zephon._internal.notify import (
     NotifyArgs,
     _apply_notify_args,
@@ -92,10 +91,13 @@ from zephon._internal.utils.ipc import (
     QueueTransportError,
 )
 from zephon._internal.utils.rank import rank_ctx
-from zephon.io.dataset import Dataset
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
 from zephon.types import StreamItem
+
+if TYPE_CHECKING:
+    from zephon._internal.io.catalog import ShardCatalogHandle
+    from zephon.io.dataset import Dataset
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:

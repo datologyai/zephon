@@ -58,6 +58,22 @@ class _DatasetMetadata:
     ids: np.ndarray | None = field(default=None, compare=False, repr=False)
     counts: np.ndarray | None = field(default=None, compare=False, repr=False)
 
+    @classmethod
+    def from_catalog(
+        cls,
+        handle: _ShardCatalogHandle,
+        ids: np.ndarray | None = None,
+        counts: np.ndarray | None = None,
+    ) -> _DatasetMetadata:
+        header = handle.dataset
+        return cls(
+            {"kind": header.format, "path": header.root},
+            header.path,
+            handle,
+            ids,
+            counts,
+        )
+
 
 class _DatasetFields:
     """Provide lazy properties for the fields of the frozen Dataset dataclass.
@@ -164,11 +180,7 @@ class Dataset(_DatasetFields):
                     f"Dataset {self.name!r} changed during catalog discovery."
                 )
             # Counts come from the same pinned catalog as the restarted engine.
-            header = handle.dataset
-            backend = {"kind": header.format, "path": header.root}
-            object.__setattr__(
-                self, "_metadata", _DatasetMetadata(backend, header.path, handle)
-            )
+            object.__setattr__(self, "_metadata", _DatasetMetadata.from_catalog(handle))
 
     def __repr__(self) -> str:
         source = self._source[0] if self._source is not None else self.path
@@ -371,10 +383,9 @@ def _discover(name: str, path: str, fmt: str | None) -> _DatasetMetadata:
     ids.setflags(write=False)
     counts.setflags(write=False)
 
-    backend = {"kind": kind, "path": root_str}
     header = _DatasetHeader(name=name, root=root_str, format=kind, path=root_str)
     handle = _ShardCatalogHandle(dataset=header)
-    return _DatasetMetadata(backend, root_str, handle, ids, counts)
+    return _DatasetMetadata.from_catalog(handle, ids, counts)
 
 
 def _inmem_ids_counts(
