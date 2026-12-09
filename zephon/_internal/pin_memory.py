@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+from collections import defaultdict
 from typing import Any
 
 import optree
@@ -90,6 +91,18 @@ class _PayloadPinner:
         return tuple(result) if kind is tuple else result
 
     def _pin_node(self, value: Any) -> Any:
+        if type(value) is defaultdict:
+            # optree 0.12 rebuilds defaultdicts in sorted key order.
+            result = value
+            for key, child in value.items():
+                if type(child) in _SCALAR_TYPES:
+                    continue
+                replacement = self.pin(child)
+                if replacement is not child:
+                    if result is value:
+                        result = value.copy()
+                    result[key] = replacement
+            return result
         fields = struct_field_names(type(value), include_non_init=True)
         if fields is not None:
             return self._pin_fields(value, fields)

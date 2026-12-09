@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Any, NamedTuple
@@ -98,6 +99,28 @@ def test_unchanged_namedtuple_keeps_parent_identity() -> None:
     record = SampleRecord(SampleMeta((0, 0, 0), 0, 0), payload)
     pinning.pin_item(record)
     assert record.payload is payload
+
+
+def test_pin_defaultdict_preserves_value_order_and_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    b, a = torch.tensor(2), torch.tensor(1)
+    pinned_b, pinned_a = b.clone(), a.clone()
+    copies = {id(b): pinned_b, id(a): pinned_a}
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: copies[id(self)])
+    source = defaultdict(list, [("b", b), ("a", a)])
+    untouched = defaultdict(int, [("z", 0)])
+    record = SampleRecord(SampleMeta((0, 0, 0), 0, 0), [source, source, untouched])
+
+    pinning.pin_item(record)
+
+    result, alias, same = record.payload
+    assert list(result) == ["b", "a"]
+    first, second = result.values()
+    assert first is pinned_b and second is pinned_a
+    assert type(result) is defaultdict and result.default_factory is list
+    assert alias is result and same is untouched
+    assert source["b"] is b and source["a"] is a
 
 
 def test_repeated_tensor_checks_layout_once(monkeypatch: pytest.MonkeyPatch) -> None:
