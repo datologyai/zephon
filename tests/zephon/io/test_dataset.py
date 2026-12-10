@@ -318,6 +318,23 @@ def test_unresolved_dataset_survives_pickle_and_retries_discovery(
     assert len(restored) == 1
 
 
+def test_repr_switches_from_supplied_path_to_resolved_path(tmp_path: Path) -> None:
+    import pickle
+
+    alias = tmp_path / "current"
+    root = tmp_path / "dataset"
+    alias.symlink_to(root, target_is_directory=True)
+    ds = Dataset.from_path("events", str(alias))
+    assert repr(ds) == f"Dataset(name='events', path={str(alias)!r})"
+
+    root.mkdir()
+    (root / "data.jsonl").write_text('{"v":1}\n')
+    assert len(ds) == 1
+    assert ds.path == str(root.resolve())
+    assert repr(ds) == f"Dataset(name='events', path={ds.path!r})"
+    assert repr(pickle.loads(pickle.dumps(ds))) == repr(ds)
+
+
 def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
     import pickle
 
@@ -368,6 +385,29 @@ def test_catalog_pin_rejects_concurrent_discovery_of_another_source(
     assert len(trainer) == 1
     with pytest.raises(RuntimeError, match="changed during catalog discovery"):
         trainer._pin_catalog(handle, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("ids", "counts"), [([1, 2], None), (None, [2, 1])], ids=["shard-ids", "row-counts"]
+)
+def test_catalog_pin_checks_each_cached_array(
+    tmp_path: Path, ids: list[int] | None, counts: list[int] | None
+) -> None:
+    (tmp_path / "a.jsonl").write_text('{"v":0}\n')
+    (tmp_path / "b.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    ds = Dataset.from_path("events", str(tmp_path))
+    trainer = replace(
+        ds,
+        _ids=np.array(ids) if ids is not None else None,
+        _counts=np.array(counts) if counts is not None else None,
+    )
+    handle = Dataset.from_path("events", str(tmp_path))._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    before = trainer._metadata
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        trainer._pin_catalog(handle, tmp_path)
+    assert trainer._metadata is before
 
 
 @pytest.mark.parametrize("accessor,expected", [("ids", [0]), ("counts", [2])])
