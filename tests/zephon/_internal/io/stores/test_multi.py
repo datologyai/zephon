@@ -29,6 +29,7 @@ from zephon._internal.io.stores.multi import (
 )
 from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardFile, ShardLocator
+from zephon._internal.utils import fork_safety
 from zephon._internal.utils.disk import InsufficientCacheSpaceError
 from zephon.io import InMemoryShard
 from zephon.io.dataset import Dataset
@@ -480,6 +481,13 @@ def test_failed_opener_initialization_closes_resources(
     resolver.close.assert_called_once_with()
 
 
+@pytest.fixture
+def clean_fork_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The helper is mocked in these tests; its caller models a fresh trainer.
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
 def test_prepare_cloud_catalogs_skips_local_and_huggingface(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -494,6 +502,7 @@ def test_prepare_cloud_catalogs_skips_local_and_huggingface(
     assert all(ds._metadata is None for ds in datasets.values())
 
 
+@pytest.mark.usefixtures("clean_fork_parent")
 def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -511,6 +520,7 @@ def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
     helper.assert_not_called()
 
 
+@pytest.mark.usefixtures("clean_fork_parent")
 def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -523,6 +533,7 @@ def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
     helper.assert_not_called()
 
 
+@pytest.mark.usefixtures("clean_fork_parent")
 def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -548,6 +559,7 @@ def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
     assert dataset._metadata is None
 
 
+@pytest.mark.usefixtures("clean_fork_parent")
 def test_prepare_cloud_catalogs_attaches_from_helper_after_directory_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -577,8 +589,6 @@ def test_prepare_cloud_catalogs_attaches_from_helper_after_directory_switch(
 def test_required_fork_fails_before_launching_discovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from zephon._internal.utils import fork_safety
-
     monkeypatch.setattr(fork_safety, "_obstore_pid", 1)
     helper = Mock()
     monkeypatch.setattr(multi_store, "StartupProcessPool", helper)

@@ -28,7 +28,8 @@ def _one_token(payload: object) -> int:
 def _read_cloud(
     cache: Path, worker_ctx: str, mtp_ctx: str | None, scenario: str
 ) -> None:
-    dataset = Dataset.from_path("demo", "s3://bucket/data", fmt="jsonl")
+    fmt = None if scenario == "space_inferred" else "jsonl"
+    dataset = Dataset.from_path("demo", "s3://bucket/data", fmt=fmt)
     if scenario in {
         "after_count",
         "reject_fork_after_count",
@@ -82,6 +83,9 @@ def _read_cloud(
             list(pipe)
         assert error.value.limit_bytes >= 1 << 60
         assert not list(cache.rglob("*.fp"))
+        assert (cache.parent / "requests.log").exists() == (
+            scenario == "space_inferred"
+        )
         return
     if scenario in {"reject_fork_after_count", "ratio_miss", "dirty_mtp"}:
         with pytest.raises(
@@ -114,10 +118,12 @@ def _read_cloud(
         ("fork", "spawn", "checkpoint_pinned"),
         ("spawn", "fork", "checkpoint_pinned"),
         ("spawn", "fork", "checkpoint_samples"),
+        ("fork", "spawn", "checkpoint_samples"),
         ("spawn", "fork", "dirty_mtp"),
         ("fork", "spawn", "ratio_hit"),
         ("fork", "spawn", "ratio_miss"),
         ("fork", None, "space_at_engine"),
+        ("fork", None, "space_inferred"),
         ("fork", None, "space_during_priming"),
     ],
 )

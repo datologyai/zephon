@@ -184,6 +184,9 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
         self._pending_ckpt = sd.get("engine")
 
 
+_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
+
+
 class Pipeline(_RecordOps):
     """Fluent builder that compiles user ops into an executable pipeline."""
 
@@ -1255,7 +1258,9 @@ class Pipeline(_RecordOps):
             ops.append(node.op)
         return _PreTokenizeReplay(ops) if ops else None
 
-    def _prepare_cloud_for_startup(self, *, launch_mtp: bool, checkpoint: bool) -> None:
+    def _prepare_cloud_for_startup(
+        self, *, launch_mtp: bool, entry: _StartupEntry
+    ) -> None:
         if mp.current_process().daemon:
             return
         opts = self._options
@@ -1264,7 +1269,7 @@ class Pipeline(_RecordOps):
         # A fresh checkpoint builds an engine here even when iteration will launch MTP.
         engine_forks = (
             fork_workers
-            and (checkpoint or not launch_mtp)
+            and (entry == "checkpoint" or not launch_mtp)
             and self._compile().uses_process_runner
         )
         if (
@@ -1275,11 +1280,14 @@ class Pipeline(_RecordOps):
             prepare_cloud_catalogs_for_fork(
                 self.ws.datasets_by_id,
                 opts.io_options,
-                fork_required=engine_forks or (mtp_forks and not checkpoint),
+                # The torch wrapper may be handed to a spawned DataLoader. A future
+                # MTP fork also does not happen during checkpoint collection.
+                fork_required=(engine_forks and entry != "torch_dataset")
+                or (mtp_forks and entry == "iteration"),
             )
 
     def _prime_worksource(
-        self, *, checkpoint: bool = False, in_mtp: bool = False
+        self, *, entry: _StartupEntry = "iteration", in_mtp: bool = False
     ) -> None:
         """Prime token-aware work sources before worker pickling.
 
@@ -1287,7 +1295,7 @@ class Pipeline(_RecordOps):
         tokenizer or data change cannot silently shift the mixture.
         """
         needs_priming = self.ws.requires_token_priming
-        if not (needs_priming or checkpoint):
+        if not needs_priming and entry != "checkpoint":
             return
         # Restores still need graph validation even though ratios come from
         # the checkpoint.
@@ -1300,7 +1308,7 @@ class Pipeline(_RecordOps):
         set_catalog_dir(self._options.io_options)
         # Token calibration can read shard metadata and fork workers before an Engine exists.
         self._prepare_cloud_for_startup(
-            launch_mtp=self._options.mtp_mode and not in_mtp, checkpoint=checkpoint
+            launch_mtp=self._options.mtp_mode and not in_mtp, entry=entry
         )
         if not needs_priming:
             return
@@ -1323,7 +1331,7 @@ class Pipeline(_RecordOps):
         # Restores are applied in workers, so the driver cannot know one is
         # coming: a resume discards these ratios, costing one wasted census
         # on cold nodes (warm nodes hit the prime cache).
-        self._prime_worksource()
+        self._prime_worksource(entry="torch_dataset")
         return _TorchPipelineIterableDataset(self, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
@@ -1828,7 +1836,7 @@ class Pipeline(_RecordOps):
             )
         # The only engine build that bypasses __iter__: prime first, or the
         # checkpoint serializes unprimed token lanes no restore can prime.
-        self._prime_worksource(checkpoint=True)
+        self._prime_worksource(entry="checkpoint")
         self._ensure()
         assert self._engine is not None
         return self._engine.state_dict()
