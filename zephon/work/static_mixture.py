@@ -21,6 +21,7 @@ from zephon._internal.checkpoint import (
     StaticMixtureStateV7 as _StaticMixtureStateV7,
 )
 from zephon._internal.token_counting import TokenCountingSpec as _TokenCountingSpec
+from zephon._internal.utils.fork_safety import new_discovery_lock
 from zephon._internal.utils.swrr import DeficitRoundRobin as _DeficitRoundRobin
 from zephon.io.dataset import Dataset
 from zephon.types import SampleId
@@ -52,6 +53,18 @@ class _Sentinel(Enum):
 _STOP_AFTER_PASSES_UNSET = _Sentinel.UNSET
 
 
+def _validate_block_size(spec: ShuffleBlockSpec) -> None:
+    if type(spec) is int:  # exact int — bool is an int subclass
+        if spec <= 0:
+            raise ValueError(
+                f"shuffle_block_size must be positive when given as int, got {spec}"
+            )
+    elif spec not in (None, "auto", "global"):
+        raise ValueError(
+            f"shuffle_block_size must be None, a positive int, 'auto', or 'global'; got {spec!r}"
+        )
+
+
 def _resolve_block_size(
     spec: ShuffleBlockSpec, total_samples: int, max_shard: int
 ) -> int | None:
@@ -65,23 +78,15 @@ def _resolve_block_size(
     The clamp to ``total_samples`` lets callers rely on
     ``block_size <= total_samples``.
     """
+    _validate_block_size(spec)
     if spec is None:
         return None
     if spec == "auto":
         resolved = _AUTO_BLOCK_SIZE_FACTOR * max_shard
     elif spec == "global":
         resolved = total_samples
-    elif type(spec) is int:  # exact int — bool is an int subclass
-        if spec <= 0:
-            raise ValueError(
-                f"shuffle_block_size must be positive when given as int, got {spec}"
-            )
-        resolved = spec
     else:
-        raise ValueError(
-            "shuffle_block_size must be None, a positive int, 'auto', or 'global'; "
-            f"got {spec!r}"
-        )
+        resolved = spec
     return min(resolved, total_samples)
 
 
@@ -2537,8 +2542,7 @@ class _MixtureWorkSource(WorkSource):
         self._datasets: list[Dataset] = list(datasets)
         component_order = tuple(ds.name for ds in self._datasets)
 
-        self._dataset_ids: dict[str, int] = {}
-        self._datasets_by_id: dict[int, Dataset] = {}
+        self._init_lock = new_discovery_lock()
         self._cursors: dict[str, _DatasetCursor] = {}
         # The normalized starting weights; a scheduled source may hold some at 0.
         self._weights = {name: weights[name] for name in component_order}
@@ -2548,41 +2552,13 @@ class _MixtureWorkSource(WorkSource):
         self._perm_block: int = -1
         self._perm_order: list[int] = []
 
+        _validate_block_size(shuffle_block_size)
         self._shuffle_block_size_spec: ShuffleBlockSpec = shuffle_block_size
 
-        # max_shard is only consumed by the "auto" path; default to 0 so the
-        # value is well-defined but unused for the other specs.
-        max_shard = 0
-        if shuffle_block_size == "auto":
-            per_dataset_max = [ds.max_count() for ds in self._datasets]
-            max_shard = max(per_dataset_max, default=0)
-            if max_shard <= 0:
-                raise ValueError(
-                    "shuffle_block_size='auto' requires at least one non-empty "
-                    "shard across the provided datasets"
-                )
-
-        self._knobs_by_name: dict[str, _DatasetKnobs] = {}
-        for dataset_id, ds in enumerate(self._datasets):
-            self._dataset_ids[ds.name] = dataset_id
-            self._datasets_by_id[dataset_id] = ds
-
-            total = ds.total()
-            knobs = _DatasetKnobs(
-                seed=seed,
-                shuffle_shards=shuffle_shards,
-                shuffle_within_shard=shuffle_within_shard,
-                shuffle_block_size=_resolve_block_size(
-                    shuffle_block_size, total, max_shard
-                ),
-            )
-            self._knobs_by_name[ds.name] = knobs
-            cursor = _DatasetCursor(dataset_id, ds.ids(), ds.counts(), knobs)
-
-            # Keep empty cursors: their own policy governs exhaustion, and repeat
-            # liveness validation below rejects datasets that cannot supply a chunk.
-            self._cursors[ds.name] = cursor
-
+        self._dataset_ids = {ds.name: i for i, ds in enumerate(self._datasets)}
+        self._datasets_by_id = dict(enumerate(self._datasets))
+        self._shuffle_shards = shuffle_shards
+        self._shuffle_within_shard = shuffle_within_shard
         self._seed = seed
 
         # Resolve the stop_after_passes default: unset (caller passed nothing) becomes
@@ -2689,13 +2665,6 @@ class _MixtureWorkSource(WorkSource):
                     stacklevel=2,
                 )
 
-        for ds_name, policy in exhausted_policy_map.items():
-            if policy == "stop" and self._cursors[ds_name]._total_samples == 0:
-                raise ValueError(
-                    f"Dataset '{ds_name}' has 0 samples and exhausted_policy='stop'; "
-                    "provide a non-empty dataset or change its exhaustion policy."
-                )
-
         self._alloc_config = _AllocationConfig(
             component_order=component_order,
             weights=self._weights,
@@ -2708,12 +2677,91 @@ class _MixtureWorkSource(WorkSource):
         )
 
         self._strategy: AllocationStrategy = self._build_fresh_strategy()
-        self._validate_mixture()
+        self._knobs_by_name: dict[str, _DatasetKnobs] = {}
+        if all(ds._metadata is not None for ds in datasets):
+            self._ensure_cursors()
 
-        if not any(cur._total_samples for cur in self._cursors.values()):
-            raise ValueError("At least one dataset must contain samples")
+    def __getstate__(self) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
+        """Capture the source before or after cursor setup and step-plan binding."""
+        with self._init_lock:
+            state = super().__getstate__()
+            attrs, slots = state if isinstance(state, tuple) else (state, None)
+            # The default pickle state can reference the live instance dict.
+            attrs = cast(dict[str, Any], attrs).copy()
+            del attrs["_init_lock"]
+            return (attrs, slots) if slots is not None else attrs
 
-        self._recompute_total_samples()
+    def __setstate__(
+        self, state: dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]
+    ) -> None:
+        if isinstance(state, tuple):
+            state, slots = state
+            for name, value in slots.items():
+                object.__setattr__(self, name, value)
+        vars(self).update(state)
+        self._init_lock = new_discovery_lock()
+
+    def _ensure_cursors(self) -> None:
+        """Initialize once when planning first needs physical shard counts."""
+        if self._knobs_by_name:
+            return
+        with self._init_lock:
+            if not self._knobs_by_name:
+                self._initialize_cursors()
+
+    def _initialize_cursors(self) -> None:
+        shuffle_block_size = self._shuffle_block_size_spec
+        seed = self._seed
+        shuffle_shards = self._shuffle_shards
+        shuffle_within_shard = self._shuffle_within_shard
+        # max_shard is only consumed by the "auto" path; default to 0 so the
+        # value is well-defined but unused for the other specs.
+        max_shard = 0
+        if shuffle_block_size == "auto":
+            per_dataset_max = [ds.max_count() for ds in self._datasets]
+            max_shard = max(per_dataset_max, default=0)
+            if max_shard <= 0:
+                raise ValueError(
+                    "shuffle_block_size='auto' requires at least one non-empty "
+                    "shard across the provided datasets"
+                )
+
+        knobs_by_name: dict[str, _DatasetKnobs] = {}
+        cursors: dict[str, _DatasetCursor] = {}
+        for dataset_id, ds in enumerate(self._datasets):
+            total = ds.total()
+            knobs = _DatasetKnobs(
+                seed=seed,
+                shuffle_shards=shuffle_shards,
+                shuffle_within_shard=shuffle_within_shard,
+                shuffle_block_size=_resolve_block_size(
+                    shuffle_block_size, total, max_shard
+                ),
+            )
+            knobs_by_name[ds.name] = knobs
+            cursor = _DatasetCursor(dataset_id, ds.ids(), ds.counts(), knobs)
+
+            # Keep empty cursors: their own policy governs exhaustion, and repeat
+            # liveness validation below rejects datasets that cannot supply a chunk.
+            cursors[ds.name] = cursor
+
+        for ds_name, policy in self._alloc_config.exhausted_policy.items():
+            if policy == "stop" and cursors[ds_name]._total_samples == 0:
+                raise ValueError(
+                    f"Dataset '{ds_name}' has 0 samples and exhausted_policy='stop'; "
+                    "provide a non-empty dataset or change its exhaustion policy."
+                )
+
+        self._cursors = cursors
+        try:
+            self._validate_mixture()
+            if not any(cur._total_samples for cur in cursors.values()):
+                raise ValueError("At least one dataset must contain samples")
+            self._recompute_total_samples()
+        except BaseException:
+            self._cursors = {}
+            raise
+        self._knobs_by_name = knobs_by_name
 
     def _recompute_total_samples(self) -> None:
         """Derive ``total_samples`` from boundedness and strategy readiness.
@@ -2727,11 +2775,14 @@ class _MixtureWorkSource(WorkSource):
         elif not self._strategy.length_ready:
             self._total_samples = None
         else:
-            self._total_samples = len(self)
+            self._total_samples = self._strategy.estimate_remaining_samples(
+                self._cursors
+            )
 
     @property
     def total_samples(self) -> int | float:
         """Samples this source will produce (``float("inf")`` when unbounded)."""
+        self._ensure_cursors()
         if self._total_samples is None:
             raise RuntimeError(
                 "total_samples is unavailable before priming: the token-aware "
@@ -2802,6 +2853,7 @@ class _MixtureWorkSource(WorkSource):
         large and immutable, so we instead share the order buffers and copy only
         the mutable cursor state.
         """
+        self._ensure_cursors()
         if self._cloned:
             raise RuntimeError(
                 "State Error: clone_for_lane should only be called on user-defined WorkSource instances."
@@ -2809,6 +2861,7 @@ class _MixtureWorkSource(WorkSource):
 
         clone = object.__new__(type(self))
         WorkSource.__init__(clone)
+        clone._init_lock = new_discovery_lock()
 
         clone._datasets = list(self._datasets)
         clone._dataset_ids = dict(self._dataset_ids)
@@ -2842,8 +2895,8 @@ class _MixtureWorkSource(WorkSource):
         """Mapping of dataset_id to its Dataset descriptor.
 
         The engine forwards this mapping to FetchOp so it can construct a
-        dataset-aware shard store internally. The descriptors themselves do not
-        perform IO.
+        dataset-aware shard store internally. Reading this mapping does not
+        trigger dataset discovery.
         """
         # We expose a copy to avoid external objects interfering with our internal state.
         return dict(self._datasets_by_id)
@@ -2895,6 +2948,7 @@ class _MixtureWorkSource(WorkSource):
         This is idempotent, does nothing in sample mode, and preserves ratios
         restored from a checkpoint.
         """
+        self._ensure_cursors()
         self._strategy.prime(
             counting_spec=counting_spec,
             io_options=io_options,
@@ -2919,6 +2973,7 @@ class _MixtureWorkSource(WorkSource):
         - Assign each global chunk index ``g`` to a lane via :meth:`_lane_for_chunk`.
         - Discard non-matching chunks locally.
         """
+        self._ensure_cursors()
         assert self._lane is not None, (
             "Please assign lane for WorkSource before requesting chunk."
         )
@@ -3020,6 +3075,7 @@ class _MixtureWorkSource(WorkSource):
         Exact only when every dataset redistributes; otherwise quota rounding
         and token costs can make it high or low.
         """
+        self._ensure_cursors()
         if hasattr(self, "_alloc_config"):
             cfg = self._alloc_config
             if _is_unbounded(cfg):
@@ -3046,6 +3102,7 @@ class _MixtureWorkSource(WorkSource):
     # ------------------------------------------------------------------
 
     def state_dict(self) -> dict[str, Any]:
+        self._ensure_cursors()
         base = super().state_dict()
         cursor_states = {
             name: cur.checkpoint_state() for name, cur in self._cursors.items()
@@ -3134,6 +3191,7 @@ class _MixtureWorkSource(WorkSource):
             )
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
+        self._ensure_cursors()
         ckpt = _StaticMixtureStateV7.load(state)
 
         self._verify_base_state(int(ckpt.lane_id), int(ckpt.canonical_replicas))

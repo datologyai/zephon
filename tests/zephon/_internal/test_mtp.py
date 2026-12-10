@@ -1015,7 +1015,10 @@ def test_mtp_passes_gc_freeze_policy_to_child(
     monkeypatch.setattr(mtp.threading, "Thread", mock.Mock())
     monkeypatch.setattr(cloudpickle, "dumps", lambda _pipeline: b"pipeline")
     MTPPipeline(_mk_pipe(gc_freeze=option))
-    assert ctx.Process.call_args.kwargs["kwargs"] == {"gc_freeze": option is not False}
+    assert ctx.Process.call_args.kwargs["kwargs"] == {
+        "gc_freeze": option is not False,
+        "pin_ids": (),
+    }
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1080,3 +1083,58 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
         assert events[-2] == "engine.close"
     if failure in ("deserialize", "build", "iterate"):
         assert isinstance(output.put.call_args.args[0], mtp._ErrorSentinel)
+
+
+def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = mock.Mock()
+    parent, child = ctx.Pipe.return_value = (mock.Mock(), mock.Mock())
+    monkeypatch.setattr(mtp, "_resolve_mp_context", lambda _: ctx)
+    queue = mock.Mock()
+    monkeypatch.setattr(mtp, "NamedQueue", lambda *args, **kwargs: queue)
+    calls = mock.Mock()
+    monkeypatch.setattr(cloudpickle, "dumps", calls.serialize)
+    calls.guard.side_effect = RuntimeError("unsafe fork")
+    monkeypatch.setattr(mtp, "protect_fork", calls.guard)
+    pipeline = _mk_pipe()
+    with pytest.raises(RuntimeError, match="unsafe fork"):
+        MTPPipeline(pipeline)
+    ctx.Process.return_value.start.assert_not_called()
+    assert calls.mock_calls == [mock.call.serialize(pipeline), mock.call.guard(ctx)]
+    for resource in (parent, child, queue):
+        resource.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_checkpoint_before_first_record_returns_pending_catalog_pins(
+    final: bool,
+) -> None:
+    engine = mock.Mock()
+    engine._ctx = {
+        "datasets_by_id": {3: mock.Mock(_catalog_handle=mock.sentinel.handle)}
+    }
+    state = engine._state_dict_local.return_value = {"progress": {}}
+    worker = object.__new__(MTPPipeline)
+    worker._closed = False
+    worker._process = mock.Mock()
+    worker._main_conn = mock.Mock()
+    target = mock.Mock()
+    worker._pin_targets = {3: target}
+
+    def answer(request: tuple[int, tuple[int, ...]]) -> None:
+        tag, ids = request
+        assert (tag, ids) == (_LOCAL_CHECKPOINT, (3,))
+        reply = mock.Mock()
+        _handle_ctrl_msg(tag, ids, {}, engine, reply)
+        worker._main_conn.recv.return_value = reply.send.call_args.args[0]
+
+    worker._main_conn.send.side_effect = answer
+    if final:
+        worker.capture_final_state(local=True)
+    else:
+        assert worker.checkpoint(local=True) is state
+    target._pin_catalog.assert_called_once_with(
+        mock.sentinel.handle, engine._catalog_dir
+    )
+    worker._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, (3,)))
+    assert worker._last_state is state
+    assert not worker._pin_targets

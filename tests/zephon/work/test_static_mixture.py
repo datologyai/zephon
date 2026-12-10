@@ -2,12 +2,18 @@ import copy
 import dataclasses
 import json
 import math
+import os
 import pickle
 import random
+import signal
 import warnings
 from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
+from threading import Barrier, Event
 from typing import Any, Literal
 
 import numpy as np
@@ -5812,3 +5818,103 @@ def test_v6_normalizes_three_survivors_with_the_original_sum() -> None:
         for n, weight in survivors.items()
     }
     assert lane.state_dict()["accumulators"] == {**expected, "d": 0.0}
+
+
+def test_len_initializes_file_backed_cursors_on_demand(tmp_path: Path) -> None:
+    root = tmp_path / "events"
+    ds = Dataset.from_path("events", str(root))
+    source = StaticMixtureWorkSource([ds], {"events": 1.0}, chunk_size=1)
+    root.mkdir()
+    (root / "records.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    assert len(source) == 2
+    assert source.clone_for_lane(0, 1).next_chunk() is not None
+
+
+def test_independent_mixtures_discover_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    source = StaticMixtureWorkSource(
+        [Dataset.from_path("events", str(tmp_path))], {"events": 1.0}, chunk_size=1
+    )
+    twin = pickle.loads(pickle.dumps(source))
+    discovering = Barrier(2, timeout=5)
+    total = Dataset.total
+
+    def concurrent_total(dataset: Dataset) -> int:
+        discovering.wait()
+        return total(dataset)
+
+    monkeypatch.setattr(Dataset, "total", concurrent_total)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        assert list(threads.map(len, (source, twin))) == [1, 1]
+
+
+def test_pickle_waits_for_cursor_initialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    source = StaticMixtureWorkSource(
+        [Dataset.from_path("events", str(tmp_path))], {"events": 1.0}, chunk_size=1
+    )
+    lock = source._init_lock
+    serializing = Event()
+
+    @contextmanager
+    def observe_lock() -> Iterator[None]:
+        serializing.set()
+        with lock:
+            yield
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with lock:
+            monkeypatch.setattr(source, "_init_lock", observe_lock())
+            snapshot = executor.submit(pickle.dumps, source)
+            assert serializing.wait(timeout=5)
+            source._initialize_cursors()
+        restored = pickle.loads(snapshot.result(timeout=5))
+
+    assert restored._knobs_by_name == source._knobs_by_name
+    assert restored.total_samples == 1
+    assert restored._init_lock is not lock
+
+
+class _TaggedMixture(StaticMixtureWorkSource):
+    __slots__ = ("tag",)
+
+
+def test_pickle_preserves_subclass_slots() -> None:
+    source = _TaggedMixture([make_dataset("events", 1)], {"events": 1.0}, chunk_size=1)
+    source.tag = "validation"
+    lock = source._init_lock
+    restored = pickle.loads(pickle.dumps(source))
+    assert source._init_lock is lock
+    assert restored._init_lock is not lock
+    assert restored.tag == source.tag
+    assert len(restored) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires raw fork")
+def test_raw_fork_can_initialize_locked_mixture_and_dataset(tmp_path: Path) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    dataset = Dataset.from_path("events", str(tmp_path), fmt="jsonl")
+    work = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    assert dataset._lock is not None
+    with work._init_lock, dataset._lock:
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(5)
+            try:
+                os._exit(0 if len(work) == 1 else 1)
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def test_invalid_shuffle_block_precedes_discovery(tmp_path: Path) -> None:
+    ds = Dataset.from_path("missing", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="shuffle_block_size must be positive"):
+        StaticMixtureWorkSource(
+            [ds], {"missing": 1.0}, chunk_size=1, shuffle_block_size=0
+        )
+    assert ds._metadata is None

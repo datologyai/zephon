@@ -319,7 +319,9 @@ class Engine:
         # workers attach the shared mapping instead of unpickling a per-shard
         # metadata copy.
         if datasets_by_id := self._ctx["datasets_by_id"]:
-            finalize_dataset_catalogs(datasets_by_id, opts.io_options)
+            self._catalog_dir = finalize_dataset_catalogs(
+                datasets_by_id, opts.io_options
+            )
         work._validate_execution(
             deterministic=self._opts.deterministic,
             output_batch_size=self._plan.batch_size_hint,

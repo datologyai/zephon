@@ -1,5 +1,7 @@
 import gzip
 import json
+import multiprocessing as mp
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +10,7 @@ import pytest
 from tests._catalog_helpers import attach_catalog, catalog_locators
 from tests._helpers import counts_dict, zstd
 from tests.helpers.storage import _install_obstore_stubs
-from zephon.io.dataset import Dataset
+from zephon.io.dataset import Dataset, _DatasetMetadata
 
 
 @pytest.mark.parametrize("backend_kind", ["local", "s3", "gcs"])  # MDS discovery
@@ -144,8 +146,9 @@ def test_dataset_from_path_discovers_the_canonical_root(
     monkeypatch.setattr(RouterStorageBackend, "canonical_root", canonical_root)
     dataset = Dataset.from_path("pinned", "s3://bucket/alias", fmt="jsonl")
 
-    assert seen == [("s3://bucket/alias", "jsonl")]
+    assert seen == []
     assert dataset.path == "s3://bucket/pinned"
+    assert seen == [("s3://bucket/alias", "jsonl")]
     assert counts_dict(dataset) == {0: 2}
 
 
@@ -164,6 +167,7 @@ def test_from_path_dataset_pickle_is_small(tmp_path: Path) -> None:
     assert len(blob) < 4096, f"Dataset pickle too large: {len(blob)} bytes"
 
     restored = pickle.loads(blob)
+    assert restored._metadata is not None
     assert "shards" not in restored.backend  # no per-shard graph travels
     assert restored._ids is None  # count arrays dropped
     assert restored._catalog_handle is not None
@@ -295,3 +299,136 @@ def test_index_payload_classified_by_data_file_suffix(
     from zephon.io.dataset import _classify_index_payload
 
     assert _classify_index_payload({"shards": [first_shard]}) == expected
+
+
+def test_unresolved_dataset_survives_pickle_and_retries_discovery(
+    tmp_path: Path,
+) -> None:
+    import pickle
+
+    root = tmp_path / "later"
+    dataset = Dataset.from_path("events", str(root))
+    assert str(root) in repr(dataset)
+    restored = pickle.loads(pickle.dumps(dataset))
+    assert restored._metadata is None
+    with pytest.raises(FileNotFoundError):
+        len(restored)
+    root.mkdir()
+    (root / "0.jsonl").write_text('{"x":1}\n')
+    assert len(restored) == 1
+
+
+def test_repr_switches_from_supplied_path_to_resolved_path(tmp_path: Path) -> None:
+    import pickle
+
+    alias = tmp_path / "current"
+    root = tmp_path / "dataset"
+    alias.symlink_to(root, target_is_directory=True)
+    ds = Dataset.from_path("events", str(alias))
+    assert repr(ds) == f"Dataset(name='events', path={str(alias)!r})"
+
+    root.mkdir()
+    (root / "data.jsonl").write_text('{"v":1}\n')
+    assert len(ds) == 1
+    assert ds.path == str(root.resolve())
+    assert repr(ds) == f"Dataset(name='events', path={ds.path!r})"
+    assert repr(pickle.loads(pickle.dumps(ds))) == repr(ds)
+
+
+def test_resolved_dataset_compares_equal_after_pickle(tmp_path: Path) -> None:
+    import pickle
+
+    (tmp_path / "records.jsonl").write_text('{"x": 1}\n')
+    ds = Dataset.from_path("x", str(tmp_path))
+    assert len(ds) == 1
+    assert replace(ds, name="alias").path == ds.path
+    assert pickle.loads(pickle.dumps(ds)) == ds
+    assert Dataset.from_path("x", str(tmp_path)) == ds
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+def test_forked_child_can_discover_while_parent_holds_dataset_lock(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n')
+    ds = Dataset.from_path("events", str(tmp_path), fmt="jsonl")
+    child = mp.get_context("fork").Process(target=len, args=(ds,))
+    assert ds._lock is not None
+    with ds._lock:
+        child.start()
+        try:
+            child.join(timeout=10)
+            assert child.exitcode == 0, "child could not finish dataset discovery"
+        finally:
+            if child.is_alive():
+                child.kill()
+            child.join()
+            child.close()
+
+
+def test_catalog_pin_rejects_concurrent_discovery_of_another_source(
+    tmp_path: Path,
+) -> None:
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "records.jsonl").write_text('{"v":1}\n')
+    alias = tmp_path / "current"
+    alias.symlink_to(tmp_path / "a", target_is_directory=True)
+    trainer = Dataset.from_path("events", str(alias))
+    child = Dataset.from_path("events", str(alias))
+    handle = child._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    alias.unlink()
+    alias.symlink_to(tmp_path / "b", target_is_directory=True)
+    assert len(trainer) == 1
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        trainer._pin_catalog(handle, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("ids", "counts"), [([1, 2], None), (None, [2, 1])], ids=["shard-ids", "row-counts"]
+)
+def test_catalog_pin_checks_each_cached_array(
+    tmp_path: Path, ids: list[int] | None, counts: list[int] | None
+) -> None:
+    (tmp_path / "a.jsonl").write_text('{"v":0}\n')
+    (tmp_path / "b.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    ds = Dataset.from_path("events", str(tmp_path))
+    trainer = replace(
+        ds,
+        _ids=np.array(ids) if ids is not None else None,
+        _counts=np.array(counts) if counts is not None else None,
+    )
+    handle = Dataset.from_path("events", str(tmp_path))._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    before = trainer._metadata
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        trainer._pin_catalog(handle, tmp_path)
+    assert trainer._metadata is before
+
+
+@pytest.mark.parametrize("accessor,expected", [("ids", [0]), ("counts", [2])])
+def test_dataset_read_keeps_one_snapshot_during_pinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accessor: str, expected: list[int]
+) -> None:
+    (tmp_path / "records.jsonl").write_text('{"v":1}\n{"v":2}\n')
+    ds = Dataset.from_path("events", str(tmp_path))
+    peer = Dataset.from_path("events", str(tmp_path))
+    handle = peer._catalog_handle
+    assert handle is not None
+    handle.finalize()
+    resolve = Dataset._resolve
+
+    def resolve_then_pin(dataset: Dataset) -> _DatasetMetadata:
+        metadata = resolve(dataset)
+        # Force the interleaving where MTP adopts the pin just after this read.
+        if metadata.counts is not None:
+            dataset._pin_catalog(handle, tmp_path)
+        return metadata
+
+    monkeypatch.setattr(Dataset, "_resolve", resolve_then_pin)
+    assert getattr(ds, accessor)().tolist() == expected
+    assert getattr(ds, accessor)().tolist() == expected
