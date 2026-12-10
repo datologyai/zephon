@@ -98,9 +98,9 @@ def _codecs() -> dict[int, Callable[[bytes, bytearray], int]]:
             'ArrayRecord metadata compression requires pip install "zephon[array_record]"'
         ) from exc
     return {
-        ord("z"): getattr(cramjam, "zstd").decompress_into,
-        ord("b"): getattr(cramjam, "brotli").decompress_into,
-        ord("s"): getattr(cramjam, "snappy").decompress_raw_into,
+        ord("z"): cramjam.zstd.decompress_into,
+        ord("b"): cramjam.brotli.decompress_into,
+        ord("s"): cramjam.snappy.decompress_raw_into,
     }
 
 

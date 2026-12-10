@@ -29,7 +29,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, TypedDict, TypeGuard, cast, get_args
+from typing import Any, NotRequired, TypedDict, TypeGuard, cast, get_args
 
 import numpy as np
 from jinja2 import TemplateError, nodes, pass_context
@@ -922,16 +922,13 @@ class TemplateVerifier:
             raise ValidationError(ValidationReport(issues))
 
 
-class _RequiredChatTemplateProbe(TypedDict):
-    messages: list[Mapping[str, Any]]
-
-
-class _ChatTemplateProbe(_RequiredChatTemplateProbe, total=False):
+class _ChatTemplateProbe(TypedDict):
     """Template fixture with optional render context and marker expectations."""
 
-    kwargs: Mapping[str, Any]
-    markers: Mapping[str, int]
-    required_markers: Sequence[str]
+    messages: list[Mapping[str, Any]]
+    kwargs: NotRequired[Mapping[str, Any]]
+    markers: NotRequired[Mapping[str, int]]
+    required_markers: NotRequired[Sequence[str]]
 
 
 def _verify_chat_template(

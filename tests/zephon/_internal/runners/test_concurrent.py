@@ -7,7 +7,16 @@ import threading
 
 import pytest
 
+from tests.zephon._internal.runners._branch_helpers import (
+    _branch_rec,
+    _branched_stage,
+    _mark,
+)
+from tests.zephon._internal.runners._helpers import _ctx_services
+from zephon._internal.engine import Engine
+from zephon._internal.runners.branching import BRANCH_TAG, Part
 from zephon._internal.runners.concurrent import _InflightCounter
+from zephon._internal.runners.threads import ThreadStageRunner
 
 
 class TestInflightCounter:
@@ -79,3 +88,36 @@ class TestInflightCounter:
         counter = _InflightCounter()
         with pytest.raises(RuntimeError, match="underflowed"):
             counter.decrement()
+
+
+def test_route_drops_the_open_groups_when_it_gives_up_on_a_stopping_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A window of one group, and a result of U that holds three: two data
+    # groups around a flush. The run is stopping, so _route opens the first
+    # and gives up on the others, which the routing edge has already
+    # numbered. When the branch op then finishes the open group, U's next
+    # result must not open a group out of order.
+    stage = _branched_stage({"text": _mark("text"), "chat": None})
+    runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        (point,) = runner._points
+        monkeypatch.setattr(point, "window", lambda: 1)
+        context = runner._create_context()
+        runner._start_branch_points(context)
+        first, last, later = (_branch_rec(i, "text") for i in (0, 2, 3))
+        for record in (first, last, later):
+            record.meta.tags[BRANCH_TAG] = 0
+        context.stop_event.set()
+
+        runner._route(
+            point,
+            [first, Engine._make_flush_sentinel(0, boundary_cid=1), last],
+            context,
+        )
+        point.aggregator.put(Part(0, "text", 0, 1, [first]))
+        runner._route(point, [later], context)
+
+        assert point.aggregator.open_groups == 0
+    finally:
+        runner.close()

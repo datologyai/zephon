@@ -35,17 +35,17 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
-# Ensure usable Python: prefer system 3.10+, else use uv-managed Python
+# Ensure usable Python: prefer system 3.11+, else use uv-managed Python
 UV_SYNC_PY_ARGS=()
 sys_pyver=$(python3 -c 'import sys; print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo "0.0")
 sys_ok=$(python3 - <<'PY'
 import sys
-print(int((sys.version_info.major, sys.version_info.minor) >= (3,10)))
+print(int((sys.version_info.major, sys.version_info.minor) >= (3,11)))
 PY
 )
 if [[ "$sys_ok" != "1" ]]; then
   want_py="3.12"
-  echo -e "${YELLOW}System Python ${sys_pyver} < 3.10. Using uv-managed Python ${want_py}.${NC}"
+  echo -e "${YELLOW}System Python ${sys_pyver} < 3.11. Using uv-managed Python ${want_py}.${NC}"
   uv python install "${want_py}"
   UV_SYNC_PY_ARGS=(-p "${want_py}")
 fi
