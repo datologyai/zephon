@@ -65,6 +65,7 @@ from zephon._internal.graph import Plan
 from zephon._internal.io.stores.multi import (
     finalize_dataset_catalogs,
     has_cacheable_dataset,
+    prepare_cloud_catalogs_for_fork,
     validate_store_cache_disk_space,
 )
 from zephon._internal.notify import (
@@ -83,6 +84,7 @@ from zephon._internal.runners.process import ProcessStageRunner
 from zephon._internal.runners.threads import ThreadStageRunner
 from zephon._internal.runtime_spec import RuntimeSpec
 from zephon._internal.stream import EngineSample, LanePtr, RunnerStageOut
+from zephon._internal.utils.fork_safety import uses_fork
 from zephon._internal.utils.rank import rank_ctx
 from zephon._internal.world import World, check_step_lane_windows
 from zephon.observability import ExecutionTrackingMode
@@ -289,8 +291,9 @@ class Engine:
                 self._world.canonical_replicas,
                 self._world.dp_degree,
             )
+        datasets_by_id = work.datasets_by_id
         base_ctx: dict[str, Any] = {
-            "datasets_by_id": work.datasets_by_id,
+            "datasets_by_id": datasets_by_id,
             "io_options": opts.io_options,
             # A Batch pads tokenize(padding=True) rows per batch; when no
             # tokenizer pads that way, Batch skips looking for its tags.
@@ -301,8 +304,17 @@ class Engine:
                 for nd in stage.nodes
             ),
         }
-        if has_cacheable_dataset(work.datasets_by_id):
-            validate_store_cache_disk_space(work.datasets_by_id, opts.io_options)
+        # Keep a clean parent safe for later forks. A checkpoint can construct
+        # this engine without ever starting its stage workers.
+        cache_checked = (
+            uses_fork(self._mp_context)
+            and runtime_spec.uses_process_runner
+            and prepare_cloud_catalogs_for_fork(
+                datasets_by_id, opts.io_options, fork_required=False
+            )
+        )
+        if not cache_checked and has_cacheable_dataset(datasets_by_id):
+            validate_store_cache_disk_space(datasets_by_id, opts.io_options)
         # Mixture query service for EnsureMixture operator
         base_ctx["get_chunk_mixture"] = self._get_chunk_mixture
         base_ctx["get_component_name"] = self._get_component_name
@@ -318,8 +330,10 @@ class Engine:
         # mmap the file), baking the handle fingerprint that ships in ctx so
         # workers attach the shared mapping instead of unpickling a per-shard
         # metadata copy.
-        if datasets_by_id := self._ctx["datasets_by_id"]:
-            finalize_dataset_catalogs(datasets_by_id, opts.io_options)
+        if datasets_by_id:
+            self._catalog_dir = finalize_dataset_catalogs(
+                datasets_by_id, opts.io_options
+            )
         work._validate_execution(
             deterministic=self._opts.deterministic,
             output_batch_size=self._plan.batch_size_hint,

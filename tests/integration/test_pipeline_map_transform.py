@@ -490,6 +490,27 @@ def test_training_collation_matches_manual_conversion(context: str | None) -> No
     assert list(_token_batches(context).collate(**options)) == expected
 
 
+def test_mtp_warmup_keeps_the_selected_output_view() -> None:
+    raw = _token_batches("spawn")
+    sizes = raw.collate(lambda batch: len(batch.records))
+    expected = [len(batch.records) for batch in _token_batches(None)]
+    try:
+        sizes.start()
+        sizes.start()
+        with pytest.raises(RuntimeError, match="different output"):
+            raw.start()
+        with pytest.raises(RuntimeError, match="different output"):
+            next(iter(raw.collate()))
+        assert list(sizes) == expected
+
+        raw.start()
+        with pytest.raises(RuntimeError, match="different output"):
+            next(iter(sizes))
+        assert [len(batch.records) for batch in raw] == expected
+    finally:
+        raw.close()
+
+
 @pytest.mark.parametrize("context", [None, "spawn"])
 def test_collation_keeps_raw_iterator_and_shares_runtime(context: str | None) -> None:
     raw = _token_batches(context)

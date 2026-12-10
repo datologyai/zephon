@@ -2454,6 +2454,20 @@ def test_failed_start_removes_pre_registered_endpoint(
     close.assert_called_once_with(response, hard=True)
 
 
+def test_unsafe_worker_start_never_launches_process(
+    control_runner: ProcessStageRunner,
+) -> None:
+    proc = Mock()
+    with patch(
+        "zephon._internal.runners.process.protect_fork",
+        side_effect=RuntimeError("unsafe fork"),
+    ) as guard:
+        with pytest.raises(RuntimeError, match="unsafe fork"):
+            control_runner._start_worker(proc, 17)
+    guard.assert_called_once_with(control_runner._mp_context)
+    proc.start.assert_not_called()
+
+
 def test_retired_worker_request_cannot_reply_to_replacement(
     control_runner: ProcessStageRunner,
 ) -> None:
