@@ -30,6 +30,7 @@ def _read_cloud(
     dataset = Dataset.from_path("demo", "s3://bucket/data", fmt=fmt)
     if scenario in {
         "after_count",
+        "checkpoint_after_count",
         "reject_fork_after_count",
         "ratio_hit",
         "ratio_miss",
@@ -87,12 +88,14 @@ def _read_cloud(
             scenario == "space_inferred"
         )
         return
-    if scenario in {"reject_fork_after_count", "ratio_miss", "dirty_mtp"}:
+    if scenario.startswith("checkpoint_"):
+        assert pipe.checkpoint()
+    if scenario in {"reject_fork_after_count", "ratio_miss", "dirty_mtp"} or (
+        scenario == "checkpoint_after_count" and (mtp_ctx or worker_ctx) == "fork"
+    ):
         with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
             list(pipe)
         return
-    if scenario.startswith("checkpoint_"):
-        assert pipe.checkpoint()
     records = list(pipe)
     assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
     if mtp_ctx is not None:
@@ -112,11 +115,15 @@ def _read_cloud(
         ("fork", "fork", "cold"),
         ("spawn", None, "cold"),
         ("fork", "spawn", "after_count"),
+        ("fork", "spawn", "checkpoint_after_count"),
+        ("fork", None, "checkpoint_after_count"),
+        ("fork", "fork", "checkpoint_after_count"),
         ("fork", None, "reject_fork_after_count"),
         ("fork", "spawn", "checkpoint_pinned"),
         ("spawn", "fork", "checkpoint_pinned"),
         ("spawn", "fork", "checkpoint_samples"),
         ("fork", "spawn", "checkpoint_samples"),
+        ("fork", None, "checkpoint_samples"),
         ("spawn", "fork", "dirty_mtp"),
         ("fork", "spawn", "ratio_hit"),
         ("fork", "spawn", "ratio_miss"),

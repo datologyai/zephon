@@ -720,19 +720,21 @@ def test_cloud_preparation_precedes_token_calibration(
 
 
 @pytest.mark.parametrize(
-    ("runner", "launch_mtp", "mtp_ctx", "expected"),
+    ("runner", "launch_mtp", "mtp_ctx", "entry", "fork_required"),
     [
-        ("inline", False, None, False),
-        ("process", False, None, True),
-        ("process", True, "spawn", False),
-        ("inline", True, None, True),
+        ("inline", False, None, "iteration", None),
+        ("process", False, None, "iteration", True),
+        ("process", True, "spawn", "iteration", None),
+        ("inline", True, None, "iteration", True),
+        ("process", True, "spawn", "checkpoint", False),
     ],
 )
-def test_pinned_priming_only_prepares_for_a_fork_in_this_process(
+def test_cloud_preparation_for_pinned_mixture(
     runner: str,
     launch_mtp: bool,
     mtp_ctx: str | None,
-    expected: bool,
+    entry: pipeline_module._StartupEntry,
+    fork_required: bool | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pipe = Pipeline(Mock(_priming_may_start_workers=False)).options(
@@ -742,13 +744,28 @@ def test_pinned_priming_only_prepares_for_a_fork_in_this_process(
     monkeypatch.setattr(
         "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
     )
-    pipe._prepare_cloud_for_startup(launch_mtp=launch_mtp, entry="iteration")
-    if expected:
+    pipe._prepare_cloud_for_startup(launch_mtp=launch_mtp, entry=entry)
+    if fork_required is not None:
         prepare.assert_called_once_with(
-            pipe.ws.datasets_by_id, pipe._options.io_options, fork_required=True
+            pipe.ws.datasets_by_id,
+            pipe._options.io_options,
+            fork_required=fork_required,
         )
     else:
         prepare.assert_not_called()
+
+
+def test_iteration_checks_for_fork_before_reusing_checkpoint_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _branch_pipeline().options(runner="process", mp_context="fork")
+    engine = Mock(_closed=False)
+    pipe._engine = engine
+    guard = Mock(side_effect=RuntimeError("unsafe fork"))
+    monkeypatch.setattr(pipeline_module, "check_obstore_before_fork", guard)
+    with pytest.raises(RuntimeError, match="unsafe fork"):
+        pipe._build_raw_iter()
+    engine.build_iter.assert_not_called()
 
 
 @pytest.mark.parametrize(

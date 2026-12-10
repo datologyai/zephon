@@ -304,11 +304,14 @@ class Engine:
                 for nd in stage.nodes
             ),
         }
-        # Pipeline construction leaves discovery lazy. Resolve pending cloud catalogs here before workers fork.
+        # Keep a clean parent safe for later forks. A checkpoint can construct
+        # this engine without ever starting its stage workers.
         cache_checked = (
             uses_fork(self._mp_context)
             and runtime_spec.uses_process_runner
-            and prepare_cloud_catalogs_for_fork(datasets_by_id, opts.io_options)
+            and prepare_cloud_catalogs_for_fork(
+                datasets_by_id, opts.io_options, fork_required=False
+            )
         )
         if not cache_checked and has_cacheable_dataset(datasets_by_id):
             validate_store_cache_disk_space(datasets_by_id, opts.io_options)

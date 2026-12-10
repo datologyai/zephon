@@ -56,7 +56,7 @@ from zephon._internal.runtime_spec import (
 )
 from zephon._internal.stream import EngineSample
 from zephon._internal.utils import buffered_iterable
-from zephon._internal.utils.fork_safety import uses_fork
+from zephon._internal.utils.fork_safety import check_obstore_before_fork, uses_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.torch_compat import detect_loader_kind
 from zephon.io.options import StoreOptions
@@ -1189,8 +1189,14 @@ class Pipeline(_RecordOps):
         )
         return self._runtime_spec
 
-    def _ensure(self) -> None:
+    def _ensure(self, *, for_iteration: bool = False) -> None:
         spec = self._compile()
+        if (
+            for_iteration
+            and uses_fork(self._options.mp_context)
+            and spec.uses_process_runner
+        ):
+            check_obstore_before_fork()
         assert self._plan is not None
         if self._engine is None or self._engine._closed:
             self._engine = Engine(self._plan, self._options, self.ws, spec)
@@ -1267,23 +1273,22 @@ class Pipeline(_RecordOps):
         mtp_forks = launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context)
         fork_workers = uses_fork(opts.mp_context)
         # A fresh checkpoint builds an engine here even when iteration will launch MTP.
-        engine_forks = (
+        engine_uses_fork = (
             fork_workers
             and (entry == "checkpoint" or not launch_mtp)
             and self._compile().uses_process_runner
         )
         if (
             mtp_forks
-            or engine_forks
+            or engine_uses_fork
             or (fork_workers and self.ws._priming_may_start_workers)
         ):
             prepare_cloud_catalogs_for_fork(
                 self.ws.datasets_by_id,
                 opts.io_options,
-                # The torch wrapper may be handed to a spawned DataLoader. A future
-                # MTP fork also does not happen during checkpoint collection.
-                fork_required=(engine_forks and entry != "torch_dataset")
-                or (mtp_forks and entry == "iteration"),
+                # Only iteration launches MTP or stage workers here. Calibration
+                # guards its own fork if it needs to measure token ratios.
+                fork_required=entry == "iteration" and (engine_uses_fork or mtp_forks),
             )
 
     def _prime_worksource(
@@ -1567,7 +1572,7 @@ class Pipeline(_RecordOps):
         final-prefetch buffering when configured.  Used by both the inline
         path and the MTP subprocess worker.
         """
-        self._ensure()
+        self._ensure(for_iteration=True)
         engine = self._engine
         assert engine is not None
         if restore_ckpt is not None:

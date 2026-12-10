@@ -106,8 +106,8 @@ def prepare_cloud_catalogs_for_fork(
 ) -> bool:
     """Prepare cloud catalogs without initializing obstore in a clean fork parent.
 
-    A required fork rejects prior obstore use; calibration alone may hit its
-    cache and skip the fork. Return whether the complete disk budget was checked.
+    Set ``fork_required`` when the caller will fork from this process.
+    Return whether the complete disk budget was checked.
     """
     if fork_required:
         check_obstore_before_fork()
