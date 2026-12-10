@@ -11,8 +11,6 @@ from pathlib import Path
 import pytest
 
 from zephon import Pipeline
-from zephon._internal.utils.disk import InsufficientCacheSpaceError
-from zephon._internal.utils.fork_safety import UnsafeForkError
 from zephon.build_index import build_index
 from zephon.io.dataset import Dataset
 from zephon.work.static_mixture import StaticMixtureWorkSource
@@ -79,18 +77,18 @@ def _read_cloud(
         )
     )
     if scenario.startswith("space_"):
-        with pytest.raises(InsufficientCacheSpaceError) as error:
+        with pytest.raises(
+            RuntimeError, match="Configured cache limit does not fit"
+        ) as error:
             list(pipe)
-        assert error.value.limit_bytes >= 1 << 60
+        assert str(cache) in str(error.value)
         assert not list(cache.rglob("*.fp"))
         assert (cache.parent / "requests.log").exists() == (
             scenario == "space_inferred"
         )
         return
     if scenario in {"reject_fork_after_count", "ratio_miss", "dirty_mtp"}:
-        with pytest.raises(
-            UnsafeForkError, match="Cannot fork after Zephon used obstore"
-        ):
+        with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
             list(pipe)
         return
     if scenario.startswith("checkpoint_"):
