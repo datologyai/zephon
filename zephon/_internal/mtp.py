@@ -605,8 +605,11 @@ class MTPPipeline:
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
         # The coordinator and its IPC primitives must use the same context.
-        ctx = _resolve_mp_context(pipeline._options.mp_context)
-        # Serialize user objects before allocating IPC or guarding the fork.
+        opts = pipeline._options
+        ctx = _resolve_mp_context(
+            opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
+        )
+        # Serializing user objects can initialize native runtimes in the trainer.
         pipeline_bytes = cloudpickle.dumps(pipeline)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures

@@ -1002,19 +1002,34 @@ class TestRestoreValidation:
         assert called == [1]
 
 
-@pytest.mark.parametrize("option", [None, False, True])
-def test_mtp_passes_gc_freeze_policy_to_child(
-    monkeypatch: pytest.MonkeyPatch, option: bool | None
+@pytest.mark.parametrize(
+    ("option", "worker_ctx", "mtp_ctx", "expected"),
+    [
+        (None, "fork", None, "fork"),
+        (False, "fork", "spawn", "spawn"),
+        (True, "forkserver", "spawn", "spawn"),
+    ],
+)
+def test_mtp_resolves_context_and_passes_gc_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    option: bool | None,
+    worker_ctx: str,
+    mtp_ctx: str | None,
+    expected: str,
 ) -> None:
     ctx = mock.Mock()
     ctx.Pipe.return_value = (mock.Mock(), mock.Mock())
-    monkeypatch.setattr(mtp, "_resolve_mp_context", lambda _context: ctx)
+    resolve = mock.Mock(return_value=ctx)
+    monkeypatch.setattr(mtp, "_resolve_mp_context", resolve)
     monkeypatch.setattr(mtp, "NamedQueue", mock.Mock())
     monkeypatch.setattr(mtp, "_Prefetcher", mock.Mock())
     monkeypatch.setattr(mtp, "Finalize", mock.Mock())
     monkeypatch.setattr(mtp.threading, "Thread", mock.Mock())
     monkeypatch.setattr(cloudpickle, "dumps", lambda _pipeline: b"pipeline")
-    MTPPipeline(_mk_pipe(gc_freeze=option))
+    pipeline = _mk_pipe(gc_freeze=option, mp_context=worker_ctx, mtp_mp_context=mtp_ctx)
+    MTPPipeline(pipeline)
+    resolve.assert_called_once_with(expected)
+    assert pipeline._options.mp_context == worker_ctx
     assert ctx.Process.call_args.kwargs["kwargs"] == {
         "gc_freeze": option is not False,
         "pin_ids": (),
