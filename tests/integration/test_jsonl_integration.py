@@ -540,3 +540,22 @@ def test_mtp_length_reuses_child_catalog_after_eager_count(tmp_path: Path) -> No
     # The trainer can read the child's catalog even when the source is unavailable.
     shard.unlink()
     assert len(dataset) == 2
+
+
+def test_mtp_rejects_shard_growth_after_mixture_planning(tmp_path: Path) -> None:
+    shard = tmp_path / "records.jsonl"
+    shard.write_text('{"text":"one"}\n{"text":"two"}\n')
+    dataset = Dataset.from_path("events", str(tmp_path))
+    work = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    pipe = (
+        PublicPipeline(work)
+        .decode_text()
+        .options(runner="inline", mtp_mode=True, mp_context="spawn")
+    )
+    assert len(pipe.ws) == 2
+    with shard.open("a") as out:
+        out.write('{"text":"three"}\n')
+
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        next(iter(pipe))
+    assert len(dataset) == len(pipe.ws) == 2
