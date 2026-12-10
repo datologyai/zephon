@@ -15,14 +15,16 @@ on:
       - "docs/**"
   pull_request:
     # Base-branch filter: stack-internal PRs (base = another feature branch)
-    # keep unit/lint signal but skip this 4-version matrix until they retarget
-    # main. Use workflow_dispatch to run one on demand.
+    # keep unit/lint signal but skip this matrix until they retarget main.
+    # Use the `full-ci` PR label (before pushing/rerunning) or workflow_dispatch
+    # to run the full 4-version matrix on a PR.
     branches:
       - main
       - release/*
     paths-ignore:
       - "*.md"
       - "docs/**"
+  merge_group: {}
   workflow_dispatch: {}
 
 # PR pushes cancel the superseded run; push/dispatch runs fall back to
@@ -38,8 +40,11 @@ jobs:
     runs-on: zephon-large
     strategy:
       matrix:
-        python_version: ["3.11", "3.12", "3.13", "3.14t"]
-        shard: ["elastic-io", "remainder"]
+        # Lean PR matrix (3.12 + free-threaded 3.14t) halves zephon-large usage
+        # during stacked PR pushes; main, release/*, merge_group, workflow_dispatch,
+        # and PRs carrying the `full-ci` label run the full 4-version matrix.
+        python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13", "3.14t"]' || '["3.12", "3.14t"]') }}
+        shard: ["elastic-io", "branch-curriculum", "remainder"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -88,12 +93,20 @@ jobs:
                 tests/integration/test_torchdata_stateful_elasticity.py
               )
               ;;
+            branch-curriculum)
+              test_targets=(
+                tests/integration/test_branch_integration.py
+                tests/integration/test_curriculum_determinism.py
+              )
+              ;;
             remainder)
               test_targets=(
                 tests/integration
                 --ignore=tests/integration/test_elastic_continuation.py
                 --ignore=tests/integration/test_jsonl_integration.py
                 --ignore=tests/integration/test_torchdata_stateful_elasticity.py
+                --ignore=tests/integration/test_branch_integration.py
+                --ignore=tests/integration/test_curriculum_determinism.py
               )
               ;;
           esac
