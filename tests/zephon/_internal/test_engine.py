@@ -244,7 +244,9 @@ def test_engine_prepares_cloud_catalogs_only_for_forked_process_stages(
         datasets.assert_called_once_with()
         if prepare:
             discovery.assert_called_once_with(
-                engine._ctx["datasets_by_id"], opts.io_options
+                engine._ctx["datasets_by_id"],
+                opts.io_options,
+                fork_required=False,
             )
         else:
             discovery.assert_not_called()
