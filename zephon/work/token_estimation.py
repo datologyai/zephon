@@ -29,7 +29,7 @@ import os
 import random
 import time
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal, get_args
@@ -70,6 +70,9 @@ from zephon._internal.utils.atomic import atomic_write_bytes as _atomic_write_by
 from zephon._internal.utils.fork_safety import (
     UnsafeForkError,
     protect_fork,
+)
+from zephon._internal.utils.startup_pool import (
+    StartupProcessPool as _StartupProcessPool,
 )
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
@@ -199,6 +202,23 @@ class TokenEstimation:
             or self.fallback_tokens_per_byte <= 0
         ):
             raise ValueError("fallback_tokens_per_byte must be finite and positive")
+
+    def _resolve_primer(
+        self, dataset_names: Collection[str]
+    ) -> tuple[float | Mapping[str, float], Collection[str]]:
+        """Return the configured pins and the dataset names still needing measurement."""
+        primer = self.primer
+        if isinstance(primer, Mapping):
+            unknown = primer.keys() - dataset_names
+            if unknown:
+                raise ValueError(
+                    f"token_estimation.primer pins unknown datasets: {sorted(unknown)}. "
+                    f"Known datasets: {sorted(dataset_names)}"
+                )
+            return primer, [name for name in dataset_names if name not in primer]
+        if primer == "measure":
+            return {}, dataset_names
+        return primer, ()
 
     def __getstate__(self) -> dict[str, Any]:
         # std pickle (e.g. DataLoader spawn) cannot carry a lambda/closure
@@ -853,7 +873,7 @@ def _run_census(
         else mp_context or mp.get_context("spawn")
     )
     try:
-        with concurrent.futures.ProcessPoolExecutor(
+        with _StartupProcessPool(
             max_workers=workers,
             mp_context=ctx,
             initializer=_init_prime_worker,
@@ -1038,28 +1058,16 @@ def prime_token_ratios(
     calibration payload; an unreplayable-op marker rejects measurement outright
     (pins and ``measure=`` still work).
     """
-    by_name = {ds.name: ds for ds in datasets if ds.name in dataset_ids}
+    pinned, to_measure = estimation._resolve_primer(dataset_ids.keys())
+    if isinstance(pinned, (int, float)):
+        return dict.fromkeys(dataset_ids, TokenRatio(float(pinned), "pinned"))
 
-    ratios: dict[str, TokenRatio] = {}
-    pinned: Mapping[str, float] = {}
-    if isinstance(estimation.primer, Mapping):
-        unknown = set(estimation.primer) - set(dataset_ids)
-        if unknown:
-            raise ValueError(
-                f"token_estimation.primer pins unknown datasets: {sorted(unknown)}. "
-                f"Known datasets: {sorted(dataset_ids)}"
-            )
-        pinned = estimation.primer
-    elif isinstance(estimation.primer, (int, float)):
-        ratio = TokenRatio(float(estimation.primer), "pinned")
-        return dict.fromkeys(dataset_ids, ratio)
-
-    for name, value in pinned.items():
-        ratios[name] = TokenRatio(float(value), "pinned")
-
-    to_measure = [name for name in dataset_ids if name not in ratios]
+    ratios = {
+        name: TokenRatio(float(value), "pinned") for name, value in pinned.items()
+    }
     fallback_reasons: dict[str, str] = {}
     if to_measure:
+        by_name = {ds.name: ds for ds in datasets if ds.name in dataset_ids}
         store_options = StoreOptions.from_any(io_options)
         _set_catalog_dir(store_options)
 

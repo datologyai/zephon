@@ -11,6 +11,7 @@ import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import cloudpickle
 import numpy as np
@@ -811,6 +812,25 @@ def test_prime_token_ratios_float_primer_pins_all_without_io():
         r.source == "pinned" and r.tokens_per_byte == pytest.approx(0.3)
         for r in ratios.values()
     )
+
+
+def test_prime_token_ratios_measures_only_unpinned_datasets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path))
+    datasets = [make_inmem_dataset(name, 4, 3) for name in ("a", "b")]
+
+    census = Mock(return_value={"b": _DatasetMeasurement(TokenRatio(0.4, "measured"))})
+    monkeypatch.setattr(token_estimation, "_run_census", census)
+    ratios = prime_token_ratios(
+        datasets=datasets,
+        dataset_ids={"a": 0, "b": 1},
+        estimation=TokenEstimation(primer={"a": 0.3}),
+        counting_spec=None,
+    )
+    census.assert_called_once()
+    assert census.call_args.args[0] == {1: datasets[1]}
+    assert ratios == {"a": TokenRatio(0.3, "pinned"), "b": TokenRatio(0.4, "measured")}
 
 
 def test_prime_token_ratios_rejects_unknown_pins():

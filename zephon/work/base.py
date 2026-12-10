@@ -364,6 +364,11 @@ class WorkSource(ABC):
         """Whether :meth:`prime` must run before this source produces chunks."""
         return False
 
+    @property
+    def _priming_may_start_workers(self) -> bool:
+        """Custom priming implementations may use the supplied multiprocessing context."""
+        return self.requires_token_priming
+
     def prime(
         self,
         *,

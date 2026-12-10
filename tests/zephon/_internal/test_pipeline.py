@@ -647,3 +647,104 @@ def test_branch_invalidates_the_cached_plan() -> None:
     pipe.branch(_route, {"text": lambda b: b})
 
     assert pipe._plan is None
+
+
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx", "expect_discovery"),
+    [
+        ("fork", "spawn", True),
+        ("spawn", "fork", True),
+        ("spawn", "forkserver", False),
+    ],
+)
+def test_cloud_preparation_precedes_token_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str,
+    expect_discovery: bool,
+) -> None:
+    work = Mock(requires_token_priming=True, datasets_by_id={})
+    pipe = Pipeline(work).options(
+        mtp_mode=True, mp_context=worker_ctx, mtp_mp_context=mtp_ctx
+    )
+    calls: list[str] = []
+    work.prime.side_effect = lambda **kwargs: calls.append("prime")
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork",
+        lambda datasets, options, *, fork_required: calls.append("discover"),
+    )
+    pipe._prime_worksource()
+    assert calls == (["discover", "prime"] if expect_discovery else ["prime"])
+
+
+@pytest.mark.parametrize(
+    ("runner", "launch_mtp", "mtp_ctx", "entry", "fork_required"),
+    [
+        ("inline", False, None, "iteration", None),
+        ("process", False, None, "iteration", True),
+        ("process", True, "spawn", "iteration", None),
+        ("inline", True, None, "iteration", True),
+        ("process", True, "spawn", "checkpoint", False),
+    ],
+)
+def test_cloud_preparation_for_pinned_mixture(
+    runner: str,
+    launch_mtp: bool,
+    mtp_ctx: str | None,
+    entry: pipeline_module._StartupEntry,
+    fork_required: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(_priming_may_start_workers=False)).options(
+        runner=runner, mp_context="fork", mtp_mp_context=mtp_ctx
+    )
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    pipe._prepare_cloud_for_startup(launch_mtp=launch_mtp, entry=entry)
+    if fork_required is not None:
+        prepare.assert_called_once_with(
+            pipe.ws.datasets_by_id,
+            pipe._options.io_options,
+            fork_required=fork_required,
+        )
+    else:
+        prepare.assert_not_called()
+
+
+def test_iteration_checks_for_fork_before_reusing_checkpoint_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _branch_pipeline().options(runner="process", mp_context="fork")
+    engine = Mock(_closed=False)
+    pipe._engine = engine
+    guard = Mock(side_effect=RuntimeError("unsafe fork"))
+    monkeypatch.setattr(pipeline_module, "check_obstore_before_fork", guard)
+    with pytest.raises(RuntimeError, match="unsafe fork"):
+        pipe._build_raw_iter()
+    engine.build_iter.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx"), [("fork", "spawn"), ("spawn", "fork")]
+)
+def test_torch_wrapper_does_not_commit_the_trainer_to_a_fork(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str,
+) -> None:
+    pytest.importorskip("torch")
+    work = Mock(
+        requires_token_priming=True, _priming_may_start_workers=True, datasets_by_id={}
+    )
+    pipe = Pipeline(work).options(
+        runner="process", mtp_mode=True, mp_context=worker_ctx, mtp_mp_context=mtp_ctx
+    )
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    pipe.to_torch_dataset()
+    prepare.assert_called_once_with({}, pipe._options.io_options, fork_required=False)
+    work.prime.assert_called_once()

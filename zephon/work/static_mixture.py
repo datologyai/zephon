@@ -2935,6 +2935,13 @@ class _MixtureWorkSource(WorkSource):
         """
         return self._strategy.requires_priming
 
+    @property
+    def _priming_may_start_workers(self) -> bool:
+        if self._token_estimation is None or not self.requires_token_priming:
+            return False
+        _, to_measure = self._token_estimation._resolve_primer(self._dataset_ids.keys())
+        return bool(to_measure)
+
     def prime(
         self,
         *,

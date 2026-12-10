@@ -165,6 +165,10 @@ class Dataset(_DatasetFields):
                     object.__setattr__(self, "_metadata", metadata)
         return metadata
 
+    def _source_path(self) -> str | None:
+        """Return a location for routing without triggering discovery."""
+        return self._source[0] if self._source is not None else self.path
+
     def _needs_catalog_pin(self) -> bool:
         metadata = self._metadata
         return metadata is None or (
@@ -204,7 +208,7 @@ class Dataset(_DatasetFields):
                     f"Dataset {self.name!r} changed during catalog discovery. "
                     "The catalog's shard IDs or row counts differ from the cached metadata."
                 )
-            # Counts come from the same pinned catalog as the restarted engine.
+            # Counts come from the same pinned catalog as the process that finalized it.
             object.__setattr__(self, "_metadata", _DatasetMetadata.from_catalog(handle))
 
     def __repr__(self) -> str:

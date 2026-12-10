@@ -25,8 +25,7 @@ from zephon._internal.io.formats.parquet import (
     _ParquetExtraCodec,
 )
 from zephon._internal.io.index.parquet_index import ParquetIndexBuilder
-from zephon._internal.io.storage import LocalFSBackend
-from zephon._internal.io.storage.router import RouterStorageBackend
+from zephon._internal.io.storage import LocalFSBackend, RouterStorageBackend, S3Backend
 from zephon._internal.io.types import (
     LocalShardFile,
     LocalShardRef,
@@ -268,11 +267,8 @@ class TestParquetFormatDiscovery:
         create_test_parquet_file(shard_path, num_rows=1000, row_group_size=250)
 
         backend = _S3NoRangeBackend(shard_path.read_bytes())
-        monkeypatch.setattr(
-            "zephon._internal.io.storage.router._make_s3_backend", lambda: backend
-        )
-
         router = RouterStorageBackend()
+        monkeypatch.setitem(router._backends, S3Backend, backend)
         format_handler = ParquetFormat()
         shard_index, shard_meta = format_handler.discover("s3://bucket/dataset", router)
 

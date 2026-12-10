@@ -4,6 +4,7 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import multiprocessing as mp
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -32,6 +33,7 @@ from zephon._internal.coordination import CheckpointCoordinator, make_coordinato
 from zephon._internal.engine import Engine, get_torch_worker_info
 from zephon._internal.functional_op import _is_user_op
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split
+from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
@@ -51,6 +53,7 @@ from zephon._internal.runtime_spec import (
 )
 from zephon._internal.stream import EngineSample
 from zephon._internal.utils import buffered_iterable
+from zephon._internal.utils.fork_safety import check_obstore_before_fork, uses_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.torch_compat import detect_loader_kind
 from zephon.io.options import StoreOptions
@@ -176,6 +179,9 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
         # Do NOT call pipeline.restore() here — this might be running in the parent.
         # Just stash it; __iter__ in the worker will apply it before building the engine.
         self._pending_ckpt = sd.get("engine")
+
+
+_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
 
 
 class Pipeline(_RecordOps):
@@ -1171,8 +1177,14 @@ class Pipeline(_RecordOps):
         )
         return self._runtime_spec
 
-    def _ensure(self) -> None:
+    def _ensure(self, *, for_iteration: bool = False) -> None:
         spec = self._compile()
+        if (
+            for_iteration
+            and uses_fork(self._options.mp_context)
+            and spec.uses_process_runner
+        ):
+            check_obstore_before_fork()
         assert self._plan is not None
         if self._engine is None or self._engine._closed:
             self._engine = Engine(self._plan, self._options, self.ws, spec)
@@ -1240,21 +1252,53 @@ class Pipeline(_RecordOps):
             ops.append(node.op)
         return _PreTokenizeReplay(ops) if ops else None
 
-    def _prime_worksource(self) -> None:
+    def _prepare_cloud_for_startup(
+        self, *, launch_mtp: bool, entry: _StartupEntry
+    ) -> None:
+        if mp.current_process().daemon:
+            return
+        opts = self._options
+        mtp_forks = launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        fork_workers = uses_fork(opts.mp_context)
+        # A fresh checkpoint builds an engine here even when iteration will launch MTP.
+        engine_uses_fork = (
+            fork_workers
+            and (entry == "checkpoint" or not launch_mtp)
+            and self._compile().uses_process_runner
+        )
+        if (
+            mtp_forks
+            or engine_uses_fork
+            or (fork_workers and self.ws._priming_may_start_workers)
+        ):
+            prepare_cloud_catalogs_for_fork(
+                self.ws.datasets_by_id,
+                opts.io_options,
+                # Only iteration launches MTP or stage workers here. Calibration
+                # guards its own fork if it needs to measure token ratios.
+                fork_required=entry == "iteration" and (engine_uses_fork or mtp_forks),
+            )
+
+    def _prime_worksource(self, *, entry: _StartupEntry = "iteration") -> None:
         """Prime token-aware work sources before worker pickling.
 
         Restores keep checkpointed ratios instead of remeasuring, so a
         tokenizer or data change cannot silently shift the mixture.
         """
-        if not self.ws.requires_token_priming:
+        needs_priming = self.ws.requires_token_priming
+        if not needs_priming and entry != "checkpoint":
             return
         # Restores still need graph validation even though ratios come from
         # the checkpoint.
-        tokenize = self._validate_token_mixture_graph()
+        tokenize = self._validate_token_mixture_graph() if needs_priming else None
         if self._pending_restore is not None:
             return
         if self._engine is not None and not self._engine._closed:
             # After restore, the live clones already carry checkpointed ratios.
+            return
+        # Token calibration can read shard metadata and fork workers before an Engine exists.
+        self._prepare_cloud_for_startup(launch_mtp=self._options.mtp_mode, entry=entry)
+        if not needs_priming:
             return
         self.ws.prime(
             io_options=self._options.io_options,
@@ -1275,7 +1319,7 @@ class Pipeline(_RecordOps):
         # Restores are applied in workers, so the driver cannot know one is
         # coming: a resume discards these ratios, costing one wasted census
         # on cold nodes (warm nodes hit the prime cache).
-        self._prime_worksource()
+        self._prime_worksource(entry="torch_dataset")
         return _TorchPipelineIterableDataset(self, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
@@ -1470,7 +1514,7 @@ class Pipeline(_RecordOps):
         final-prefetch buffering when configured.  Used by both the inline
         path and the MTP subprocess worker.
         """
-        self._ensure()
+        self._ensure(for_iteration=True)
         engine = self._engine
         assert engine is not None
         if restore_ckpt is not None:
@@ -1735,7 +1779,7 @@ class Pipeline(_RecordOps):
             )
         # The only engine build that bypasses __iter__: prime first, or the
         # checkpoint serializes unprimed token lanes no restore can prime.
-        self._prime_worksource()
+        self._prime_worksource(entry="checkpoint")
         self._ensure()
         assert self._engine is not None
         return self._engine.state_dict()

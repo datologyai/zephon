@@ -195,3 +195,53 @@ def test_unavailable_process_flags_skip_native_probe(
     monkeypatch.setattr(fork_safety, "_resident_cuda_driver", lookup)
     assert not fork_safety._cuda_driver_initialized()
     lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("owner", "required", "method"),
+    [
+        ("clean", True, "fork"),
+        ("clean", False, "fork"),
+        ("self", False, None),
+        ("ancestor", False, "spawn"),
+    ],
+)
+def test_discovery_context_matches_obstore_owner(
+    monkeypatch: pytest.MonkeyPatch, owner: str, required: bool, method: str | None
+) -> None:
+    if "fork" not in mp.get_all_start_methods():
+        pytest.skip("requires fork")
+    pid = {"clean": None, "self": os.getpid(), "ancestor": os.getpid() + 1}[owner]
+    monkeypatch.setattr(fork_safety, "_obstore_pid", pid)
+    monkeypatch.setattr(fork_safety, "_can_fork_discovery", lambda: True)
+    with fork_safety.discovery_context(fork_required=required) as ctx:
+        assert (ctx.get_start_method() if ctx else None) == method
+        if method == "fork":
+            with pytest.raises(fork_safety.UnsafeForkError):
+                fork_safety.record_obstore_use()
+
+
+@pytest.mark.parametrize(
+    "platform, methods, tasks, expected",
+    [
+        ("linux", ["fork", "spawn"], ["main"], True),
+        ("linux", ["fork", "spawn"], ["main", "native"], False),
+        ("linux", ["fork", "spawn"], [], False),
+        ("linux", ["spawn"], ["main"], False),
+        ("darwin", ["fork", "spawn"], ["main"], False),
+        ("win32", ["spawn"], ["main"], False),
+    ],
+)
+def test_discovery_fork_availability(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    methods: list[str],
+    tasks: list[str],
+    expected: bool,
+) -> None:
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(mp, "get_all_start_methods", lambda: methods)
+    monkeypatch.setattr(os, "scandir", lambda path: nullcontext(iter(tasks)))
+    assert fork_safety._can_fork_discovery() is expected

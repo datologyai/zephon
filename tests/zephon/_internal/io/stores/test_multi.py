@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -9,7 +9,7 @@ import pytest
 
 from tests._catalog_helpers import catalog_set_from_locators
 from tests.helpers.storage import MemoryStorage
-from zephon._internal.io.catalog import CatalogSet, clear_registry
+from zephon._internal.io.catalog import CatalogSet, clear_registry, set_catalog_dir
 from zephon._internal.io.formats.base import ShardOpener
 from zephon._internal.io.formats.jsonl import JsonlFormat
 from zephon._internal.io.resolvers.cache.manager import CacheManager
@@ -29,6 +29,7 @@ from zephon._internal.io.stores.multi import (
 )
 from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardFile, ShardLocator
+from zephon._internal.utils import fork_safety
 from zephon._internal.utils.disk import InsufficientCacheSpaceError
 from zephon.io import InMemoryShard
 from zephon.io.dataset import Dataset
@@ -478,3 +479,121 @@ def test_failed_opener_initialization_closes_resources(
     expected = [] if failed_kind == "jsonl" else ["jsonl.open", "jsonl.close"]
     assert events == [*expected, "resolver.close"]
     resolver.close.assert_called_once_with()
+
+
+@pytest.fixture
+def clean_fork_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The helper is mocked in these tests; its caller models a fresh trainer.
+    monkeypatch.setattr(fork_safety, "_obstore_pid", None)
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
+def test_prepare_cloud_catalogs_skips_local_and_huggingface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
+    datasets = {
+        0: Dataset.from_path("local", str(tmp_path / "missing")),
+        1: Dataset.from_path("hf", "hf://org/example/train"),
+    }
+    multi_store.prepare_cloud_catalogs_for_fork(datasets, StoreOptions())
+    helper.assert_not_called()
+    assert all(ds._metadata is None for ds in datasets.values())
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
+def test_prepare_cloud_catalogs_reuses_pinned_local_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path)
+    finalize_dataset_catalogs({0: resolved}, StoreOptions())
+    handle = resolved._catalog_handle
+    assert handle is not None
+    ds._pin_catalog(handle, tmp_path)
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
+
+    multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+
+    helper.assert_not_called()
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
+def test_prepare_cloud_catalogs_skips_resolved_dataset_without_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ds = Dataset("mem", {"kind": "inmem", "shards": {}}, path="s3://bucket/data")
+    helper = Mock(side_effect=AssertionError("unexpected discovery helper"))
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
+
+    multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+
+    helper.assert_not_called()
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
+def test_prepare_cloud_catalogs_fails_if_helper_output_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path / "source")
+    handle = resolved._catalog_handle
+    assert handle is not None
+    handle.fingerprint = "missing-fingerprint"
+    pool = Mock()
+    pool.submit.return_value.result.return_value = (
+        tmp_path / "catalogs",
+        {0: resolved},
+    )
+    monkeypatch.setattr(
+        multi_store, "StartupProcessPool", lambda **_: nullcontext(pool)
+    )
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "catalogs"))
+
+    with pytest.raises(FileNotFoundError, match="demo.*missing-fingerprint.*catalogs"):
+        multi_store.prepare_cloud_catalogs_for_fork({0: dataset}, StoreOptions())
+
+    pool.submit.assert_called_once()
+    assert dataset._metadata is None
+
+
+@pytest.mark.usefixtures("clean_fork_parent")
+def test_prepare_cloud_catalogs_attaches_from_helper_after_directory_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "requested"))
+    dataset = Dataset.from_path("demo", "s3://bucket/data")
+    resolved = _mk_jsonl_dataset(tmp_path / "source")
+    options = StoreOptions()
+
+    def helper_result() -> tuple[Path, dict[int, Dataset]]:
+        directory = finalize_dataset_catalogs({0: resolved}, options)
+        clear_registry()  # The helper and trainer have separate mmap registries.
+        monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path / "other"))
+        set_catalog_dir(options)  # Another engine starts before the trainer attaches.
+        return directory, {0: resolved}
+
+    pool = Mock()
+    pool.submit.return_value.result.side_effect = helper_result
+    monkeypatch.setattr(
+        multi_store, "StartupProcessPool", lambda **_: nullcontext(pool)
+    )
+    multi_store.prepare_cloud_catalogs_for_fork({0: dataset}, options)
+
+    assert len(dataset) == 3
+    assert not (tmp_path / "other").exists()
+
+
+def test_required_fork_fails_before_launching_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(fork_safety, "_obstore_pid", 1)
+    helper = Mock()
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
+    ds = Dataset.from_path("demo", "s3://bucket/data")
+    with pytest.raises(fork_safety.UnsafeForkError):
+        multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+    helper.assert_not_called()
+    assert ds._metadata is None

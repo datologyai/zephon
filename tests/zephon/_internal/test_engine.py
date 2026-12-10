@@ -1,5 +1,6 @@
 import gc
 import logging
+import multiprocessing as mp
 import re
 import threading
 import time
@@ -7,7 +8,7 @@ import weakref
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import pytest
 
@@ -211,6 +212,46 @@ def _cache_preflight_engine_args(tmp_path, limit_bytes: int):
         )
     )
     return plan, opts, resolve_runtime_spec(plan, opts)
+
+
+@pytest.mark.parametrize(
+    ("runner", "context", "prepare"),
+    [
+        ("process", "fork", True),
+        ("threads", "fork", False),
+        ("process", "spawn", False),
+    ],
+)
+def test_engine_prepares_cloud_catalogs_only_for_forked_process_stages(
+    monkeypatch: pytest.MonkeyPatch, runner: str, context: str, prepare: bool
+) -> None:
+    if context not in mp.get_all_start_methods():
+        pytest.skip(f"{context} unavailable")
+    monkeypatch.setattr(Engine, "_build_runners", lambda self: None)
+    discovery = Mock(return_value=False)
+    monkeypatch.setattr(
+        "zephon._internal.engine.prepare_cloud_catalogs_for_fork", discovery
+    )
+    graph = Graph()
+    graph.add("noop", DelayById(max_delay_ms=0.0))
+    plan = Planner().make_plan(graph)
+    opts = RuntimeOptions(runner=runner, mp_context=context)
+    work = _DummyWorkSource()
+    datasets = PropertyMock(return_value={})
+    monkeypatch.setattr(_DummyWorkSource, "datasets_by_id", datasets)
+    engine = Engine(plan, opts, work, resolve_runtime_spec(plan, opts))
+    try:
+        datasets.assert_called_once_with()
+        if prepare:
+            discovery.assert_called_once_with(
+                engine._ctx["datasets_by_id"],
+                opts.io_options,
+                fork_required=False,
+            )
+        else:
+            discovery.assert_not_called()
+    finally:
+        engine.close()
 
 
 def test_engine_cache_preflight_raises_on_insufficient_space(
