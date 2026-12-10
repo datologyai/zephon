@@ -32,9 +32,12 @@ def test_checkpoint_encoding_wraps_the_collected_state() -> None:
     assert pipe._checkpoint_state.call_count == 2
 
 
+@pytest.mark.parametrize("world_size", [1, 2])
 @pytest.mark.parametrize("iterating", [False, True], ids=["warmup", "consuming"])
-def test_mtp_checkpoint_with_a_pending_restore(iterating: bool) -> None:
-    pipe = Pipeline(Mock())
+def test_mtp_checkpoint_with_a_pending_restore(
+    iterating: bool, world_size: int
+) -> None:
+    pipe = Pipeline(Mock()).options(mtp_mode=True, world_size=world_size)
     pending = {"position": 1}
     child = Mock()
     child.checkpoint.return_value = {"position": 2}
@@ -44,7 +47,7 @@ def test_mtp_checkpoint_with_a_pending_restore(iterating: bool) -> None:
 
     checkpoint = pipe.checkpoint()
 
-    if iterating:
+    if iterating or world_size > 1:
         child.checkpoint.assert_called_once_with()
         assert checkpoint == {"position": 2}
     else:
@@ -65,6 +68,25 @@ def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
         decode.assert_called_once_with(b"invalid")
     assert pipe._engine is None
     assert pipe._pending_restore is None
+
+
+@pytest.mark.parametrize("completed_round", [None, "round-2"])
+def test_close_warmed_mtp_preserves_restore_and_completed_round(
+    completed_round: str | None,
+) -> None:
+    pipe = Pipeline(Mock())
+    saved = {"last_round_id": "round-1", "position": 1}
+    pipe._pending_restore = saved
+    child = pipe._sp = Mock(last_round_id=completed_round)
+
+    pipe.close()
+
+    child.close.assert_called_once_with()
+    if completed_round is None:
+        assert pipe._pending_restore is saved
+    else:
+        assert pipe._pending_restore == {"last_round_id": "round-2", "position": 1}
+        assert saved == {"last_round_id": "round-1", "position": 1}
 
 
 def test_close_unstarted_iterator_preserves_pending_restore() -> None:

@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,85 @@ def test_warmup_prefetches_and_checkpoint_preserves_first_record() -> None:
     restored = _pipeline()
     restored.restore(checkpoint)
     assert [row.payload["id"] for row in restored] == expected
+
+
+@pytest.mark.skipif(
+    "fork" not in mp.get_all_start_methods(), reason="inherits the liveness probe"
+)
+def test_finished_warmup_can_checkpoint_after_the_trainer_pauses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idle = mp.get_context("fork").Event()
+    trainer_pid, kill = os.getpid(), os.kill
+
+    def probe(pid: int, sig: int) -> None:
+        kill(pid, sig)
+        if pid == trainer_pid and sig == 0:
+            idle.set()
+
+    monkeypatch.setattr("zephon._internal.mtp._PARENT_POLL_S", 0.01)
+    monkeypatch.setattr(os, "kill", probe)
+    pipe = _pipeline(1, runner="inline", mtp_mp_context="fork", mtp_prefetch=8)
+    try:
+        pipe.start()
+        assert idle.wait(30), "the finished worker never checked its idle trainer"
+        assert pipe.checkpoint()["lane_emitted"] == {0: 0}
+        assert [row.payload["id"] for row in pipe] == [0]
+    finally:
+        pipe.close()
+
+
+@pytest.mark.parametrize("warm_second_rank", [True, False], ids=["warm", "cold"])
+def test_restored_rank_checkpoints_before_its_first_record(
+    tmp_path: Path, warm_second_rank: bool
+) -> None:
+    options = dict(
+        runner="inline",
+        canonical_replicas=2,
+        aggregate_dir=str(tmp_path),
+        aggregate_timeout_s=30,
+        run_id="mtp-restore",
+    )
+    seed = _pipeline(16, mtp_mode=False, **options)
+    try:
+        saved = seed.checkpoint()
+    finally:
+        seed.close()
+
+    def collect(rank_id: int) -> tuple[int | None, dict, dict]:
+        rank = _pipeline(16, world_size=2, global_rank=rank_id, **options)
+        first = None
+        try:
+            rank.restore(saved)
+            if rank_id == 0:
+                rows = iter(rank)
+                first = next(rows).payload["id"]
+            elif warm_second_rank:
+                rank.start()
+            initial = rank.checkpoint()
+            if rank_id == 1:
+                rank.close()
+            return first, initial, rank.checkpoint()
+        finally:
+            rank.close()
+
+    with ThreadPoolExecutor(2) as executor:
+        (first, initial, left), (_, other_initial, right) = executor.map(
+            collect, range(2)
+        )
+    assert first is not None
+    assert initial == other_initial and left == right
+    assert left["world"]["world_size"] == 2
+    assert initial["lane_emitted"] == left["lane_emitted"] == {0: 1, 1: 0}
+
+    resumed = _pipeline(16, mtp_mode=False, **options)
+    try:
+        resumed.restore(left)
+        assert sorted([first, *(row.payload["id"] for row in resumed)]) == list(
+            range(16)
+        )
+    finally:
+        resumed.close()
 
 
 def test_restore_and_close_before_consuming_warmup() -> None:

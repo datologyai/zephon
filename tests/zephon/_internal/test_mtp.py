@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import os
 import queue
 import threading
 import time
@@ -35,6 +36,47 @@ from zephon._internal.mtp import (
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
+
+
+@pytest.mark.parametrize("exit_reason", ["shutdown", "parent-exit", "pipe-eof"])
+def test_finished_worker_serves_checkpoints_after_idle(
+    monkeypatch: pytest.MonkeyPatch, exit_reason: str
+) -> None:
+    conn, engine = mock.Mock(), mock.Mock()
+    parent = mock.Mock(pid=os.getpid(), sentinel=15)
+    monkeypatch.setattr(mtp.mp, "parent_process", lambda: parent)
+    last_ready = [parent.sentinel, conn] if exit_reason == "parent-exit" else [conn]
+    wait = mock.Mock(side_effect=[[], [conn], last_ready])
+    monkeypatch.setattr(mtp, "wait", wait)
+    conn.recv.side_effect = [
+        (_LOCAL_CHECKPOINT, None),
+        EOFError() if exit_reason == "pipe-eof" else (mtp._SHUTDOWN, None),
+    ]
+    mtp._wait_for_shutdown(conn, {}, engine)
+    conn.send.assert_called_once_with(
+        (
+            _STATE_DICT,
+            mtp._CheckpointReply(
+                engine._state_dict_local.return_value, engine._last_round_id
+            ),
+        )
+    )
+    assert conn.recv.call_count == (1 if exit_reason == "parent-exit" else 2)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="forked sibling retains pipe ends")
+def test_finished_worker_exits_if_dead_trainers_pipes_stay_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = mock.Mock()
+    parent = mock.Mock(pid=123, sentinel=15)
+    monkeypatch.setattr(mtp.mp, "parent_process", lambda: parent)
+    monkeypatch.setattr(mtp, "wait", mock.Mock(return_value=[]))
+    probe = mock.Mock(side_effect=ProcessLookupError)
+    monkeypatch.setattr(mtp.os, "kill", probe)
+    mtp._wait_for_shutdown(conn, {}, mock.Mock())
+    probe.assert_called_once_with(parent.pid, 0)
+    conn.recv.assert_not_called()
 
 
 @pytest.mark.parametrize("finalize", [False, True])
@@ -74,11 +116,14 @@ def test_checkpoint_control_aggregates_only_on_explicit_request(tag: int) -> Non
     if tag == _LOCAL_CHECKPOINT:
         engine._state_dict_local.assert_called_once_with()
         engine.state_dict.assert_not_called()
-        connection.send.assert_called_once_with((_STATE_DICT, local))
+        expected = local
     else:
         engine.state_dict.assert_called_once_with()
         engine._state_dict_local.assert_not_called()
-        connection.send.assert_called_once_with((_STATE_DICT, merged))
+        expected = merged
+    connection.send.assert_called_once_with(
+        (_STATE_DICT, mtp._CheckpointReply(expected, engine._last_round_id))
+    )
 
 
 @pytest.mark.parametrize("use_monotone", [True, False])

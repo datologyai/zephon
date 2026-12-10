@@ -1526,6 +1526,12 @@ class Pipeline(_RecordOps):
         if self._sp is not None:
             sp, self._sp = self._sp, None
             self._mtp_started = False
+            if self._pending_restore is not None and sp.last_round_id is not None:
+                # No ACKs moved this rank's data position, but its child may have
+                # joined a checkpoint round. Rejoin peers at that round on restart.
+                self._pending_restore = dict(
+                    self._pending_restore, last_round_id=sp.last_round_id
+                )
             sp.close()
 
     def _iter_body(self) -> Generator[Any, None, None]:
@@ -1787,6 +1793,9 @@ class Pipeline(_RecordOps):
     def checkpoint(self, *, as_bytes: bool = False) -> dict[str, Any] | bytes:
         """Collect resumable pipeline progress, optionally as one encoded value.
 
+        Call between iteration steps from the owning thread. In distributed MTP,
+        a restored rank starts its child if needed to join the checkpoint round.
+
         Args:
             as_bytes: Return versioned, zstd-compressed MessagePack bytes instead
                 of the default dictionary. This lets checkpoint systems such as
@@ -1805,12 +1814,18 @@ class Pipeline(_RecordOps):
         return encode_checkpoint(state) if as_bytes else state
 
     def _checkpoint_state(self) -> dict[str, Any]:
-        # Warmup may prefetch, but only iteration acknowledges records. A pending
-        # restore is the resume point unless an active MTP iterator owns progress.
         if self._pending_restore is not None and (
             self._sp is None or not self._iterating
         ):
-            return dict(self._pending_restore)
+            # Prefetch hasn't acknowledged any records. A distributed MTP rank
+            # still owes its peers a shard, even before its first start() or next().
+            if (
+                self._options.world_size == 1
+                or not self._options.mtp_mode
+                or mp.current_process().daemon
+            ):
+                return dict(self._pending_restore)
+            self.start()
         if self._sp is not None:
             try:
                 return self._sp.checkpoint()
@@ -1886,7 +1901,7 @@ class Pipeline(_RecordOps):
                     )
 
     def restore(self, ckpt: dict[str, Any] | bytes) -> None:
-        """Validate saved progress and restore it lazily when iteration starts.
+        """Validate saved progress and apply it when the runtime starts.
 
         Accepts a checkpoint dictionary or bytes from ``checkpoint(as_bytes=True)``.
         Byte decoding precedes the same schema validation and migration used for
