@@ -32,6 +32,29 @@ def test_checkpoint_encoding_wraps_the_collected_state() -> None:
     assert pipe._checkpoint_state.call_count == 2
 
 
+@pytest.mark.parametrize("world_size", [1, 2])
+@pytest.mark.parametrize("iterating", [False, True], ids=["warmup", "consuming"])
+def test_mtp_checkpoint_with_a_pending_restore(
+    iterating: bool, world_size: int
+) -> None:
+    pipe = Pipeline(Mock()).options(mtp_mode=True, world_size=world_size)
+    pending = {"position": 1}
+    child = Mock()
+    child.checkpoint.return_value = {"position": 2}
+    pipe._sp = child
+    pipe._pending_restore = pending
+    pipe._iterating = iterating
+
+    checkpoint = pipe.checkpoint()
+
+    if iterating or world_size > 1:
+        child.checkpoint.assert_called_once_with()
+        assert checkpoint == {"position": 2}
+    else:
+        child.checkpoint.assert_not_called()
+        assert checkpoint == pending and checkpoint is not pending
+
+
 def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
     pipe = object.__new__(Pipeline)
     pipe._engine = None
@@ -45,6 +68,25 @@ def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
         decode.assert_called_once_with(b"invalid")
     assert pipe._engine is None
     assert pipe._pending_restore is None
+
+
+@pytest.mark.parametrize("completed_round", [None, "round-2"])
+def test_close_warmed_mtp_preserves_restore_and_completed_round(
+    completed_round: str | None,
+) -> None:
+    pipe = Pipeline(Mock())
+    saved = {"last_round_id": "round-1", "position": 1}
+    pipe._pending_restore = saved
+    child = pipe._sp = Mock(last_round_id=completed_round)
+
+    pipe.close()
+
+    child.close.assert_called_once_with()
+    if completed_round is None:
+        assert pipe._pending_restore is saved
+    else:
+        assert pipe._pending_restore == {"last_round_id": "round-2", "position": 1}
+        assert saved == {"last_round_id": "round-1", "position": 1}
 
 
 def test_close_unstarted_iterator_preserves_pending_restore() -> None:
@@ -748,3 +790,69 @@ def test_torch_wrapper_does_not_commit_the_trainer_to_a_fork(
     pipe.to_torch_dataset()
     prepare.assert_called_once_with({}, pipe._options.io_options, fork_required=False)
     work.prime.assert_called_once()
+
+
+def test_start_requires_mtp() -> None:
+    with pytest.raises(RuntimeError, match="mtp_mode=True"):
+        Pipeline(Mock()).options(mtp_mode=False).start()
+
+
+def test_start_reuses_runtime_and_blocks_live_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock()
+    monkeypatch.setattr("zephon._internal.mtp.MTPPipeline", factory)
+    work = Mock(requires_token_priming=False)
+    pipe = Pipeline(work).options(mtp_mode=True, auto_validation="off")
+    pipe.start()
+    pipe.start()
+    assert factory.call_count == 1
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.options(max_workers=2)
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.enable_observability()
+    pipe.close()
+    pipe.close()
+    factory.return_value.close.assert_called_once_with()
+    assert pipe.mtp_queue_stats() is None
+
+
+def test_failed_mtp_launch_preserves_saved_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(requires_token_priming=False)).options(
+        mtp_mode=True, auto_validation="off"
+    )
+    checkpoint = {"completed": True}
+    pipe._last_state = checkpoint
+    pipe._mtp_started = True
+    monkeypatch.setattr(
+        "zephon._internal.mtp.MTPPipeline", Mock(side_effect=OSError("launch failed"))
+    )
+    with pytest.raises(OSError, match="launch failed"):
+        pipe.start()
+    assert pipe.checkpoint() is checkpoint
+
+
+def test_checkpoint_timeout_allows_warmup_to_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(requires_token_priming=False)).options(
+        mtp_mode=True, auto_validation="off"
+    )
+    first, second = Mock(_closed=False), Mock()
+
+    def timeout():
+        first._closed = True
+        raise RuntimeError("Checkpoint timed out")
+
+    first.checkpoint.side_effect = timeout
+    monkeypatch.setattr(
+        "zephon._internal.mtp.MTPPipeline", Mock(side_effect=[first, second])
+    )
+    pipe.start()
+    with pytest.raises(RuntimeError, match="timed out"):
+        pipe.checkpoint()
+    pipe.start()
+    assert pipe._sp is second
+    pipe.close()

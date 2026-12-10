@@ -2,8 +2,11 @@
 
 import ctypes
 import multiprocessing as mp
+import os
 import sys
+import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +15,7 @@ import pytest
 from zephon import Pipeline
 from zephon.io import Dataset, InMemoryShard
 from zephon.work import StaticMixtureWorkSource
+from zephon.work.token_estimation import TokenEstimation
 
 pytestmark = pytest.mark.integration
 
@@ -97,3 +101,296 @@ def test_mtp_start_methods_in_cuda_trainer() -> None:
             trainer.kill()
         trainer.join()
         trainer.close()
+
+
+def test_warmup_prefetches_and_checkpoint_preserves_first_record() -> None:
+    pipe = _pipeline(mtp_prefetch=2)
+    try:
+        pipe.start()
+        deadline = time.monotonic() + 30
+        while True:
+            stats = pipe.mtp_queue_stats()
+            assert stats is not None
+            if stats.prefetch_depth:
+                break
+            assert time.monotonic() < deadline, "no batch arrived before iteration"
+            time.sleep(0.01)
+        checkpoint = pipe.checkpoint()
+        expected = [row.payload["id"] for row in pipe]
+    finally:
+        pipe.close()
+    assert expected == list(range(8))
+    restored = _pipeline()
+    restored.restore(checkpoint)
+    assert [row.payload["id"] for row in restored] == expected
+
+
+@pytest.mark.skipif(
+    "fork" not in mp.get_all_start_methods(), reason="inherits the liveness probe"
+)
+def test_finished_warmup_can_checkpoint_after_the_trainer_pauses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idle = mp.get_context("fork").Event()
+    trainer_pid, kill = os.getpid(), os.kill
+
+    def probe(pid: int, sig: int) -> None:
+        kill(pid, sig)
+        if pid == trainer_pid and sig == 0:
+            idle.set()
+
+    monkeypatch.setattr("zephon._internal.mtp._PARENT_POLL_S", 0.01)
+    monkeypatch.setattr(os, "kill", probe)
+    pipe = _pipeline(1, runner="inline", mtp_mp_context="fork", mtp_prefetch=8)
+    try:
+        pipe.start()
+        assert idle.wait(30), "the finished worker never checked its idle trainer"
+        assert pipe.checkpoint()["lane_emitted"] == {0: 0}
+        assert [row.payload["id"] for row in pipe] == [0]
+    finally:
+        pipe.close()
+
+
+@pytest.mark.parametrize("warm_second_rank", [True, False], ids=["warm", "cold"])
+def test_restored_rank_checkpoints_before_its_first_record(
+    tmp_path: Path, warm_second_rank: bool
+) -> None:
+    options = dict(
+        runner="inline",
+        canonical_replicas=2,
+        aggregate_dir=str(tmp_path),
+        aggregate_timeout_s=30,
+        run_id="mtp-restore",
+    )
+    seed = _pipeline(16, mtp_mode=False, **options)
+    try:
+        saved = seed.checkpoint()
+    finally:
+        seed.close()
+
+    def collect(rank_id: int) -> tuple[int | None, dict, dict]:
+        rank = _pipeline(16, world_size=2, global_rank=rank_id, **options)
+        first = None
+        try:
+            rank.restore(saved)
+            if rank_id == 0:
+                rows = iter(rank)
+                first = next(rows).payload["id"]
+            elif warm_second_rank:
+                rank.start()
+            initial = rank.checkpoint()
+            if rank_id == 1:
+                rank.close()
+            return first, initial, rank.checkpoint()
+        finally:
+            rank.close()
+
+    with ThreadPoolExecutor(2) as executor:
+        (first, initial, left), (_, other_initial, right) = executor.map(
+            collect, range(2)
+        )
+    assert first is not None
+    assert initial == other_initial and left == right
+    assert left["world"]["world_size"] == 2
+    assert initial["lane_emitted"] == left["lane_emitted"] == {0: 1, 1: 0}
+
+    resumed = _pipeline(16, mtp_mode=False, **options)
+    try:
+        resumed.restore(left)
+        assert sorted([first, *(row.payload["id"] for row in resumed)]) == list(
+            range(16)
+        )
+    finally:
+        resumed.close()
+
+
+def test_restore_and_close_before_consuming_warmup() -> None:
+    pipe = _pipeline(6)
+    existing = set(mp.active_children())
+    try:
+        rows = iter(pipe)
+        next(rows)
+        checkpoint = pipe.checkpoint()
+        expected = [row.payload["id"] for row in rows]
+        assert expected == list(range(1, 6))
+
+        pipe.start()
+        pending_rows = iter(pipe)
+        pipe.restore(checkpoint)
+        assert pipe.mtp_queue_stats() is None
+        assert set(mp.active_children()) <= existing
+        pipe.start()
+        assert pipe.checkpoint() == checkpoint
+        assert [row.payload["id"] for row in pending_rows] == expected
+        pipe.restore(checkpoint)
+        pipe.start()
+        pipe.close()
+        assert set(mp.active_children()) <= existing
+        assert [row.payload["id"] for row in pipe] == expected
+    finally:
+        pipe.close()
+
+
+def test_child_exit_before_consumption_surfaces_during_iteration() -> None:
+    pipe = _pipeline()
+    existing = set(mp.active_children())
+    try:
+        pipe.start()
+        (child,) = (
+            proc
+            for proc in set(mp.active_children()) - existing
+            if proc.name == "zephon-mtp-worker"
+        )
+        child.kill()
+        child.join(10)
+        with pytest.raises(RuntimeError, match="MTP subprocess"):
+            list(pipe)
+    finally:
+        pipe.close()
+    assert pipe.mtp_queue_stats() is None
+
+
+def test_two_unadvanced_iterators_cannot_share_warmed_stream() -> None:
+    pipe = _pipeline(4)
+    try:
+        pipe.start()
+        first, second = iter(pipe), iter(pipe)
+        assert next(first).payload["id"] == 0
+        with pytest.raises(RuntimeError, match="already being iterated"):
+            next(second)
+        assert [row.payload["id"] for row in first] == [1, 2, 3]
+    finally:
+        pipe.close()
+
+
+def _consume_in_forked_loader(pipe: Pipeline) -> None:
+    assert pipe.mtp_queue_stats() is None
+    try:
+        with pytest.warns(RuntimeWarning, match="daemon"):
+            rows = iter(pipe)
+            assert next(rows).payload["id"] == 0
+        checkpoint = pipe.checkpoint()
+        rows.close()
+        pipe.restore(checkpoint)
+        with pytest.warns(RuntimeWarning, match="daemon"):
+            assert [row.payload["id"] for row in pipe] == [1, 2]
+    finally:
+        pipe.close()
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+def test_forked_loader_cannot_consume_or_close_warmed_parent() -> None:
+    pipe = _pipeline(3, runner="inline", mtp_mp_context="spawn")
+    try:
+        pipe.start()
+        loader = mp.get_context("fork").Process(
+            target=_consume_in_forked_loader, args=(pipe,), daemon=True
+        )
+        loader.start()
+        try:
+            loader.join(30)
+            assert loader.exitcode == 0
+        finally:
+            if loader.is_alive():
+                loader.kill()
+                loader.join()
+            loader.close()
+        assert [row.payload["id"] for row in pipe] == [0, 1, 2]
+    finally:
+        pipe.close()
+
+
+def test_failed_launch_preserves_exhausted_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _pipeline(6)
+    resumed = _pipeline(6)
+    try:
+        assert [r.payload["id"] for r in pipe] == list(range(6))
+        checkpoint = pipe.checkpoint()
+
+        def fail_start(*args: Any, **kwargs: Any) -> None:
+            raise OSError("could not launch MTP")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("zephon._internal.mtp.MTPPipeline", fail_start)
+            with pytest.raises(OSError, match="could not launch MTP"):
+                pipe.start()
+        assert pipe.checkpoint() == checkpoint
+        resumed.restore(checkpoint)
+        assert list(resumed) == []
+    finally:
+        pipe.close()
+        resumed.close()
+
+
+def _block_startup_worker(*_args: Any) -> int:
+    marker = Path(os.environ["ZEPHON_TEST_STARTUP_PID"])
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(str(os.getpid()))
+    temporary.replace(marker)
+    time.sleep(45)
+    raise AssertionError("startup worker was never stopped")
+
+
+class _BlockingDiscoveryDataset(Dataset):
+    def _resolve(self) -> Any:
+        _block_startup_worker()
+        return super()._resolve()
+
+
+@pytest.mark.skipif("fork" not in mp.get_all_start_methods(), reason="requires fork")
+@pytest.mark.parametrize("phase", ["discovery", "calibration"])
+def test_cancel_warmup_reaps_blocked_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    marker = tmp_path / "worker.pid"
+    monkeypatch.setenv("ZEPHON_TEST_STARTUP_PID", str(marker))
+    baseline = _pipeline(mtp_mode=False)
+    try:
+        checkpoint = baseline.checkpoint()
+    finally:
+        baseline.close()
+    estimation = None
+    if phase == "discovery":
+        ds = _BlockingDiscoveryDataset.from_path(
+            "demo", "s3://bucket/data", fmt="jsonl"
+        )
+    else:
+        data = tmp_path / "dataset"
+        data.mkdir()
+        (data / "shard.jsonl").write_text('{"text":"hello"}\n')
+        ds = Dataset.from_path("demo", str(data))
+        estimation = TokenEstimation(
+            measure=_block_startup_worker,
+            calibration_samples=1,
+            calibration_shards_min=1,
+            calibration_shards_max=1,
+        )
+    ws = StaticMixtureWorkSource(
+        [ds], {"demo": 1.0}, chunk_size=1, token_estimation=estimation
+    )
+    pipe = Pipeline(ws).options(
+        mtp_mode=True,
+        mtp_mp_context="spawn",
+        max_workers=1,
+        runner="process" if phase == "discovery" else "inline",
+        mp_context="fork" if phase == "discovery" else "spawn",
+        io_options={"cache": {"root": str(tmp_path / "cache")}},
+    )
+    try:
+        pipe.start()
+        deadline = time.monotonic() + 25
+        while not marker.exists():
+            assert time.monotonic() < deadline, f"{phase} never entered its worker"
+            time.sleep(0.02)
+        worker_pid = int(marker.read_text())
+        assert worker_pid not in {p.pid for p in mp.active_children()}
+        if phase == "discovery":
+            pipe.close()
+        else:
+            pipe.restore(checkpoint)
+        with pytest.raises(ProcessLookupError):
+            os.kill(worker_pid, 0)
+    finally:
+        pipe.close()
