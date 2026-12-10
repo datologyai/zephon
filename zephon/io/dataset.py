@@ -184,17 +184,36 @@ class Dataset(_DatasetFields):
                 raise RuntimeError(
                     f"Dataset {self.name!r} changed during catalog discovery."
                 )
-            if handle.attach_locally(directory) is None:
+            catalog = handle.attach_locally(directory)
+            if catalog is None:
                 raise FileNotFoundError(
                     f"Discovery finished for {self.name!r}, but its catalog "
                     f"{handle.fingerprint} could not be opened in {directory}"
+                )
+            if current is not None and (
+                (
+                    current.ids is not None
+                    and not np.array_equal(current.ids, catalog.ids())
+                )
+                or (
+                    current.counts is not None
+                    and not np.array_equal(current.counts, catalog.num_rows())
+                )
+            ):
+                raise RuntimeError(
+                    f"Dataset {self.name!r} changed during catalog discovery. "
+                    "The catalog's shard IDs or row counts differ from the cached metadata."
                 )
             # Counts come from the same pinned catalog as the restarted engine.
             object.__setattr__(self, "_metadata", _DatasetMetadata.from_catalog(handle))
 
     def __repr__(self) -> str:
-        source = self._source[0] if self._source is not None else self.path
-        return f"Dataset(name={self.name!r}, path={source!r})"
+        metadata = self._metadata
+        if metadata is not None:
+            path = metadata.path
+        else:
+            path = self._source[0] if self._source is not None else None
+        return f"Dataset(name={self.name!r}, path={path!r})"
 
     def __init__(
         self,
