@@ -9,9 +9,15 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
+import pytest
+
 from tests.helpers.branching import branch_point
 from zephon._internal.graph import Graph, Node, Stage
 from zephon._internal.ops.map_transform import MapTransform
+from zephon._internal.runners.concurrent import (
+    ConcurrentRunContext,
+    ConcurrentStageRunner,
+)
 from zephon.ops.base import BaseOp
 from zephon.ops.children import spawn_child
 from zephon.ops.traits import OpTraits
@@ -39,11 +45,14 @@ def _mark(
     drop: int | None = None,
     max_batch: int = 64,
     slow_first: bool = False,
+    whole_batches: bool = False,
 ) -> MapTransform:
     """An op that adds ``tag`` to each record's path and drops record ``drop``.
 
     With ``slow_first``, earlier records take longer, so on a runner with
-    several workers later batches finish first.
+    several workers later batches finish first. With ``whole_batches``, the
+    op waits for ``max_batch`` records even without determinism, instead of
+    taking the records that came within 3 ms.
     """
 
     def mark(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -53,7 +62,9 @@ def _mark(
             return None
         return {**payload, "path": (*payload["path"], tag)}
 
-    return MapTransform(mark, max_batch=max_batch)
+    return MapTransform(
+        mark, max_batch=max_batch, max_latency_ms=None if whole_batches else 3
+    )
 
 
 class _Twice(BaseOp):
@@ -71,6 +82,27 @@ class _Twice(BaseOp):
             for record in elems
             for index in range(2)
         ]
+
+
+class _Stray(BaseOp):
+    """Waits, then returns a record that is none of its inputs."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        time.sleep(0.2)
+        return [_branch_rec(99, "text") for _ in elems]
+
+
+class _Nothing(BaseOp):
+    """Gives no record for any batch, not even a dropped one."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        return []
 
 
 def _branched_stage(
@@ -141,6 +173,21 @@ def _failing_stage() -> Stage:
     return _branched_stage(
         {"text": MapTransform(fail_once), "chat": None}, u=_mark("u", max_batch=1)
     )
+
+
+def _remember_contexts(
+    runner: ConcurrentStageRunner[Any], monkeypatch: pytest.MonkeyPatch
+) -> list[ConcurrentRunContext]:
+    """Collect the context of each run ``runner`` starts."""
+    contexts: list[ConcurrentRunContext] = []
+    create_context = runner._create_context
+
+    def remember_context() -> ConcurrentRunContext:
+        contexts.append(create_context())
+        return contexts[-1]
+
+    monkeypatch.setattr(runner, "_create_context", remember_context)
+    return contexts
 
 
 def _records(items: Iterable[Any]) -> list[SampleRecord]:
