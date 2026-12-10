@@ -165,7 +165,7 @@ def _install_obstore_stubs(monkeypatch) -> dict:
     - state["client_options"]: list of S3 client_options passed to from_url
     - state["store_type"]: list of store types used ("s3", "gcs" or "azure")
     """
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
     from unittest.mock import MagicMock
 
     # The fake backend has no native runtime. Restore fork-safety state at teardown.
@@ -266,7 +266,7 @@ def _install_obstore_stubs(monkeypatch) -> dict:
         return {
             "size": len(data),
             "path": key,
-            "last_modified": datetime.now(timezone.utc),
+            "last_modified": datetime.now(UTC),
         }
 
     def mock_list(store, prefix: str = ""):

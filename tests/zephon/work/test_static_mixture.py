@@ -5886,7 +5886,10 @@ class _TaggedMixture(StaticMixtureWorkSource):
 def test_pickle_preserves_subclass_slots() -> None:
     source = _TaggedMixture([make_dataset("events", 1)], {"events": 1.0}, chunk_size=1)
     source.tag = "validation"
+    lock = source._init_lock
     restored = pickle.loads(pickle.dumps(source))
+    assert source._init_lock is lock
+    assert restored._init_lock is not lock
     assert restored.tag == source.tag
     assert len(restored) == 1
 

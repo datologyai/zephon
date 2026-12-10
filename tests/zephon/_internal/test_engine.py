@@ -183,11 +183,11 @@ def test_engine_refuses_a_branched_stage_its_runner_cannot_run() -> None:
     upstream = graph.add("u", DelayById(max_delay_ms=0.0))
     branch_point(graph, upstream, {"a": DelayById(max_delay_ms=0.0)})
     plan = Planner().make_plan(graph)
-    opts = RuntimeOptions(runner="process")
+    opts = RuntimeOptions(runner="remote")
     spec = resolve_runtime_spec(plan, opts)
 
     # Planning and runtime spec work; building the stage runners refuses.
-    with pytest.raises(NotImplementedError, match="'process' runner cannot run yet"):
+    with pytest.raises(NotImplementedError, match="'remote' runner cannot run yet"):
         Engine(plan, opts, _DummyWorkSource(), spec)
 
 

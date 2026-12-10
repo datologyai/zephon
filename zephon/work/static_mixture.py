@@ -10,7 +10,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from types import MemberDescriptorType
 from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
@@ -2685,18 +2684,12 @@ class _MixtureWorkSource(WorkSource):
     def __getstate__(self) -> dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]:
         """Capture the source before or after cursor setup and step-plan binding."""
         with self._init_lock:
-            state = vars(self).copy()
-            del state["_init_lock"]
-            # Pickle keeps slots declared by subclasses separate from the instance dict.
-            slots = {}
-            for cls in type(self).__mro__:
-                if vars(cls).get("__slots__"):
-                    for name, member in vars(cls).items():
-                        if isinstance(member, MemberDescriptorType) and hasattr(
-                            self, name
-                        ):
-                            slots[name] = getattr(self, name)
-            return (state, slots) if slots else state
+            state = super().__getstate__()
+            attrs, slots = state if isinstance(state, tuple) else (state, None)
+            # The default pickle state can reference the live instance dict.
+            attrs = cast(dict[str, Any], attrs).copy()
+            del attrs["_init_lock"]
+            return (attrs, slots) if slots is not None else attrs
 
     def __setstate__(
         self, state: dict[str, Any] | tuple[dict[str, Any], dict[str, Any]]
