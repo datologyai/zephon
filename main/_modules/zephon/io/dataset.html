@@ -347,8 +347,9 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">urllib.parse</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">_thread</span><span class="w"> </span><span class="kn">import</span> <span class="n">LockType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span><span class="p">,</span> <span class="n">field</span><span class="p">,</span> <span class="n">replace</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span>
 
@@ -385,13 +386,84 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.suffixes</span><span class="w"> </span><span class="kn">import</span> <span class="n">detect_format</span> <span class="k">as</span> <span class="n">_detect_format</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.suffixes</span><span class="w"> </span><span class="kn">import</span> <span class="n">format_of</span> <span class="k">as</span> <span class="n">_format_of</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.fork_safety</span><span class="w"> </span><span class="kn">import</span> <span class="n">new_discovery_lock</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.memory</span><span class="w"> </span><span class="kn">import</span> <span class="n">InMemoryShard</span>
+
+
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_DatasetMetadata</span><span class="p">:</span>
+    <span class="n">backend</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span>
+    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="c1"># File-backed discovery supplies a handle to the node-local shard catalog.</span>
+    <span class="n">handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="c1"># The driver plans with these arrays before the full catalog exists. Pickling a</span>
+    <span class="c1"># resolved dataset omits them. Workers map the catalog arrays or derive IDs and</span>
+    <span class="c1"># counts from their in-memory shards on each read.</span>
+    <span class="n">ids</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">counts</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">inmem_shards</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">InMemoryShard</span><span class="p">]:</span>
+        <span class="n">shards</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shards"</span><span class="p">)</span>
+        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"kind"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"inmem"</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">shards</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">shards</span>
+
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">from_catalog</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span><span class="p">,</span>
+        <span class="n">ids</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">counts</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_DatasetMetadata</span><span class="p">:</span>
+        <span class="n">header</span> <span class="o">=</span> <span class="n">handle</span><span class="o">.</span><span class="n">dataset</span>
+        <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span>
+            <span class="p">{</span><span class="s2">"kind"</span><span class="p">:</span> <span class="n">header</span><span class="o">.</span><span class="n">format</span><span class="p">,</span> <span class="s2">"path"</span><span class="p">:</span> <span class="n">header</span><span class="o">.</span><span class="n">root</span><span class="p">},</span>
+            <span class="n">header</span><span class="o">.</span><span class="n">path</span><span class="p">,</span>
+            <span class="n">handle</span><span class="p">,</span>
+            <span class="n">ids</span><span class="p">,</span>
+            <span class="n">counts</span><span class="p">,</span>
+        <span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_DatasetFields</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Provide lazy properties for the fields of the frozen Dataset dataclass.</span>
+
+<span class="sd">    Dataset inherits these properties and caches discovered metadata in this process.</span>
+<span class="sd">    """</span>
+
+    <span class="n">_source</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">_metadata</span><span class="p">:</span> <span class="n">_DatasetMetadata</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">_lock</span><span class="p">:</span> <span class="n">LockType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_resolve</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_DatasetMetadata</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">NotImplementedError</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">backend</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Resolved backend configuration, discovering file-backed sources on demand."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span><span class="o">.</span><span class="n">backend</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">path</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Resolved and version-pinned path for a file-backed source."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span><span class="o">.</span><span class="n">path</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_catalog_handle</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_ShardCatalogHandle</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span><span class="o">.</span><span class="n">handle</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_ids</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span><span class="o">.</span><span class="n">ids</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_counts</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span><span class="o">.</span><span class="n">counts</span>
 
 
 <div class="viewcode-block" id="Dataset">
 <a class="viewcode-back" href="../../../api/datasets.html#zephon.io.Dataset">[docs]</a>
-<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">Dataset</span><span class="p">:</span>
+<span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">init</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Dataset</span><span class="p">(</span><span class="n">_DatasetFields</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Descriptor for a dataset with index and backend info.</span>
 
 <span class="sd">    Instances are created via ``from_path`` (file-backed) or ``from_dict``</span>
@@ -399,10 +471,10 @@
 
 <span class="sd">    - ``name``: a user-facing identifier used in mixtures</span>
 <span class="sd">    - ``backend``: opaque metadata that lets FetchOp build a reader later</span>
-<span class="sd">    - ``path``: original filesystem path if file-backed, otherwise ``None``</span>
+<span class="sd">    - ``path``: resolved dataset path if file-backed, otherwise ``None``</span>
 
 <span class="sd">    File-backed datasets also carry a few-KB handle to the node-local shard</span>
-<span class="sd">    catalog (set by ``from_path``); this is what travels in ctx, not</span>
+<span class="sd">    catalog after discovery; this is what travels in ctx, not</span>
 <span class="sd">    ``shard_meta``.</span>
 
 <span class="sd">    Shard counts are not stored as a mapping; read them via :meth:`ids` /</span>
@@ -418,48 +490,135 @@
 <span class="sd">    to an internal shard store owned by the FetchOp.</span>
 <span class="sd">    """</span>
 
+    <span class="c1"># field() leaves the inherited metadata properties in place while preserving</span>
+    <span class="c1"># the public dataclass layout, including equality, hash and dataclasses.replace.</span>
     <span class="n">name</span><span class="p">:</span> <span class="nb">str</span>
-    <span class="n">backend</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span>
-    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="c1"># Node-local shard-catalog handle (file-backed datasets only); set by</span>
-    <span class="c1"># from_path(), not a constructor argument.</span>
-    <span class="n">_catalog_handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span>
-        <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">init</span><span class="o">=</span><span class="kc">False</span>
-    <span class="p">)</span>
-    <span class="c1"># _ids/_counts are constructor-seeded discovery output, not a cache: at</span>
-    <span class="c1"># planning time the catalog doesn't exist yet (preflight builds it once per</span>
-    <span class="c1"># node, later), so they are the only copy the driver can read. Pickling</span>
-    <span class="c1"># drops them: by spawn time the catalog exists, and attach() maps pages</span>
-    <span class="c1"># shared node-wide where pickled arrays would be a private copy per worker</span>
-    <span class="c1"># (in-memory datasets re-derive from the shipped shards). Reads stay uncached.</span>
-    <span class="n">_ids</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-    <span class="n">_counts</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">backend</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="n">field</span><span class="p">()</span>
+    <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">()</span>
+    <span class="n">_catalog_handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">kw_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">_ids</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">_counts</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">compare</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="nb">repr</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_inmem_shards</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">InMemoryShard</span><span class="p">]:</span>
-        <span class="n">shards</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shards"</span><span class="p">)</span>
-        <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"kind"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"inmem"</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">shards</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">shards</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_resolve</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_DatasetMetadata</span><span class="p">:</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+        <span class="k">if</span> <span class="n">metadata</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
+                <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+                <span class="k">if</span> <span class="n">metadata</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="n">metadata</span> <span class="o">=</span> <span class="n">_discover</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_source</span><span class="p">)</span>
+                    <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_metadata"</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">metadata</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_source_path</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Return a location for routing without triggering discovery."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">path</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_needs_catalog_pin</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+        <span class="k">return</span> <span class="n">metadata</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="p">(</span>
+            <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">fingerprint</span> <span class="ow">is</span> <span class="kc">None</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_pin_catalog</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span><span class="p">,</span> <span class="n">directory</span><span class="p">:</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Attach the producing process's catalog locally before publishing its handle."""</span>
+        <span class="k">assert</span> <span class="n">handle</span><span class="o">.</span><span class="n">fingerprint</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
+            <span class="n">current</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+            <span class="k">if</span> <span class="n">current</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">current</span><span class="o">.</span><span class="n">handle</span> <span class="ow">is</span> <span class="kc">None</span>
+                <span class="ow">or</span> <span class="n">current</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">dataset</span> <span class="o">!=</span> <span class="n">handle</span><span class="o">.</span><span class="n">dataset</span>
+                <span class="ow">or</span> <span class="n">current</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">fingerprint</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="n">handle</span><span class="o">.</span><span class="n">fingerprint</span><span class="p">)</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Dataset </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> changed during catalog discovery."</span>
+                <span class="p">)</span>
+            <span class="n">catalog</span> <span class="o">=</span> <span class="n">handle</span><span class="o">.</span><span class="n">attach_locally</span><span class="p">(</span><span class="n">directory</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">catalog</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Discovery finished for </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2">, but its catalog "</span>
+                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">handle</span><span class="o">.</span><span class="n">fingerprint</span><span class="si">}</span><span class="s2"> could not be opened in </span><span class="si">{</span><span class="n">directory</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="k">if</span> <span class="n">current</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="p">(</span>
+                    <span class="n">current</span><span class="o">.</span><span class="n">ids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="ow">and</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">current</span><span class="o">.</span><span class="n">ids</span><span class="p">,</span> <span class="n">catalog</span><span class="o">.</span><span class="n">ids</span><span class="p">())</span>
+                <span class="p">)</span>
+                <span class="ow">or</span> <span class="p">(</span>
+                    <span class="n">current</span><span class="o">.</span><span class="n">counts</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+                    <span class="ow">and</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">current</span><span class="o">.</span><span class="n">counts</span><span class="p">,</span> <span class="n">catalog</span><span class="o">.</span><span class="n">num_rows</span><span class="p">())</span>
+                <span class="p">)</span>
+            <span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Dataset </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2"> changed during catalog discovery. "</span>
+                    <span class="s2">"The catalog's shard IDs or row counts differ from the cached metadata."</span>
+                <span class="p">)</span>
+            <span class="c1"># Counts come from the same pinned catalog as the process that finalized it.</span>
+            <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_metadata"</span><span class="p">,</span> <span class="n">_DatasetMetadata</span><span class="o">.</span><span class="n">from_catalog</span><span class="p">(</span><span class="n">handle</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__repr__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+        <span class="k">if</span> <span class="n">metadata</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">path</span> <span class="o">=</span> <span class="n">metadata</span><span class="o">.</span><span class="n">path</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">path</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="sa">f</span><span class="s2">"Dataset(name=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2">, path=</span><span class="si">{</span><span class="n">path</span><span class="si">!r}</span><span class="s2">)"</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
+        <span class="n">backend</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">],</span>
+        <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">_ids</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">_counts</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">_catalog_handle</span><span class="p">:</span> <span class="n">_ShardCatalogHandle</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="c1"># dataclasses.replace supplies the handle with the other fields. Only</span>
+        <span class="c1"># copies of the same file-backed source can share its catalog.</span>
+        <span class="k">if</span> <span class="n">_catalog_handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">header</span> <span class="o">=</span> <span class="n">_catalog_handle</span><span class="o">.</span><span class="n">dataset</span>
+            <span class="k">if</span> <span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">format</span><span class="p">,</span> <span class="n">header</span><span class="o">.</span><span class="n">root</span><span class="p">,</span> <span class="n">header</span><span class="o">.</span><span class="n">path</span><span class="p">)</span> <span class="o">!=</span> <span class="p">(</span>
+                <span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"kind"</span><span class="p">),</span>
+                <span class="n">backend</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"path"</span><span class="p">),</span>
+                <span class="n">path</span><span class="p">,</span>
+            <span class="p">):</span>
+                <span class="n">_catalog_handle</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">elif</span> <span class="n">header</span><span class="o">.</span><span class="n">name</span> <span class="o">!=</span> <span class="n">name</span><span class="p">:</span>
+                <span class="n">_catalog_handle</span> <span class="o">=</span> <span class="n">replace</span><span class="p">(</span>
+                    <span class="n">_catalog_handle</span><span class="p">,</span> <span class="n">dataset</span><span class="o">=</span><span class="n">replace</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">)</span>
+                <span class="p">)</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"name"</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_lock"</span><span class="p">,</span> <span class="n">new_discovery_lock</span><span class="p">())</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span>
+            <span class="bp">self</span><span class="p">,</span>
+            <span class="s2">"_metadata"</span><span class="p">,</span>
+            <span class="n">_DatasetMetadata</span><span class="p">(</span><span class="n">backend</span><span class="p">,</span> <span class="n">path</span><span class="p">,</span> <span class="n">_catalog_handle</span><span class="p">,</span> <span class="n">_ids</span><span class="p">,</span> <span class="n">_counts</span><span class="p">),</span>
+        <span class="p">)</span>
 
 <div class="viewcode-block" id="Dataset.ids">
 <a class="viewcode-back" href="../../../api/datasets.html#zephon.io.Dataset.ids">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">ids</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return the sorted shard ids as an ``int64`` array."""</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ids</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span><span class="o">.</span><span class="n">attach</span><span class="p">()</span><span class="o">.</span><span class="n">ids</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">_inmem_ids_counts</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_inmem_shards</span><span class="p">())[</span><span class="mi">0</span><span class="p">]</span></div>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">metadata</span><span class="o">.</span><span class="n">ids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">metadata</span><span class="o">.</span><span class="n">ids</span>
+        <span class="k">if</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">ensure_attached</span><span class="p">()</span><span class="o">.</span><span class="n">ids</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">_inmem_ids_counts</span><span class="p">(</span><span class="n">metadata</span><span class="o">.</span><span class="n">inmem_shards</span><span class="p">())[</span><span class="mi">0</span><span class="p">]</span></div>
 
 
 <div class="viewcode-block" id="Dataset.counts">
 <a class="viewcode-back" href="../../../api/datasets.html#zephon.io.Dataset.counts">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">counts</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Return per-shard sample counts (``int64``), aligned with :meth:`ids`."""</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_counts</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_counts</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span><span class="o">.</span><span class="n">attach</span><span class="p">()</span><span class="o">.</span><span class="n">num_rows</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">_inmem_ids_counts</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_inmem_shards</span><span class="p">())[</span><span class="mi">1</span><span class="p">]</span></div>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">metadata</span><span class="o">.</span><span class="n">counts</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">metadata</span><span class="o">.</span><span class="n">counts</span>
+        <span class="k">if</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">ensure_attached</span><span class="p">()</span><span class="o">.</span><span class="n">num_rows</span><span class="p">()</span>
+        <span class="k">return</span> <span class="n">_inmem_ids_counts</span><span class="p">(</span><span class="n">metadata</span><span class="o">.</span><span class="n">inmem_shards</span><span class="p">())[</span><span class="mi">1</span><span class="p">]</span></div>
 
 
 <div class="viewcode-block" id="Dataset.raw_bytes">
@@ -470,9 +629,10 @@
 <span class="sd">        File-backed datasets read the catalog's on-disk shard sizes; in-memory</span>
 <span class="sd">        shards size their resident payloads lazily (:attr:`InMemoryShard.raw_bytes`).</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span><span class="o">.</span><span class="n">ensure_attached</span><span class="p">()</span><span class="o">.</span><span class="n">raw_bytes</span><span class="p">()</span>
-        <span class="n">shards</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_inmem_shards</span><span class="p">()</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolve</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span><span class="o">.</span><span class="n">ensure_attached</span><span class="p">()</span><span class="o">.</span><span class="n">raw_bytes</span><span class="p">()</span>
+        <span class="n">shards</span> <span class="o">=</span> <span class="n">metadata</span><span class="o">.</span><span class="n">inmem_shards</span><span class="p">()</span>
         <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">shards</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">.</span><span class="n">raw_bytes</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">shards</span><span class="p">)],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">)</span></div>
 
 
@@ -501,13 +661,32 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">total</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">]:</span>
-        <span class="c1"># Counts never travel — see the _ids/_counts field comment.</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_metadata</span>
+        <span class="k">if</span> <span class="n">metadata</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="p">,</span> <span class="s2">"_source"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span><span class="p">}</span>
+        <span class="c1"># Workers recover IDs and counts from the catalog or the in-memory shards.</span>
         <span class="k">return</span> <span class="p">{</span>
             <span class="s2">"name"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">name</span><span class="p">,</span>
-            <span class="s2">"backend"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">backend</span><span class="p">,</span>
-            <span class="s2">"path"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">path</span><span class="p">,</span>
-            <span class="s2">"_catalog_handle"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_catalog_handle</span><span class="p">,</span>
+            <span class="s2">"backend"</span><span class="p">:</span> <span class="n">metadata</span><span class="o">.</span><span class="n">backend</span><span class="p">,</span>
+            <span class="s2">"path"</span><span class="p">:</span> <span class="n">metadata</span><span class="o">.</span><span class="n">path</span><span class="p">,</span>
+            <span class="s2">"_catalog_handle"</span><span class="p">:</span> <span class="n">metadata</span><span class="o">.</span><span class="n">handle</span><span class="p">,</span>
         <span class="p">}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Rebuild the descriptor without performing discovery."""</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"name"</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"name"</span><span class="p">])</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_lock"</span><span class="p">,</span> <span class="n">new_discovery_lock</span><span class="p">())</span>
+        <span class="k">if</span> <span class="s2">"_source"</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="c1"># Undiscovered file-backed dataset: keep (path, format) for first access.</span>
+            <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_source"</span><span class="p">,</span> <span class="n">state</span><span class="p">[</span><span class="s2">"_source"</span><span class="p">])</span>
+            <span class="k">return</span>
+
+        <span class="c1"># Resolved dataset: the handle locates a file-backed catalog, or the</span>
+        <span class="c1"># in-memory backend carries the shards themselves.</span>
+        <span class="n">metadata</span> <span class="o">=</span> <span class="n">_DatasetMetadata</span><span class="p">(</span>
+            <span class="n">state</span><span class="p">[</span><span class="s2">"backend"</span><span class="p">],</span> <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"path"</span><span class="p">),</span> <span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"_catalog_handle"</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_metadata"</span><span class="p">,</span> <span class="n">metadata</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__deepcopy__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">memo</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="s2">"Dataset"</span><span class="p">:</span>
         <span class="c1"># Share, don't copy: a base-WorkSource deepcopy-clone must not duplicate</span>
@@ -521,11 +700,13 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">from_path</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">fmt</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Dataset"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Construct a file-backed dataset descriptor.</span>
 
-<span class="sd">        Performs a *count-only* discovery: it obtains ``shard_id`` + ``num_rows``</span>
-<span class="sd">        as small numpy arrays (the work source's input) without materializing the</span>
-<span class="sd">        per-shard ``shard_meta`` graph. The full columnar catalog is built once</span>
-<span class="sd">        per node later, by the Engine's ``finalize()`` (or lazily by the store</span>
-<span class="sd">        builder for Engine-less use).</span>
+<span class="sd">        Store the location without reading it. Pipeline startup (or the first</span>
+<span class="sd">        explicit metadata access, including len(dataset)) resolves and pins the</span>
+<span class="sd">        source. Missing paths and invalid formats are reported at that point.</span>
+
+<span class="sd">        Discovery retains only the shard IDs and row counts the work source needs</span>
+<span class="sd">        for planning. The engine builds the full shard catalog once per node, or</span>
+<span class="sd">        the store builder finalizes it on demand when used without an engine.</span>
 
 <span class="sd">        Args:</span>
 <span class="sd">            name: Logical dataset name used in mixtures and debugging.</span>
@@ -562,59 +743,15 @@
 <span class="sd">          resolved commit, source and config.</span>
 
 <span class="sd">        Returns:</span>
-<span class="sd">            Dataset: a descriptor populated with shard counts and a catalog</span>
-<span class="sd">            handle for later IO.</span>
+<span class="sd">            Dataset: a descriptor for later discovery.</span>
 
-<span class="sd">        Raises:</span>
-<span class="sd">            FileNotFoundError: if ``path`` does not exist.</span>
-<span class="sd">            ValueError: if ``path`` is not a directory or format unsupported.</span>
+<span class="sd">        Discovery raises FileNotFoundError for a missing path and ValueError for</span>
+<span class="sd">        an invalid dataset directory or unsupported format.</span>
 <span class="sd">        """</span>
-        <span class="n">url</span> <span class="o">=</span> <span class="n">urllib</span><span class="o">.</span><span class="n">parse</span><span class="o">.</span><span class="n">urlparse</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-        <span class="n">is_remote</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">url</span><span class="o">.</span><span class="n">scheme</span><span class="p">)</span>
-
-        <span class="n">root_path</span><span class="p">:</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">is_remote</span><span class="p">:</span>
-            <span class="n">root_path</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">root_path</span><span class="o">.</span><span class="n">exists</span><span class="p">():</span>
-                <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Dataset path does not exist: </span><span class="si">{</span><span class="n">root_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-            <span class="c1"># A Lance manifest is the one file that names a dataset root: it</span>
-            <span class="c1"># pins a version.</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">root_path</span><span class="o">.</span><span class="n">is_dir</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_is_lance_manifest</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">root_path</span><span class="p">)):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Dataset path must be a directory: </span><span class="si">{</span><span class="n">root_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-            <span class="n">root_path</span> <span class="o">=</span> <span class="n">root_path</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
-            <span class="n">root_str</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">root_path</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">root_str</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span> <span class="ow">or</span> <span class="n">path</span>
-
-        <span class="n">storage</span> <span class="o">=</span> <span class="n">_RouterStorageBackend</span><span class="p">()</span>
-        <span class="n">root_str</span> <span class="o">=</span> <span class="n">storage</span><span class="o">.</span><span class="n">canonical_root</span><span class="p">(</span><span class="n">root_str</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="n">fmt</span><span class="p">)</span>
-        <span class="n">kind</span> <span class="o">=</span> <span class="n">fmt</span>
-        <span class="k">if</span> <span class="n">kind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">kind</span> <span class="o">=</span> <span class="n">_auto_detect_format</span><span class="p">(</span><span class="n">storage</span><span class="p">,</span> <span class="n">root_str</span><span class="p">,</span> <span class="n">root_path</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">kind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unsupported dataset format at path: </span><span class="si">{</span><span class="n">root_str</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-
-        <span class="n">_ensure_builtin_formats</span><span class="p">(</span><span class="n">required</span><span class="o">=</span><span class="p">{</span><span class="n">kind</span><span class="p">})</span>
-        <span class="n">handler</span> <span class="o">=</span> <span class="n">_get_format</span><span class="p">(</span><span class="n">kind</span><span class="p">)</span>
-        <span class="n">root_str</span> <span class="o">=</span> <span class="n">handler</span><span class="o">.</span><span class="n">resolve_root</span><span class="p">(</span><span class="n">root_str</span><span class="p">,</span> <span class="n">storage</span><span class="p">)</span>
-        <span class="n">ids</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">_discover_counts</span><span class="p">(</span><span class="n">handler</span><span class="p">,</span> <span class="n">root_str</span><span class="p">,</span> <span class="n">storage</span><span class="p">)</span>
-        <span class="c1"># ids()/counts() hand these arrays out shared (the work-source cursor</span>
-        <span class="c1"># gathers from them in place); freeze them so an in-place edit fails loud.</span>
-        <span class="n">ids</span><span class="o">.</span><span class="n">setflags</span><span class="p">(</span><span class="n">write</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-        <span class="n">counts</span><span class="o">.</span><span class="n">setflags</span><span class="p">(</span><span class="n">write</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-
-        <span class="n">backend</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"kind"</span><span class="p">:</span> <span class="n">kind</span><span class="p">,</span> <span class="s2">"path"</span><span class="p">:</span> <span class="n">root_str</span><span class="p">}</span>
-        <span class="n">header</span> <span class="o">=</span> <span class="n">_DatasetHeader</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">root</span><span class="o">=</span><span class="n">root_str</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="n">kind</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="n">root_str</span><span class="p">)</span>
-        <span class="n">handle</span> <span class="o">=</span> <span class="n">_ShardCatalogHandle</span><span class="p">(</span><span class="n">dataset</span><span class="o">=</span><span class="n">header</span><span class="p">)</span>
-        <span class="n">dataset</span> <span class="o">=</span> <span class="bp">cls</span><span class="p">(</span>
-            <span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span>
-            <span class="n">backend</span><span class="o">=</span><span class="n">backend</span><span class="p">,</span>
-            <span class="n">path</span><span class="o">=</span><span class="n">root_str</span><span class="p">,</span>
-            <span class="n">_ids</span><span class="o">=</span><span class="n">ids</span><span class="p">,</span>
-            <span class="n">_counts</span><span class="o">=</span><span class="n">counts</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="c1"># Non-init private field: set on the frozen instance post-construction.</span>
-        <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="s2">"_catalog_handle"</span><span class="p">,</span> <span class="n">handle</span><span class="p">)</span>
+        <span class="c1"># Anchor relative paths at construction so changing directory preserves the source.</span>
+        <span class="n">source</span> <span class="o">=</span> <span class="n">path</span> <span class="k">if</span> <span class="s2">"://"</span> <span class="ow">in</span> <span class="n">path</span> <span class="k">else</span> <span class="nb">str</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">absolute</span><span class="p">())</span>
+        <span class="n">dataset</span> <span class="o">=</span> <span class="nb">object</span><span class="o">.</span><span class="fm">__new__</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span>
+        <span class="n">dataset</span><span class="o">.</span><span class="n">__setstate__</span><span class="p">({</span><span class="s2">"name"</span><span class="p">:</span> <span class="n">name</span><span class="p">,</span> <span class="s2">"_source"</span><span class="p">:</span> <span class="p">(</span><span class="n">source</span><span class="p">,</span> <span class="n">fmt</span><span class="p">)})</span>
         <span class="k">return</span> <span class="n">dataset</span></div>
 
 
@@ -629,6 +766,46 @@
         <span class="k">return</span> <span class="bp">cls</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="n">backend</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">_ids</span><span class="o">=</span><span class="n">ids</span><span class="p">,</span> <span class="n">_counts</span><span class="o">=</span><span class="n">counts</span><span class="p">)</span></div>
 </div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_discover</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fmt</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_DatasetMetadata</span><span class="p">:</span>
+    <span class="n">url</span> <span class="o">=</span> <span class="n">urllib</span><span class="o">.</span><span class="n">parse</span><span class="o">.</span><span class="n">urlparse</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+    <span class="n">is_remote</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span><span class="n">url</span><span class="o">.</span><span class="n">scheme</span><span class="p">)</span>
+
+    <span class="n">root_path</span><span class="p">:</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">is_remote</span><span class="p">:</span>
+        <span class="n">root_path</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">root_path</span><span class="o">.</span><span class="n">exists</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="ne">FileNotFoundError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Dataset path does not exist: </span><span class="si">{</span><span class="n">root_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="c1"># A Lance manifest is the one file that names a dataset root: it</span>
+        <span class="c1"># pins a version.</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">root_path</span><span class="o">.</span><span class="n">is_dir</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_is_lance_manifest</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">root_path</span><span class="p">)):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Dataset path must be a directory: </span><span class="si">{</span><span class="n">root_path</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+        <span class="n">root_path</span> <span class="o">=</span> <span class="n">root_path</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span>
+        <span class="n">root_str</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">root_path</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">root_str</span> <span class="o">=</span> <span class="n">path</span><span class="o">.</span><span class="n">rstrip</span><span class="p">(</span><span class="s2">"/"</span><span class="p">)</span> <span class="ow">or</span> <span class="n">path</span>
+
+    <span class="n">storage</span> <span class="o">=</span> <span class="n">_RouterStorageBackend</span><span class="p">()</span>
+    <span class="n">root_str</span> <span class="o">=</span> <span class="n">storage</span><span class="o">.</span><span class="n">canonical_root</span><span class="p">(</span><span class="n">root_str</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="n">fmt</span><span class="p">)</span>
+    <span class="n">kind</span> <span class="o">=</span> <span class="n">fmt</span>
+    <span class="k">if</span> <span class="n">kind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">kind</span> <span class="o">=</span> <span class="n">_auto_detect_format</span><span class="p">(</span><span class="n">storage</span><span class="p">,</span> <span class="n">root_str</span><span class="p">,</span> <span class="n">root_path</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">kind</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Unsupported dataset format at path: </span><span class="si">{</span><span class="n">root_str</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+    <span class="n">_ensure_builtin_formats</span><span class="p">(</span><span class="n">required</span><span class="o">=</span><span class="p">{</span><span class="n">kind</span><span class="p">})</span>
+    <span class="n">handler</span> <span class="o">=</span> <span class="n">_get_format</span><span class="p">(</span><span class="n">kind</span><span class="p">)</span>
+    <span class="n">root_str</span> <span class="o">=</span> <span class="n">handler</span><span class="o">.</span><span class="n">resolve_root</span><span class="p">(</span><span class="n">root_str</span><span class="p">,</span> <span class="n">storage</span><span class="p">)</span>
+    <span class="n">ids</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">_discover_counts</span><span class="p">(</span><span class="n">handler</span><span class="p">,</span> <span class="n">root_str</span><span class="p">,</span> <span class="n">storage</span><span class="p">)</span>
+    <span class="c1"># ids()/counts() hand these arrays out shared (the work-source cursor</span>
+    <span class="c1"># gathers from them in place); freeze them so an in-place edit fails loud.</span>
+    <span class="n">ids</span><span class="o">.</span><span class="n">setflags</span><span class="p">(</span><span class="n">write</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">counts</span><span class="o">.</span><span class="n">setflags</span><span class="p">(</span><span class="n">write</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+
+    <span class="n">header</span> <span class="o">=</span> <span class="n">_DatasetHeader</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">root</span><span class="o">=</span><span class="n">root_str</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="n">kind</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="n">root_str</span><span class="p">)</span>
+    <span class="n">handle</span> <span class="o">=</span> <span class="n">_ShardCatalogHandle</span><span class="p">(</span><span class="n">dataset</span><span class="o">=</span><span class="n">header</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_DatasetMetadata</span><span class="o">.</span><span class="n">from_catalog</span><span class="p">(</span><span class="n">handle</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span> <span class="n">counts</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_inmem_ids_counts</span><span class="p">(</span>

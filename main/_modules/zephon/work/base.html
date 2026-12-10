@@ -740,6 +740,11 @@
 <span class="w">        </span><span class="sd">"""Whether :meth:`prime` must run before this source produces chunks."""</span>
         <span class="k">return</span> <span class="kc">False</span>
 
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_priming_may_start_workers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Custom priming implementations may use the supplied multiprocessing context."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">requires_token_priming</span>
+
 <div class="viewcode-block" id="WorkSource.prime">
 <a class="viewcode-back" href="../../../api/worksources.html#zephon.work.WorkSource.prime">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">prime</span><span class="p">(</span>

@@ -597,6 +597,16 @@ full <code class="docutils literal notranslate"><span class="pre">bytes</span></
 format or shape.</p>
 <p>These options apply to worker outputs. The final queue
 to the training process (MTP) is configured separately.</p>
+<section id="overlapping-model-construction-and-pipeline-setup">
+<h3>Overlapping model construction and pipeline setup<a class="headerlink" href="#overlapping-model-construction-and-pipeline-setup" title="Link to this heading">¶</a></h3>
+<p>With <code class="docutils literal notranslate"><span class="pre">mtp_mode=True</span></code>, you can call <code class="docutils literal notranslate"><span class="pre">pipeline.start()</span></code> before building your model.
+Zephon can then start its workers and prefetch batches while the trainer builds
+the model. If you are resuming training, restore the checkpoint before calling
+<code class="docutils literal notranslate"><span class="pre">start()</span></code>.</p>
+<p>Iterate over the pipeline as usual when the model is ready. If you skip
+<code class="docutils literal notranslate"><span class="pre">start()</span></code>, iteration starts the pipeline automatically. If you start it and
+exit before training, call <code class="docutils literal notranslate"><span class="pre">pipeline.close()</span></code> to release the workers.</p>
+</section>
 </section>
 </section>
 
@@ -656,7 +666,10 @@ to the training process (MTP) is configured separately.</p>
           <div class="toc-tree">
             <ul>
 <li><a class="reference internal" href="#">Inspecting and tuning pipelines</a><ul>
-<li><a class="reference internal" href="#process-payload-memory">Process payload memory</a></li>
+<li><a class="reference internal" href="#process-payload-memory">Process payload memory</a><ul>
+<li><a class="reference internal" href="#overlapping-model-construction-and-pipeline-setup">Overlapping model construction and pipeline setup</a></li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>

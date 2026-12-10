@@ -349,7 +349,6 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">bisect</span><span class="w"> </span><span class="kn">import</span> <span class="n">bisect_right</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Mapping</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">NamedTuple</span><span class="p">,</span> <span class="n">Protocol</span>
@@ -371,9 +370,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.work.token_estimation</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenEstimation</span>
 
 <span class="n">_logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
-
-<span class="c1"># Module-level, so sources stay picklable: binding is rare and cheap to serialize.</span>
-<span class="n">_BIND_LOCK</span> <span class="o">=</span> <span class="n">threading</span><span class="o">.</span><span class="n">Lock</span><span class="p">()</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_TokenRound</span><span class="p">(</span><span class="n">NamedTuple</span><span class="p">):</span>
@@ -781,10 +777,11 @@
             <span class="s2">"chunk_size"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">chunk_size</span><span class="p">,</span>
             <span class="s2">"canonical_replicas"</span><span class="p">:</span> <span class="n">canonical_replicas</span><span class="p">,</span>
         <span class="p">}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="c1"># Engines may bind one source concurrently: the first binding compiles,</span>
         <span class="c1"># validates and then publishes rounds and layout together; any other</span>
         <span class="c1"># layout is rejected.</span>
-        <span class="k">with</span> <span class="n">_BIND_LOCK</span><span class="p">:</span>
+        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_init_lock</span><span class="p">:</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compiled_for</span> <span class="o">!=</span> <span class="n">layout</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
@@ -1023,6 +1020,7 @@
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">total_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""``float("inf")`` when unbounded; otherwise undefined for a schedule."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_repeat_covers_remaining_schedule</span><span class="p">():</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"total_samples is unavailable for a scheduled work source: its "</span>

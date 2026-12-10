@@ -522,7 +522,7 @@ Configure <code class="docutils literal notranslate"><span class="pre">limit_byt
 
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.io.Dataset">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">Dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">backend</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">_ids</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">_counts</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/io/dataset.html#Dataset"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.io.Dataset" title="Link to this definition">¶</a></dt>
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">Dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">backend</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">_ids</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">_counts</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">_catalog_handle</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/io/dataset.html#Dataset"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.io.Dataset" title="Link to this definition">¶</a></dt>
 <dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
 <p>Descriptor for a dataset with index and backend info.</p>
 <p>Instances are created via <code class="docutils literal notranslate"><span class="pre">from_path</span></code> (file-backed) or <code class="docutils literal notranslate"><span class="pre">from_dict</span></code>
@@ -530,10 +530,10 @@ Configure <code class="docutils literal notranslate"><span class="pre">limit_byt
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">name</span></code>: a user-facing identifier used in mixtures</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">backend</span></code>: opaque metadata that lets FetchOp build a reader later</p></li>
-<li><p><code class="docutils literal notranslate"><span class="pre">path</span></code>: original filesystem path if file-backed, otherwise <code class="docutils literal notranslate"><span class="pre">None</span></code></p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">path</span></code>: resolved dataset path if file-backed, otherwise <code class="docutils literal notranslate"><span class="pre">None</span></code></p></li>
 </ul>
 <p>File-backed datasets also carry a few-KB handle to the node-local shard
-catalog (set by <code class="docutils literal notranslate"><span class="pre">from_path</span></code>); this is what travels in ctx, not
+catalog after discovery; this is what travels in ctx, not
 <code class="docutils literal notranslate"><span class="pre">shard_meta</span></code>.</p>
 <p>Shard counts are not stored as a mapping; read them via <a class="reference internal" href="#zephon.io.Dataset.ids" title="zephon.io.Dataset.ids"><code class="xref py py-meth docutils literal notranslate"><span class="pre">ids()</span></code></a> /
 <a class="reference internal" href="#zephon.io.Dataset.counts" title="zephon.io.Dataset.counts"><code class="xref py py-meth docutils literal notranslate"><span class="pre">counts()</span></code></a> / <a class="reference internal" href="#zephon.io.Dataset.total" title="zephon.io.Dataset.total"><code class="xref py py-meth docutils literal notranslate"><span class="pre">total()</span></code></a> / <a class="reference internal" href="#zephon.io.Dataset.max_count" title="zephon.io.Dataset.max_count"><code class="xref py py-meth docutils literal notranslate"><span class="pre">max_count()</span></code></a> / <a class="reference internal" href="#zephon.io.Dataset.shard_count" title="zephon.io.Dataset.shard_count"><code class="xref py py-meth docutils literal notranslate"><span class="pre">shard_count()</span></code></a>.</p>
@@ -550,16 +550,6 @@ to an internal shard store owned by the FetchOp.</p>
 <dl class="py attribute">
 <dt class="sig sig-object py" id="zephon.io.Dataset.name">
 <span class="sig-name descname"><span class="pre">name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><a class="headerlink" href="#zephon.io.Dataset.name" title="Link to this definition">¶</a></dt>
-<dd></dd></dl>
-
-<dl class="py attribute">
-<dt class="sig sig-object py" id="zephon.io.Dataset.backend">
-<span class="sig-name descname"><span class="pre">backend</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><span class="pre">Mapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><span class="pre">object</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.io.Dataset.backend" title="Link to this definition">¶</a></dt>
-<dd></dd></dl>
-
-<dl class="py attribute">
-<dt class="sig sig-object py" id="zephon.io.Dataset.path">
-<span class="sig-name descname"><span class="pre">path</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#zephon.io.Dataset.path" title="Link to this definition">¶</a></dt>
 <dd></dd></dl>
 
 <dl class="py method">
@@ -634,11 +624,12 @@ shards size their resident payloads lazily (<a class="reference internal" href="
 <dt class="sig sig-object py" id="zephon.io.Dataset.from_path">
 <span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">from_path</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">path</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">fmt</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/io/dataset.html#Dataset.from_path"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.io.Dataset.from_path" title="Link to this definition">¶</a></dt>
 <dd><p>Construct a file-backed dataset descriptor.</p>
-<p>Performs a <em>count-only</em> discovery: it obtains <code class="docutils literal notranslate"><span class="pre">shard_id</span></code> + <code class="docutils literal notranslate"><span class="pre">num_rows</span></code>
-as small numpy arrays (the work source’s input) without materializing the
-per-shard <code class="docutils literal notranslate"><span class="pre">shard_meta</span></code> graph. The full columnar catalog is built once
-per node later, by the Engine’s <code class="docutils literal notranslate"><span class="pre">finalize()</span></code> (or lazily by the store
-builder for Engine-less use).</p>
+<p>Store the location without reading it. Pipeline startup (or the first
+explicit metadata access, including len(dataset)) resolves and pins the
+source. Missing paths and invalid formats are reported at that point.</p>
+<p>Discovery retains only the shard IDs and row counts the work source needs
+for planning. The engine builds the full shard catalog once per node, or
+the store builder finalizes it on demand when used without an engine.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -682,19 +673,14 @@ resolved commit, source and config.</p></li>
 </ul>
 <dl class="field-list simple">
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>a descriptor populated with shard counts and a catalog
-handle for later IO.</p>
+<dd class="field-odd"><p>a descriptor for later discovery.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p><a class="reference internal" href="#zephon.io.Dataset" title="zephon.io.Dataset"><em>Dataset</em></a></p>
 </dd>
-<dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#FileNotFoundError" title="(in Python v3.15)"><strong>FileNotFoundError</strong></a> – if <code class="docutils literal notranslate"><span class="pre">path</span></code> does not exist.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – if <code class="docutils literal notranslate"><span class="pre">path</span></code> is not a directory or format unsupported.</p></li>
-</ul>
-</dd>
 </dl>
+<p>Discovery raises FileNotFoundError for a missing path and ValueError for
+an invalid dataset directory or unsupported format.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -1177,8 +1163,6 @@ used for further reads.</p>
 </li>
 <li><a class="reference internal" href="#zephon.io.Dataset"><code class="docutils literal notranslate"><span class="pre">Dataset</span></code></a><ul>
 <li><a class="reference internal" href="#zephon.io.Dataset.name"><code class="docutils literal notranslate"><span class="pre">name</span></code></a></li>
-<li><a class="reference internal" href="#zephon.io.Dataset.backend"><code class="docutils literal notranslate"><span class="pre">backend</span></code></a></li>
-<li><a class="reference internal" href="#zephon.io.Dataset.path"><code class="docutils literal notranslate"><span class="pre">path</span></code></a></li>
 <li><a class="reference internal" href="#zephon.io.Dataset.ids"><code class="docutils literal notranslate"><span class="pre">ids()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.io.Dataset.counts"><code class="docutils literal notranslate"><span class="pre">counts()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.io.Dataset.raw_bytes"><code class="docutils literal notranslate"><span class="pre">raw_bytes()</span></code></a></li>

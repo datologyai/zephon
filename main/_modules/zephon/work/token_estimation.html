@@ -373,7 +373,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">random</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Collection</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ClassVar</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">get_args</span>
@@ -411,6 +411,13 @@
     <span class="n">TokenCountingSpec</span> <span class="k">as</span> <span class="n">_TokenCountingSpec</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.atomic</span><span class="w"> </span><span class="kn">import</span> <span class="n">atomic_write_bytes</span> <span class="k">as</span> <span class="n">_atomic_write_bytes</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.fork_safety</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">UnsafeForkError</span><span class="p">,</span>
+    <span class="n">protect_fork</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.startup_pool</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">StartupProcessPool</span> <span class="k">as</span> <span class="n">_StartupProcessPool</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.options</span><span class="w"> </span><span class="kn">import</span> <span class="n">StoreOptions</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.ops.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpContext</span><span class="p">,</span> <span class="n">StageInfo</span>
@@ -541,6 +548,23 @@
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">fallback_tokens_per_byte</span> <span class="o">&lt;=</span> <span class="mi">0</span>
         <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"fallback_tokens_per_byte must be finite and positive"</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_primer</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">dataset_names</span><span class="p">:</span> <span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span> <span class="o">|</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">],</span> <span class="n">Collection</span><span class="p">[</span><span class="nb">str</span><span class="p">]]:</span>
+<span class="w">        </span><span class="sd">"""Return the configured pins and the dataset names still needing measurement."""</span>
+        <span class="n">primer</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">primer</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">primer</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">):</span>
+            <span class="n">unknown</span> <span class="o">=</span> <span class="n">primer</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span> <span class="o">-</span> <span class="n">dataset_names</span>
+            <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"token_estimation.primer pins unknown datasets: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">}</span><span class="s2">. "</span>
+                    <span class="sa">f</span><span class="s2">"Known datasets: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">dataset_names</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="n">primer</span><span class="p">,</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">dataset_names</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">primer</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">primer</span> <span class="o">==</span> <span class="s2">"measure"</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">{},</span> <span class="n">dataset_names</span>
+        <span class="k">return</span> <span class="n">primer</span><span class="p">,</span> <span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
         <span class="c1"># std pickle (e.g. DataLoader spawn) cannot carry a lambda/closure</span>
@@ -1190,10 +1214,15 @@
     <span class="p">)</span>
     <span class="n">t_all</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">perf_counter</span><span class="p">()</span>
     <span class="n">out</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetMeasurement</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="n">ctx</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">mp</span><span class="o">.</span><span class="n">get_context</span><span class="p">(</span><span class="n">mp_context</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">mp_context</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
+        <span class="k">else</span> <span class="n">mp_context</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">get_context</span><span class="p">(</span><span class="s2">"spawn"</span><span class="p">)</span>
+    <span class="p">)</span>
     <span class="k">try</span><span class="p">:</span>
-        <span class="k">with</span> <span class="n">concurrent</span><span class="o">.</span><span class="n">futures</span><span class="o">.</span><span class="n">ProcessPoolExecutor</span><span class="p">(</span>
+        <span class="k">with</span> <span class="n">_StartupProcessPool</span><span class="p">(</span>
             <span class="n">max_workers</span><span class="o">=</span><span class="n">workers</span><span class="p">,</span>
-            <span class="n">mp_context</span><span class="o">=</span><span class="n">mp_context</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">get_context</span><span class="p">(</span><span class="s2">"spawn"</span><span class="p">),</span>
+            <span class="n">mp_context</span><span class="o">=</span><span class="n">ctx</span><span class="p">,</span>
             <span class="n">initializer</span><span class="o">=</span><span class="n">_init_prime_worker</span><span class="p">,</span>
             <span class="c1"># Cloudpickle hooks let callable/tokenizer fields survive spawn.</span>
             <span class="n">initargs</span><span class="o">=</span><span class="p">(</span>
@@ -1205,10 +1234,12 @@
                 <span class="n">pre_tokenize_replay</span><span class="p">,</span>
             <span class="p">),</span>
         <span class="p">)</span> <span class="k">as</span> <span class="n">pool</span><span class="p">:</span>
-            <span class="n">pending</span> <span class="o">=</span> <span class="p">{</span>
-                <span class="n">pool</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span><span class="n">_measure_in_worker</span><span class="p">,</span> <span class="n">dataset_id</span><span class="p">):</span> <span class="n">dataset</span><span class="o">.</span><span class="n">name</span>
-                <span class="k">for</span> <span class="n">dataset_id</span><span class="p">,</span> <span class="n">dataset</span> <span class="ow">in</span> <span class="n">order</span>
-            <span class="p">}</span>
+            <span class="c1"># A fork-context executor launches its workers on the first submit.</span>
+            <span class="k">with</span> <span class="n">protect_fork</span><span class="p">(</span><span class="n">ctx</span><span class="p">):</span>
+                <span class="n">pending</span> <span class="o">=</span> <span class="p">{</span>
+                    <span class="n">pool</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span><span class="n">_measure_in_worker</span><span class="p">,</span> <span class="n">dataset_id</span><span class="p">):</span> <span class="n">dataset</span><span class="o">.</span><span class="n">name</span>
+                    <span class="k">for</span> <span class="n">dataset_id</span><span class="p">,</span> <span class="n">dataset</span> <span class="ow">in</span> <span class="n">order</span>
+                <span class="p">}</span>
             <span class="k">for</span> <span class="n">fut</span> <span class="ow">in</span> <span class="n">concurrent</span><span class="o">.</span><span class="n">futures</span><span class="o">.</span><span class="n">as_completed</span><span class="p">(</span><span class="n">pending</span><span class="p">):</span>
                 <span class="n">name</span> <span class="o">=</span> <span class="n">pending</span><span class="p">[</span><span class="n">fut</span><span class="p">]</span>
                 <span class="k">try</span><span class="p">:</span>
@@ -1224,7 +1255,7 @@
                     <span class="n">out</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">_fallback</span><span class="p">(</span>
                         <span class="n">estimation</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"measurement crashed: </span><span class="si">{</span><span class="n">exc</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">retryable</span><span class="o">=</span><span class="kc">True</span>
                     <span class="p">)</span>
-    <span class="k">except</span> <span class="n">_FatalCountError</span><span class="p">:</span>
+    <span class="k">except</span> <span class="p">(</span><span class="n">_FatalCountError</span><span class="p">,</span> <span class="n">UnsafeForkError</span><span class="p">):</span>
         <span class="k">raise</span>
     <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>  <span class="c1"># noqa: BLE001 — priming is best-effort by contract</span>
         <span class="c1"># Parent-side pool failure, e.g. census inputs that defeat pickling at</span>
@@ -1374,28 +1405,16 @@
 <span class="sd">    calibration payload; an unreplayable-op marker rejects measurement outright</span>
 <span class="sd">    (pins and ``measure=`` still work).</span>
 <span class="sd">    """</span>
-    <span class="n">by_name</span> <span class="o">=</span> <span class="p">{</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">ds</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="n">datasets</span> <span class="k">if</span> <span class="n">ds</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">dataset_ids</span><span class="p">}</span>
+    <span class="n">pinned</span><span class="p">,</span> <span class="n">to_measure</span> <span class="o">=</span> <span class="n">estimation</span><span class="o">.</span><span class="n">_resolve_primer</span><span class="p">(</span><span class="n">dataset_ids</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">pinned</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span><span class="n">dataset_ids</span><span class="p">,</span> <span class="n">TokenRatio</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">pinned</span><span class="p">),</span> <span class="s2">"pinned"</span><span class="p">))</span>
 
-    <span class="n">ratios</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">TokenRatio</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="n">pinned</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">estimation</span><span class="o">.</span><span class="n">primer</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">):</span>
-        <span class="n">unknown</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">estimation</span><span class="o">.</span><span class="n">primer</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="n">dataset_ids</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"token_estimation.primer pins unknown datasets: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">}</span><span class="s2">. "</span>
-                <span class="sa">f</span><span class="s2">"Known datasets: </span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">dataset_ids</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="n">pinned</span> <span class="o">=</span> <span class="n">estimation</span><span class="o">.</span><span class="n">primer</span>
-    <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">estimation</span><span class="o">.</span><span class="n">primer</span><span class="p">,</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">)):</span>
-        <span class="n">ratio</span> <span class="o">=</span> <span class="n">TokenRatio</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">estimation</span><span class="o">.</span><span class="n">primer</span><span class="p">),</span> <span class="s2">"pinned"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="nb">dict</span><span class="o">.</span><span class="n">fromkeys</span><span class="p">(</span><span class="n">dataset_ids</span><span class="p">,</span> <span class="n">ratio</span><span class="p">)</span>
-
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">pinned</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-        <span class="n">ratios</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">TokenRatio</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="s2">"pinned"</span><span class="p">)</span>
-
-    <span class="n">to_measure</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">dataset_ids</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">ratios</span><span class="p">]</span>
+    <span class="n">ratios</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">TokenRatio</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="s2">"pinned"</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">pinned</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+    <span class="p">}</span>
     <span class="n">fallback_reasons</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">if</span> <span class="n">to_measure</span><span class="p">:</span>
+        <span class="n">by_name</span> <span class="o">=</span> <span class="p">{</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">ds</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="n">datasets</span> <span class="k">if</span> <span class="n">ds</span><span class="o">.</span><span class="n">name</span> <span class="ow">in</span> <span class="n">dataset_ids</span><span class="p">}</span>
         <span class="n">store_options</span> <span class="o">=</span> <span class="n">StoreOptions</span><span class="o">.</span><span class="n">from_any</span><span class="p">(</span><span class="n">io_options</span><span class="p">)</span>
         <span class="n">_set_catalog_dir</span><span class="p">(</span><span class="n">store_options</span><span class="p">)</span>
 

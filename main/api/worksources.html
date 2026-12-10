@@ -871,8 +871,8 @@ with the same id that already identifies their dataset in SampleIds.</p>
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">datasets_by_id</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><span class="pre">Mapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="datasets.html#zephon.io.Dataset" title="zephon.io.dataset.Dataset"><span class="pre">Dataset</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.work.ScheduledMixtureWorkSource.datasets_by_id" title="Link to this definition">¶</a></dt>
 <dd><p>Mapping of dataset_id to its Dataset descriptor.</p>
 <p>The engine forwards this mapping to FetchOp so it can construct a
-dataset-aware shard store internally. The descriptors themselves do not
-perform IO.</p>
+dataset-aware shard store internally. Reading this mapping does not
+trigger dataset discovery.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -1051,8 +1051,8 @@ with the same id that already identifies their dataset in SampleIds.</p>
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">datasets_by_id</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><span class="pre">Mapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="datasets.html#zephon.io.Dataset" title="zephon.io.dataset.Dataset"><span class="pre">Dataset</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#zephon.work.StaticMixtureWorkSource.datasets_by_id" title="Link to this definition">¶</a></dt>
 <dd><p>Mapping of dataset_id to its Dataset descriptor.</p>
 <p>The engine forwards this mapping to FetchOp so it can construct a
-dataset-aware shard store internally. The descriptors themselves do not
-perform IO.</p>
+dataset-aware shard store internally. Reading this mapping does not
+trigger dataset discovery.</p>
 </dd></dl>
 
 <dl class="py method">

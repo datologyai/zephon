@@ -348,6 +348,8 @@
 <span class="sd">"""User-facing pipeline wrapper that layers ergonomics atop core planning."""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_importlib_util</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">multiprocessing</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">mp</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
@@ -367,6 +369,7 @@
     <span class="n">overload</span><span class="p">,</span>
 <span class="p">)</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal</span><span class="w"> </span><span class="kn">import</span> <span class="n">mtp</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.branching</span><span class="w"> </span><span class="kn">import</span> <span class="n">Router</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.checkpoint._aggregation</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">aggregate_checkpoint</span><span class="p">,</span>
@@ -376,6 +379,8 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.engine</span><span class="w"> </span><span class="kn">import</span> <span class="n">Engine</span><span class="p">,</span> <span class="n">get_torch_worker_info</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.functional_op</span><span class="w"> </span><span class="kn">import</span> <span class="n">_is_user_op</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">Graph</span><span class="p">,</span> <span class="n">Merge</span><span class="p">,</span> <span class="n">Node</span><span class="p">,</span> <span class="n">Plan</span><span class="p">,</span> <span class="n">Split</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">set_catalog_dir</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.stores.multi</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_cloud_catalogs_for_fork</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.batch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Batch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.ensure_mixture</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnsureMixture</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchOp</span>
@@ -395,6 +400,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.stream</span><span class="w"> </span><span class="kn">import</span> <span class="n">EngineSample</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">buffered_iterable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.fork_safety</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_obstore_before_fork</span><span class="p">,</span> <span class="n">uses_fork</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.gc_freeze</span><span class="w"> </span><span class="kn">import</span> <span class="n">GCFreeze</span><span class="p">,</span> <span class="n">resolve_gc_freeze</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.torch_compat</span><span class="w"> </span><span class="kn">import</span> <span class="n">detect_loader_kind</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.options</span><span class="w"> </span><span class="kn">import</span> <span class="n">StoreOptions</span>
@@ -522,6 +528,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span> <span class="o">=</span> <span class="n">sd</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"engine"</span><span class="p">)</span>
 
 
+<span class="n">_StartupEntry</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"iteration"</span><span class="p">,</span> <span class="s2">"checkpoint"</span><span class="p">,</span> <span class="s2">"torch_dataset"</span><span class="p">]</span>
+
+
 <span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Fluent builder that compiles user ops into an executable pipeline."""</span>
 
@@ -531,7 +540,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span><span class="p">:</span> <span class="n">Plan</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_runtime_spec</span><span class="p">:</span> <span class="n">RuntimeSpec</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="p">:</span> <span class="n">Engine</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">:</span> <span class="n">Any</span> <span class="o">=</span> <span class="kc">None</span>  <span class="c1"># MTPPipeline handle (lazy import)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">:</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_last_state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -1460,6 +1469,7 @@
 <span class="sd">                payloads between processes or hosts (process and remote</span>
 <span class="sd">                stages) measure.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_configurable</span><span class="p">()</span>
         <span class="n">mode</span> <span class="o">=</span> <span class="n">ExecutionTrackingMode</span><span class="o">.</span><span class="n">from_value</span><span class="p">(</span><span class="n">tracking</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">execution_tracking</span> <span class="o">=</span> <span class="n">mode</span>
         <span class="k">if</span> <span class="n">measure_bytes</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -1496,6 +1506,7 @@
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.options">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">hints</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
         <span class="c1"># TODO(MaxiBoether): Support in addition to dict options just typed options using dataclasses.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_configurable</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">old</span><span class="p">,</span> <span class="n">new</span> <span class="ow">in</span> <span class="p">(</span>
             <span class="p">(</span><span class="s2">"shm_min_size"</span><span class="p">,</span> <span class="s2">"shm_min_item_bytes"</span><span class="p">),</span>
             <span class="p">(</span><span class="s2">"coalesce_tensors"</span><span class="p">,</span> <span class="s2">"shm_coalesce"</span><span class="p">),</span>
@@ -1524,8 +1535,15 @@
         <span class="k">return</span> <span class="bp">self</span></div>
 
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_configurable</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"Close the running MTP pipeline before changing its configuration."</span>
+            <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_invalidate_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Invalidate cached plan and derived state when the graph is mutated."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_configurable</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_runtime_spec</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_validated</span> <span class="o">=</span> <span class="kc">False</span>
@@ -1557,8 +1575,14 @@
         <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_runtime_spec</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_ensure</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_ensure</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">for_iteration</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">spec</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compile</span><span class="p">()</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">for_iteration</span>
+            <span class="ow">and</span> <span class="n">uses_fork</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mp_context</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">spec</span><span class="o">.</span><span class="n">uses_process_runner</span>
+        <span class="p">):</span>
+            <span class="n">check_obstore_before_fork</span><span class="p">()</span>
         <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="o">.</span><span class="n">_closed</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="o">=</span> <span class="n">Engine</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_plan</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="p">,</span> <span class="n">spec</span><span class="p">)</span>
@@ -1626,21 +1650,58 @@
             <span class="n">ops</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">node</span><span class="o">.</span><span class="n">op</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_PreTokenizeReplay</span><span class="p">(</span><span class="n">ops</span><span class="p">)</span> <span class="k">if</span> <span class="n">ops</span> <span class="k">else</span> <span class="kc">None</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_prime_worksource</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prepare_cloud_for_startup</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">launch_mtp</span><span class="p">:</span> <span class="nb">bool</span><span class="p">,</span> <span class="n">entry</span><span class="p">:</span> <span class="n">_StartupEntry</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="n">opts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span>
+        <span class="n">mtp_forks</span> <span class="o">=</span> <span class="n">launch_mtp</span> <span class="ow">and</span> <span class="n">uses_fork</span><span class="p">(</span><span class="n">opts</span><span class="o">.</span><span class="n">mtp_mp_context</span> <span class="ow">or</span> <span class="n">opts</span><span class="o">.</span><span class="n">mp_context</span><span class="p">)</span>
+        <span class="n">fork_workers</span> <span class="o">=</span> <span class="n">uses_fork</span><span class="p">(</span><span class="n">opts</span><span class="o">.</span><span class="n">mp_context</span><span class="p">)</span>
+        <span class="c1"># A fresh checkpoint builds an engine here even when iteration will launch MTP.</span>
+        <span class="n">engine_uses_fork</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">fork_workers</span>
+            <span class="ow">and</span> <span class="p">(</span><span class="n">entry</span> <span class="o">==</span> <span class="s2">"checkpoint"</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">launch_mtp</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_compile</span><span class="p">()</span><span class="o">.</span><span class="n">uses_process_runner</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">mtp_forks</span>
+            <span class="ow">or</span> <span class="n">engine_uses_fork</span>
+            <span class="ow">or</span> <span class="p">(</span><span class="n">fork_workers</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">_priming_may_start_workers</span><span class="p">)</span>
+        <span class="p">):</span>
+            <span class="n">prepare_cloud_catalogs_for_fork</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">datasets_by_id</span><span class="p">,</span>
+                <span class="n">opts</span><span class="o">.</span><span class="n">io_options</span><span class="p">,</span>
+                <span class="c1"># Only iteration launches MTP or stage workers here. Calibration</span>
+                <span class="c1"># guards its own fork if it needs to measure token ratios.</span>
+                <span class="n">fork_required</span><span class="o">=</span><span class="n">entry</span> <span class="o">==</span> <span class="s2">"iteration"</span> <span class="ow">and</span> <span class="p">(</span><span class="n">engine_uses_fork</span> <span class="ow">or</span> <span class="n">mtp_forks</span><span class="p">),</span>
+            <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_prime_worksource</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">entry</span><span class="p">:</span> <span class="n">_StartupEntry</span> <span class="o">=</span> <span class="s2">"iteration"</span><span class="p">,</span> <span class="n">in_mtp</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Prime token-aware work sources before worker pickling.</span>
 
 <span class="sd">        Restores keep checkpointed ratios instead of remeasuring, so a</span>
 <span class="sd">        tokenizer or data change cannot silently shift the mixture.</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">requires_token_priming</span><span class="p">:</span>
+        <span class="n">needs_priming</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">requires_token_priming</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">needs_priming</span> <span class="ow">and</span> <span class="n">entry</span> <span class="o">!=</span> <span class="s2">"checkpoint"</span><span class="p">:</span>
             <span class="k">return</span>
         <span class="c1"># Restores still need graph validation even though ratios come from</span>
         <span class="c1"># the checkpoint.</span>
-        <span class="n">tokenize</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_token_mixture_graph</span><span class="p">()</span>
+        <span class="n">tokenize</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_validate_token_mixture_graph</span><span class="p">()</span> <span class="k">if</span> <span class="n">needs_priming</span> <span class="k">else</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="o">.</span><span class="n">_closed</span><span class="p">:</span>
             <span class="c1"># After restore, the live clones already carry checkpointed ratios.</span>
+            <span class="k">return</span>
+        <span class="n">set_catalog_dir</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">io_options</span><span class="p">)</span>
+        <span class="c1"># Token calibration can read shard metadata and fork workers before an Engine exists.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_prepare_cloud_for_startup</span><span class="p">(</span>
+            <span class="n">launch_mtp</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">in_mtp</span><span class="p">,</span> <span class="n">entry</span><span class="o">=</span><span class="n">entry</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">needs_priming</span><span class="p">:</span>
             <span class="k">return</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">prime</span><span class="p">(</span>
             <span class="n">io_options</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">io_options</span><span class="p">,</span>
@@ -1663,7 +1724,7 @@
         <span class="c1"># Restores are applied in workers, so the driver cannot know one is</span>
         <span class="c1"># coming: a resume discards these ratios, costing one wasted census</span>
         <span class="c1"># on cold nodes (warm nodes hit the prime cache).</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">(</span><span class="n">entry</span><span class="o">=</span><span class="s2">"torch_dataset"</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="o">=</span><span class="n">stateful</span><span class="p">)</span></div>
 
 
@@ -1800,16 +1861,44 @@
             <span class="k">raise</span> <span class="n">_ValidationError</span><span class="p">(</span><span class="n">report</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_validated</span> <span class="o">=</span> <span class="kc">True</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+<div class="viewcode-block" id="Pipeline.start">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.start">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">start</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Start MTP and prefetch the first batches while the caller does other work.</span>
+
+<span class="sd">        Call from the owning thread after configuring or restoring the pipeline.</span>
+<span class="sd">        Validation, serialization and launching the MTP process happen in the</span>
+<span class="sd">        caller. The child calibrates token mixtures, builds its engine, starts</span>
+<span class="sd">        operators and fills the configured buffers concurrently. The first call to</span>
+<span class="sd">        next() delivers the first unconsumed item. Call close() if abandoning</span>
+<span class="sd">        a started pipeline.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                <span class="s2">"Pipeline.start() requires mtp_mode=True in a non-daemon process."</span>
+            <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">requires_token_priming</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_token_mixture_graph</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">()</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_iterator_available</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"Pipeline is already being iterated. "</span>
                 <span class="s2">"Close the existing iterator before starting a new one."</span>
             <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_iterator_available</span><span class="p">()</span>
         <span class="c1"># Validation runs eagerly so the failure surfaces at iter() time, not</span>
         <span class="c1"># after the first next().</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
         <span class="n">iterator</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_body</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_iterators</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">iterator</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">iterator</span>
@@ -1825,26 +1914,42 @@
 <span class="sd">        """</span>
         <span class="n">error</span><span class="p">:</span> <span class="ne">BaseException</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="c1"># Iterator cleanup captures MTP progress before the child shuts down.</span>
-        <span class="k">for</span> <span class="n">resource</span> <span class="ow">in</span> <span class="p">[</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_iterators</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="p">]:</span>
+        <span class="k">for</span> <span class="n">resource</span> <span class="ow">in</span> <span class="p">[</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_iterators</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="p">]:</span>
             <span class="k">if</span> <span class="n">resource</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="k">try</span><span class="p">:</span>
                     <span class="n">resource</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
                 <span class="k">except</span> <span class="ne">BaseException</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
                     <span class="k">if</span> <span class="n">error</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                         <span class="n">error</span> <span class="o">=</span> <span class="n">exc</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_close_warmed_mtp</span><span class="p">()</span>
+        <span class="k">except</span> <span class="ne">BaseException</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">error</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">error</span> <span class="o">=</span> <span class="n">exc</span>
         <span class="k">if</span> <span class="n">error</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="n">error</span></div>
 
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_close_warmed_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="c1"># No iterator owns this child. Keep any pending restore for the next start().</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">sp</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">,</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">sp</span><span class="o">.</span><span class="n">last_round_id</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="c1"># No ACKs moved this rank's data position, but its child may have</span>
+                <span class="c1"># joined a checkpoint round. Rejoin peers at that round on restart.</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">,</span> <span class="n">last_round_id</span><span class="o">=</span><span class="n">sp</span><span class="o">.</span><span class="n">last_round_id</span>
+                <span class="p">)</span>
+            <span class="n">sp</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">_iter_body</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Generator</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]:</span>
+        <span class="c1"># Two generators can be acquired before either one advances.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_check_iterator_available</span><span class="p">()</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span><span class="p">:</span>
-                <span class="kn">import</span><span class="w"> </span><span class="nn">multiprocessing</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_mp</span>
-
-                <span class="k">if</span> <span class="n">_mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
-                    <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
-
+                <span class="k">if</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
                     <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                         <span class="s2">"[zephon] mtp_mode=True but running inside a daemon "</span>
                         <span class="s2">"process (e.g. PyTorch DataLoader worker). Falling back "</span>
@@ -1871,7 +1976,7 @@
 <span class="sd">        final-prefetch buffering when configured.  Used by both the inline</span>
 <span class="sd">        path and the MTP subprocess worker.</span>
 <span class="sd">        """</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure</span><span class="p">(</span><span class="n">for_iteration</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="n">engine</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span>
         <span class="k">assert</span> <span class="n">engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">restore_ckpt</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -1903,19 +2008,13 @@
         <span class="k">finally</span><span class="p">:</span>
             <span class="n">freezer</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""MTP iteration path — Engine runs in a child process."""</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.mtp</span><span class="w"> </span><span class="kn">import</span> <span class="n">MTPPipeline</span>
-
-        <span class="bp">self</span><span class="o">.</span><span class="n">_last_state</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_final_mtp_coordinator</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="c1"># The child owns stream progress; release any checkpoint-only parent engine.</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_start_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Launch the child; leave its output and restore point unconsumed."""</span>
+        <span class="c1"># Quiesce a checkpoint-only parent engine before launching. Its saved</span>
+        <span class="c1"># position remains available if serialization or process creation fails.</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="n">sp</span> <span class="o">=</span> <span class="n">MTPPipeline</span><span class="p">(</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">(</span>
             <span class="bp">self</span><span class="p">,</span>
             <span class="n">buffer_size</span><span class="o">=</span><span class="n">resolve_mtp_buffer</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="p">),</span>
             <span class="n">buffer_bytes</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_buffer_bytes</span><span class="p">,</span>
@@ -1923,8 +2022,18 @@
             <span class="n">prefetch</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_prefetch</span><span class="p">,</span>
             <span class="n">restore_ckpt</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">,</span>
         <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_state</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_final_mtp_coordinator</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">_mtp_pipelines</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="o">=</span> <span class="n">sp</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="n">sp</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Iterate the stream produced by the engine in the MTP child process."""</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="n">completed</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">try</span><span class="p">:</span>
@@ -1963,8 +2072,8 @@
                         <span class="k">else</span><span class="p">:</span>
                             <span class="bp">self</span><span class="o">.</span><span class="n">_last_state</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">_last_state</span>
             <span class="k">finally</span><span class="p">:</span>
-                <span class="n">sp</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="o">=</span> <span class="kc">None</span>
+                <span class="n">sp</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_yield_while_notifying</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">StreamItem</span><span class="p">]</span>
@@ -2113,6 +2222,9 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">as_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Collect resumable pipeline progress, optionally as one encoded value.</span>
 
+<span class="sd">        Call between iteration steps from the owning thread. In distributed MTP,</span>
+<span class="sd">        a restored rank starts its child if needed to join the checkpoint round.</span>
+
 <span class="sd">        Args:</span>
 <span class="sd">            as_bytes: Return versioned, zstd-compressed MessagePack bytes instead</span>
 <span class="sd">                of the default dictionary. This lets checkpoint systems such as</span>
@@ -2132,13 +2244,25 @@
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_checkpoint_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
-        <span class="c1"># Live subprocess — ask it for a checkpoint.</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span>
+        <span class="p">):</span>
+            <span class="c1"># Prefetch hasn't acknowledged any records. A distributed MTP rank</span>
+            <span class="c1"># still owes its peers a shard, even before its first start() or next().</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">world_size</span> <span class="o">==</span> <span class="mi">1</span>
+                <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span>
+                <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span>
+            <span class="p">):</span>
+                <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">start</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">checkpoint</span><span class="p">()</span>
-        <span class="c1"># restore() was called but iteration hasn't started yet —</span>
-        <span class="c1"># the pending checkpoint supersedes any stale engine / _last_state.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">checkpoint</span><span class="p">()</span>
+            <span class="k">except</span> <span class="ne">RuntimeError</span><span class="p">:</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">_closed</span><span class="p">:</span>
+                    <span class="bp">self</span><span class="o">.</span><span class="n">_close_warmed_mtp</span><span class="p">()</span>
+                <span class="k">raise</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_aggregate_final_mtp_state</span><span class="p">()</span>
         <span class="c1"># Inline engine (live or closed) — state_dict() works either way.</span>
@@ -2157,7 +2281,7 @@
             <span class="p">)</span>
         <span class="c1"># The only engine build that bypasses __iter__: prime first, or the</span>
         <span class="c1"># checkpoint serializes unprimed token lanes no restore can prime.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">(</span><span class="n">entry</span><span class="o">=</span><span class="s2">"checkpoint"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_ensure</span><span class="p">()</span>
         <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span>
@@ -2209,7 +2333,7 @@
 <div class="viewcode-block" id="Pipeline.restore">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.restore">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">restore</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ckpt</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Validate saved progress and restore it lazily when iteration starts.</span>
+<span class="w">        </span><span class="sd">"""Validate saved progress and apply it when the runtime starts.</span>
 
 <span class="sd">        Accepts a checkpoint dictionary or bytes from ``checkpoint(as_bytes=True)``.</span>
 <span class="sd">        Byte decoding precedes the same schema validation and migration used for</span>
@@ -2223,9 +2347,11 @@
         <span class="c1"># Fail-fast: construct the schema purely for its validation side</span>
         <span class="c1"># effects. The Engine reloads it later when iteration starts.</span>
         <span class="n">EngineStateV2</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">ckpt</span><span class="p">)</span>
-        <span class="c1"># Always stash — applied lazily at the start of iteration in both</span>
-        <span class="c1"># _iter_inline() and _iter_mtp().  This keeps restore()</span>
-        <span class="c1"># lightweight and avoids eagerly building an Engine.</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span><span class="p">:</span>
+            <span class="c1"># The warmed child may have prefetched from another position. Discard</span>
+            <span class="c1"># its queue so the next launch receives this checkpoint.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_close_warmed_mtp</span><span class="p">()</span>
+        <span class="c1"># Both explicit startup and ordinary iteration apply the checkpoint lazily.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="n">ckpt</span></div>
 
 
@@ -2302,6 +2428,26 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_iterators</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">()</span>
         <span class="c1"># _engine, _plan, _runtime_spec, _sp are already None in the</span>
         <span class="c1"># pickled state (set by __getstate__).  _pending_restore is kept.</span>
+
+
+<span class="n">_mtp_pipelines</span><span class="p">:</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">[</span><span class="n">Pipeline</span><span class="p">]</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_detach_mtp_after_fork</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="c1"># Trainer IPC and prefetch threads belong to the parent. A forked loader</span>
+    <span class="c1"># worker starts its own iterator and must never close or ACK the parent's stream.</span>
+    <span class="k">for</span> <span class="n">pipe</span> <span class="ow">in</span> <span class="n">_mtp_pipelines</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">pipe</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">pipe</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">_closed</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="n">pipe</span><span class="o">.</span><span class="n">_sp</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="n">pipe</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="n">pipe</span><span class="o">.</span><span class="n">_iterating</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="n">pipe</span><span class="o">.</span><span class="n">_iterators</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">()</span>
+    <span class="n">_mtp_pipelines</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+
+
+<span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">os</span><span class="p">,</span> <span class="s2">"register_at_fork"</span><span class="p">):</span>
+    <span class="n">os</span><span class="o">.</span><span class="n">register_at_fork</span><span class="p">(</span><span class="n">after_in_child</span><span class="o">=</span><span class="n">_detach_mtp_after_fork</span><span class="p">)</span>
 
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"Pipeline"</span><span class="p">]</span>

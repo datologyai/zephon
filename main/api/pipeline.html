@@ -613,6 +613,8 @@ unknown key raises while the pipeline runs.</p></li>
 <dt class="sig sig-object py">
 <span class="sig-name descname"><span class="pre">checkpoint</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">as_bytes</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="k"><span class="pre">True</span></span><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><span class="pre">bytes</span></a></span></span></dt>
 <dd><p>Collect resumable pipeline progress, optionally as one encoded value.</p>
+<p>Call between iteration steps from the owning thread. In distributed MTP,
+a restored rank starts its child if needed to join the checkpoint round.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>as_bytes</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Return versioned, zstd-compressed MessagePack bytes instead
@@ -1232,7 +1234,7 @@ fails to initialize.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.restore">
 <span class="sig-name descname"><span class="pre">restore</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ckpt</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.restore"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.restore" title="Link to this definition">¶</a></dt>
-<dd><p>Validate saved progress and restore it lazily when iteration starts.</p>
+<dd><p>Validate saved progress and apply it when the runtime starts.</p>
 <p>Accepts a checkpoint dictionary or bytes from <code class="docutils literal notranslate"><span class="pre">checkpoint(as_bytes=True)</span></code>.
 Byte decoding precedes the same schema validation and migration used for
 dictionaries. Malformed or unsupported byte formats raise ValueError
@@ -1267,6 +1269,20 @@ lower values ramp more smoothly and reach the full window later.</p></li>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
 </dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.Pipeline.start">
+<span class="sig-name descname"><span class="pre">start</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.start"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.start" title="Link to this definition">¶</a></dt>
+<dd><p>Start MTP and prefetch the first batches while the caller does other work.</p>
+<p>Call from the owning thread after configuring or restoring the pipeline.
+Validation, serialization and launching the MTP process happen in the
+caller. The child calibrates token mixtures, builds its engine, starts
+operators and fills the configured buffers concurrently. The first call to
+next() delivers the first unconsumed item. Call close() if abandoning
+a started pipeline.</p>
+<dl class="field-list simple">
 </dl>
 </dd></dl>
 
@@ -1894,6 +1910,7 @@ False selects <code class="docutils literal notranslate"><span class="pre">all_a
 <li><a class="reference internal" href="#zephon.Pipeline.preflight_tokenizers"><code class="docutils literal notranslate"><span class="pre">preflight_tokenizers()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.restore"><code class="docutils literal notranslate"><span class="pre">restore()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.shuffle"><code class="docutils literal notranslate"><span class="pre">shuffle()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.Pipeline.start"><code class="docutils literal notranslate"><span class="pre">start()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.stateful_transform"><code class="docutils literal notranslate"><span class="pre">stateful_transform()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.to_indexable_torch_dataset"><code class="docutils literal notranslate"><span class="pre">to_indexable_torch_dataset()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.to_torch_dataset"><code class="docutils literal notranslate"><span class="pre">to_torch_dataset()</span></code></a></li>

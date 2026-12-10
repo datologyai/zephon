@@ -365,6 +365,7 @@
     <span class="n">StaticMixtureStateV7</span> <span class="k">as</span> <span class="n">_StaticMixtureStateV7</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.token_counting</span><span class="w"> </span><span class="kn">import</span> <span class="n">TokenCountingSpec</span> <span class="k">as</span> <span class="n">_TokenCountingSpec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.fork_safety</span><span class="w"> </span><span class="kn">import</span> <span class="n">new_discovery_lock</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.utils.swrr</span><span class="w"> </span><span class="kn">import</span> <span class="n">DeficitRoundRobin</span> <span class="k">as</span> <span class="n">_DeficitRoundRobin</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.io.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">SampleId</span>
@@ -396,6 +397,18 @@
 <span class="n">_STOP_AFTER_PASSES_UNSET</span> <span class="o">=</span> <span class="n">_Sentinel</span><span class="o">.</span><span class="n">UNSET</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_validate_block_size</span><span class="p">(</span><span class="n">spec</span><span class="p">:</span> <span class="n">ShuffleBlockSpec</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span> <span class="ow">is</span> <span class="nb">int</span><span class="p">:</span>  <span class="c1"># exact int — bool is an int subclass</span>
+        <span class="k">if</span> <span class="n">spec</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"shuffle_block_size must be positive when given as int, got </span><span class="si">{</span><span class="n">spec</span><span class="si">}</span><span class="s2">"</span>
+            <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">spec</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"global"</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"shuffle_block_size must be None, a positive int, 'auto', or 'global'; got </span><span class="si">{</span><span class="n">spec</span><span class="si">!r}</span><span class="s2">"</span>
+        <span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_block_size</span><span class="p">(</span>
     <span class="n">spec</span><span class="p">:</span> <span class="n">ShuffleBlockSpec</span><span class="p">,</span> <span class="n">total_samples</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">max_shard</span><span class="p">:</span> <span class="nb">int</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
@@ -409,23 +422,15 @@
 <span class="sd">    The clamp to ``total_samples`` lets callers rely on</span>
 <span class="sd">    ``block_size &lt;= total_samples``.</span>
 <span class="sd">    """</span>
+    <span class="n">_validate_block_size</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">spec</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">spec</span> <span class="o">==</span> <span class="s2">"auto"</span><span class="p">:</span>
         <span class="n">resolved</span> <span class="o">=</span> <span class="n">_AUTO_BLOCK_SIZE_FACTOR</span> <span class="o">*</span> <span class="n">max_shard</span>
     <span class="k">elif</span> <span class="n">spec</span> <span class="o">==</span> <span class="s2">"global"</span><span class="p">:</span>
         <span class="n">resolved</span> <span class="o">=</span> <span class="n">total_samples</span>
-    <span class="k">elif</span> <span class="nb">type</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span> <span class="ow">is</span> <span class="nb">int</span><span class="p">:</span>  <span class="c1"># exact int — bool is an int subclass</span>
-        <span class="k">if</span> <span class="n">spec</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"shuffle_block_size must be positive when given as int, got </span><span class="si">{</span><span class="n">spec</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
-        <span class="n">resolved</span> <span class="o">=</span> <span class="n">spec</span>
     <span class="k">else</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"shuffle_block_size must be None, a positive int, 'auto', or 'global'; "</span>
-            <span class="sa">f</span><span class="s2">"got </span><span class="si">{</span><span class="n">spec</span><span class="si">!r}</span><span class="s2">"</span>
-        <span class="p">)</span>
+        <span class="n">resolved</span> <span class="o">=</span> <span class="n">spec</span>
     <span class="k">return</span> <span class="nb">min</span><span class="p">(</span><span class="n">resolved</span><span class="p">,</span> <span class="n">total_samples</span><span class="p">)</span>
 
 
@@ -2881,8 +2886,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Dataset</span><span class="p">]</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">datasets</span><span class="p">)</span>
         <span class="n">component_order</span> <span class="o">=</span> <span class="nb">tuple</span><span class="p">(</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">)</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">_dataset_ids</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_datasets_by_id</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">Dataset</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_lock</span> <span class="o">=</span> <span class="n">new_discovery_lock</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetCursor</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
         <span class="c1"># The normalized starting weights; a scheduled source may hold some at 0.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">weights</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">component_order</span><span class="p">}</span>
@@ -2892,41 +2896,13 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_perm_block</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="o">-</span><span class="mi">1</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_perm_order</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
 
+        <span class="n">_validate_block_size</span><span class="p">(</span><span class="n">shuffle_block_size</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_block_size_spec</span><span class="p">:</span> <span class="n">ShuffleBlockSpec</span> <span class="o">=</span> <span class="n">shuffle_block_size</span>
 
-        <span class="c1"># max_shard is only consumed by the "auto" path; default to 0 so the</span>
-        <span class="c1"># value is well-defined but unused for the other specs.</span>
-        <span class="n">max_shard</span> <span class="o">=</span> <span class="mi">0</span>
-        <span class="k">if</span> <span class="n">shuffle_block_size</span> <span class="o">==</span> <span class="s2">"auto"</span><span class="p">:</span>
-            <span class="n">per_dataset_max</span> <span class="o">=</span> <span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">max_count</span><span class="p">()</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">]</span>
-            <span class="n">max_shard</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">per_dataset_max</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">max_shard</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="s2">"shuffle_block_size='auto' requires at least one non-empty "</span>
-                    <span class="s2">"shard across the provided datasets"</span>
-                <span class="p">)</span>
-
-        <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetKnobs</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
-        <span class="k">for</span> <span class="n">dataset_id</span><span class="p">,</span> <span class="n">ds</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">):</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_dataset_ids</span><span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">dataset_id</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_datasets_by_id</span><span class="p">[</span><span class="n">dataset_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">ds</span>
-
-            <span class="n">total</span> <span class="o">=</span> <span class="n">ds</span><span class="o">.</span><span class="n">total</span><span class="p">()</span>
-            <span class="n">knobs</span> <span class="o">=</span> <span class="n">_DatasetKnobs</span><span class="p">(</span>
-                <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
-                <span class="n">shuffle_shards</span><span class="o">=</span><span class="n">shuffle_shards</span><span class="p">,</span>
-                <span class="n">shuffle_within_shard</span><span class="o">=</span><span class="n">shuffle_within_shard</span><span class="p">,</span>
-                <span class="n">shuffle_block_size</span><span class="o">=</span><span class="n">_resolve_block_size</span><span class="p">(</span>
-                    <span class="n">shuffle_block_size</span><span class="p">,</span> <span class="n">total</span><span class="p">,</span> <span class="n">max_shard</span>
-                <span class="p">),</span>
-            <span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span><span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">knobs</span>
-            <span class="n">cursor</span> <span class="o">=</span> <span class="n">_DatasetCursor</span><span class="p">(</span><span class="n">dataset_id</span><span class="p">,</span> <span class="n">ds</span><span class="o">.</span><span class="n">ids</span><span class="p">(),</span> <span class="n">ds</span><span class="o">.</span><span class="n">counts</span><span class="p">(),</span> <span class="n">knobs</span><span class="p">)</span>
-
-            <span class="c1"># Keep empty cursors: their own policy governs exhaustion, and repeat</span>
-            <span class="c1"># liveness validation below rejects datasets that cannot supply a chunk.</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">cursor</span>
-
+        <span class="bp">self</span><span class="o">.</span><span class="n">_dataset_ids</span> <span class="o">=</span> <span class="p">{</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">:</span> <span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">ds</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">)}</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_datasets_by_id</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_shards</span> <span class="o">=</span> <span class="n">shuffle_shards</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_within_shard</span> <span class="o">=</span> <span class="n">shuffle_within_shard</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_seed</span> <span class="o">=</span> <span class="n">seed</span>
 
         <span class="c1"># Resolve the stop_after_passes default: unset (caller passed nothing) becomes</span>
@@ -3033,13 +3009,6 @@
                     <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
                 <span class="p">)</span>
 
-        <span class="k">for</span> <span class="n">ds_name</span><span class="p">,</span> <span class="n">policy</span> <span class="ow">in</span> <span class="n">exhausted_policy_map</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-            <span class="k">if</span> <span class="n">policy</span> <span class="o">==</span> <span class="s2">"stop"</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="p">[</span><span class="n">ds_name</span><span class="p">]</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"Dataset '</span><span class="si">{</span><span class="n">ds_name</span><span class="si">}</span><span class="s2">' has 0 samples and exhausted_policy='stop'; "</span>
-                    <span class="s2">"provide a non-empty dataset or change its exhaustion policy."</span>
-                <span class="p">)</span>
-
         <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span> <span class="o">=</span> <span class="n">_AllocationConfig</span><span class="p">(</span>
             <span class="n">component_order</span><span class="o">=</span><span class="n">component_order</span><span class="p">,</span>
             <span class="n">weights</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_weights</span><span class="p">,</span>
@@ -3052,12 +3021,91 @@
         <span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="p">:</span> <span class="n">AllocationStrategy</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_fresh_strategy</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_mixture</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetKnobs</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">if</span> <span class="nb">all</span><span class="p">(</span><span class="n">ds</span><span class="o">.</span><span class="n">_metadata</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="n">datasets</span><span class="p">):</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
 
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">cur</span><span class="o">.</span><span class="n">_total_samples</span> <span class="k">for</span> <span class="n">cur</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="o">.</span><span class="n">values</span><span class="p">()):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"At least one dataset must contain samples"</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]:</span>
+<span class="w">        </span><span class="sd">"""Capture the source before or after cursor setup and step-plan binding."""</span>
+        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_init_lock</span><span class="p">:</span>
+            <span class="n">state</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">__getstate__</span><span class="p">()</span>
+            <span class="n">attrs</span><span class="p">,</span> <span class="n">slots</span> <span class="o">=</span> <span class="n">state</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">)</span> <span class="k">else</span> <span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="c1"># The default pickle state can reference the live instance dict.</span>
+            <span class="n">attrs</span> <span class="o">=</span> <span class="n">cast</span><span class="p">(</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span> <span class="n">attrs</span><span class="p">)</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="k">del</span> <span class="n">attrs</span><span class="p">[</span><span class="s2">"_init_lock"</span><span class="p">]</span>
+            <span class="k">return</span> <span class="p">(</span><span class="n">attrs</span><span class="p">,</span> <span class="n">slots</span><span class="p">)</span> <span class="k">if</span> <span class="n">slots</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">attrs</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">_recompute_total_samples</span><span class="p">()</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">):</span>
+            <span class="n">state</span><span class="p">,</span> <span class="n">slots</span> <span class="o">=</span> <span class="n">state</span>
+            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">slots</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="nb">object</span><span class="o">.</span><span class="fm">__setattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span>
+        <span class="nb">vars</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_init_lock</span> <span class="o">=</span> <span class="n">new_discovery_lock</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_ensure_cursors</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Initialize once when planning first needs physical shard counts."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_init_lock</span><span class="p">:</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_initialize_cursors</span><span class="p">()</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_initialize_cursors</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">shuffle_block_size</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_block_size_spec</span>
+        <span class="n">seed</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_seed</span>
+        <span class="n">shuffle_shards</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_shards</span>
+        <span class="n">shuffle_within_shard</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_shuffle_within_shard</span>
+        <span class="c1"># max_shard is only consumed by the "auto" path; default to 0 so the</span>
+        <span class="c1"># value is well-defined but unused for the other specs.</span>
+        <span class="n">max_shard</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">if</span> <span class="n">shuffle_block_size</span> <span class="o">==</span> <span class="s2">"auto"</span><span class="p">:</span>
+            <span class="n">per_dataset_max</span> <span class="o">=</span> <span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">max_count</span><span class="p">()</span> <span class="k">for</span> <span class="n">ds</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">]</span>
+            <span class="n">max_shard</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">per_dataset_max</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">max_shard</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"shuffle_block_size='auto' requires at least one non-empty "</span>
+                    <span class="s2">"shard across the provided datasets"</span>
+                <span class="p">)</span>
+
+        <span class="n">knobs_by_name</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetKnobs</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="n">cursors</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">_DatasetCursor</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+        <span class="k">for</span> <span class="n">dataset_id</span><span class="p">,</span> <span class="n">ds</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">):</span>
+            <span class="n">total</span> <span class="o">=</span> <span class="n">ds</span><span class="o">.</span><span class="n">total</span><span class="p">()</span>
+            <span class="n">knobs</span> <span class="o">=</span> <span class="n">_DatasetKnobs</span><span class="p">(</span>
+                <span class="n">seed</span><span class="o">=</span><span class="n">seed</span><span class="p">,</span>
+                <span class="n">shuffle_shards</span><span class="o">=</span><span class="n">shuffle_shards</span><span class="p">,</span>
+                <span class="n">shuffle_within_shard</span><span class="o">=</span><span class="n">shuffle_within_shard</span><span class="p">,</span>
+                <span class="n">shuffle_block_size</span><span class="o">=</span><span class="n">_resolve_block_size</span><span class="p">(</span>
+                    <span class="n">shuffle_block_size</span><span class="p">,</span> <span class="n">total</span><span class="p">,</span> <span class="n">max_shard</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+            <span class="n">knobs_by_name</span><span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">knobs</span>
+            <span class="n">cursor</span> <span class="o">=</span> <span class="n">_DatasetCursor</span><span class="p">(</span><span class="n">dataset_id</span><span class="p">,</span> <span class="n">ds</span><span class="o">.</span><span class="n">ids</span><span class="p">(),</span> <span class="n">ds</span><span class="o">.</span><span class="n">counts</span><span class="p">(),</span> <span class="n">knobs</span><span class="p">)</span>
+
+            <span class="c1"># Keep empty cursors: their own policy governs exhaustion, and repeat</span>
+            <span class="c1"># liveness validation below rejects datasets that cannot supply a chunk.</span>
+            <span class="n">cursors</span><span class="p">[</span><span class="n">ds</span><span class="o">.</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">cursor</span>
+
+        <span class="k">for</span> <span class="n">ds_name</span><span class="p">,</span> <span class="n">policy</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span><span class="o">.</span><span class="n">exhausted_policy</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="k">if</span> <span class="n">policy</span> <span class="o">==</span> <span class="s2">"stop"</span> <span class="ow">and</span> <span class="n">cursors</span><span class="p">[</span><span class="n">ds_name</span><span class="p">]</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"Dataset '</span><span class="si">{</span><span class="n">ds_name</span><span class="si">}</span><span class="s2">' has 0 samples and exhausted_policy='stop'; "</span>
+                    <span class="s2">"provide a non-empty dataset or change its exhaustion policy."</span>
+                <span class="p">)</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span> <span class="o">=</span> <span class="n">cursors</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_mixture</span><span class="p">()</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="nb">any</span><span class="p">(</span><span class="n">cur</span><span class="o">.</span><span class="n">_total_samples</span> <span class="k">for</span> <span class="n">cur</span> <span class="ow">in</span> <span class="n">cursors</span><span class="o">.</span><span class="n">values</span><span class="p">()):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"At least one dataset must contain samples"</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_recompute_total_samples</span><span class="p">()</span>
+        <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span> <span class="o">=</span> <span class="p">{}</span>
+            <span class="k">raise</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_knobs_by_name</span> <span class="o">=</span> <span class="n">knobs_by_name</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_recompute_total_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Derive ``total_samples`` from boundedness and strategy readiness.</span>
@@ -3071,11 +3119,14 @@
         <span class="k">elif</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">length_ready</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">estimate_remaining_samples</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span>
+            <span class="p">)</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">total_samples</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">float</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Samples this source will produce (``float("inf")`` when unbounded)."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_total_samples</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"total_samples is unavailable before priming: the token-aware "</span>
@@ -3146,6 +3197,7 @@
 <span class="sd">        large and immutable, so we instead share the order buffers and copy only</span>
 <span class="sd">        the mutable cursor state.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cloned</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"State Error: clone_for_lane should only be called on user-defined WorkSource instances."</span>
@@ -3153,6 +3205,7 @@
 
         <span class="n">clone</span> <span class="o">=</span> <span class="nb">object</span><span class="o">.</span><span class="fm">__new__</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">))</span>
         <span class="n">WorkSource</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">clone</span><span class="p">)</span>
+        <span class="n">clone</span><span class="o">.</span><span class="n">_init_lock</span> <span class="o">=</span> <span class="n">new_discovery_lock</span><span class="p">()</span>
 
         <span class="n">clone</span><span class="o">.</span><span class="n">_datasets</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets</span><span class="p">)</span>
         <span class="n">clone</span><span class="o">.</span><span class="n">_dataset_ids</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dataset_ids</span><span class="p">)</span>
@@ -3186,8 +3239,8 @@
 <span class="w">        </span><span class="sd">"""Mapping of dataset_id to its Dataset descriptor.</span>
 
 <span class="sd">        The engine forwards this mapping to FetchOp so it can construct a</span>
-<span class="sd">        dataset-aware shard store internally. The descriptors themselves do not</span>
-<span class="sd">        perform IO.</span>
+<span class="sd">        dataset-aware shard store internally. Reading this mapping does not</span>
+<span class="sd">        trigger dataset discovery.</span>
 <span class="sd">        """</span>
         <span class="c1"># We expose a copy to avoid external objects interfering with our internal state.</span>
         <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_datasets_by_id</span><span class="p">)</span>
@@ -3226,6 +3279,13 @@
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">requires_priming</span>
 
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_priming_may_start_workers</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_estimation</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">requires_token_priming</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">_</span><span class="p">,</span> <span class="n">to_measure</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_token_estimation</span><span class="o">.</span><span class="n">_resolve_primer</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dataset_ids</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span>
+        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="n">to_measure</span><span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">prime</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
@@ -3239,6 +3299,7 @@
 <span class="sd">        This is idempotent, does nothing in sample mode, and preserves ratios</span>
 <span class="sd">        restored from a checkpoint.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_strategy</span><span class="o">.</span><span class="n">prime</span><span class="p">(</span>
             <span class="n">counting_spec</span><span class="o">=</span><span class="n">counting_spec</span><span class="p">,</span>
             <span class="n">io_options</span><span class="o">=</span><span class="n">io_options</span><span class="p">,</span>
@@ -3263,6 +3324,7 @@
 <span class="sd">        - Assign each global chunk index ``g`` to a lane via :meth:`_lane_for_chunk`.</span>
 <span class="sd">        - Discard non-matching chunks locally.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lane</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span> <span class="p">(</span>
             <span class="s2">"Please assign lane for WorkSource before requesting chunk."</span>
         <span class="p">)</span>
@@ -3364,6 +3426,7 @@
 <span class="sd">        Exact only when every dataset redistributes; otherwise quota rounding</span>
 <span class="sd">        and token costs can make it high or low.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"_alloc_config"</span><span class="p">):</span>
             <span class="n">cfg</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_alloc_config</span>
             <span class="k">if</span> <span class="n">_is_unbounded</span><span class="p">(</span><span class="n">cfg</span><span class="p">):</span>
@@ -3390,6 +3453,7 @@
     <span class="c1"># ------------------------------------------------------------------</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="n">base</span> <span class="o">=</span> <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">state_dict</span><span class="p">()</span>
         <span class="n">cursor_states</span> <span class="o">=</span> <span class="p">{</span>
             <span class="n">name</span><span class="p">:</span> <span class="n">cur</span><span class="o">.</span><span class="n">checkpoint_state</span><span class="p">()</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">cur</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cursors</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
@@ -3478,6 +3542,7 @@
             <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">load_state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_cursors</span><span class="p">()</span>
         <span class="n">ckpt</span> <span class="o">=</span> <span class="n">_StaticMixtureStateV7</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">_verify_base_state</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">ckpt</span><span class="o">.</span><span class="n">lane_id</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">ckpt</span><span class="o">.</span><span class="n">canonical_replicas</span><span class="p">))</span>

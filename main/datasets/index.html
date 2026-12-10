@@ -402,10 +402,10 @@ for where to find its shards:</p>
 </div>
 </div>
 <p>The <code class="docutils literal notranslate"><span class="pre">name</span></code> is how you refer to the <code class="docutils literal notranslate"><span class="pre">Dataset</span></code> later when you are constructing a mixture for
-the run via a <code class="docutils literal notranslate"><span class="pre">WorkSource</span></code>. When the <code class="docutils literal notranslate"><span class="pre">Dataset</span></code> is constructed, Zephon collects the
-metadata that the <code class="docutils literal notranslate"><span class="pre">WorkSource</span></code> will need to plan the training run, including the shards
-and how many records each shard contains, without necessarily reading the individual shard
-files themselves.</p>
+the run via a <code class="docutils literal notranslate"><span class="pre">WorkSource</span></code>. <code class="docutils literal notranslate"><span class="pre">Dataset.from_path()</span></code> records the location. When the pipeline
+starts, Zephon looks up the shards and their sample counts. Asking for the number of
+samples with <code class="docutils literal notranslate"><span class="pre">len(dataset)</span></code> reads that information earlier. If the path is missing,
+Zephon reports it when it first looks for the shards.</p>
 <p>Zephon can read this metadata from an <code class="docutils literal notranslate"><span class="pre">index.json</span></code> file stored alongside the shards, for
 every supported data format. Some formats, such as
 <a class="reference internal" href="binary_shard_formats/litdata.html"><span class="std std-doc">litData</span></a>, already include this index as part of their
