@@ -125,7 +125,8 @@ doing this, since those settings impact the training data itself.
 ## Pinned memory for CUDA transfers
 
 If host-to-GPU copies are slowing training, try enabling pinned memory. Select
-the rank's CUDA device before iterating. The default MTP prefetch depth works.
+the rank's CUDA device before calling `pipeline.start()` or beginning iteration,
+whichever comes first. The default MTP prefetch depth works.
 
 ```python
 torch.cuda.set_device(local_rank)
@@ -178,3 +179,14 @@ format or shape.
 
 These options apply to worker outputs. The final queue
 to the training process (MTP) is configured separately.
+
+### Overlapping model construction and pipeline setup
+
+With `mtp_mode=True`, you can call `pipeline.start()` before building your model.
+Zephon can then start its workers and prefetch batches while the trainer builds
+the model. If you are resuming training, restore the checkpoint before calling
+`start()`.
+
+Iterate over the pipeline as usual when the model is ready. If you skip
+`start()`, iteration starts the pipeline automatically. If you start it and
+exit before training, call `pipeline.close()` to release the workers.

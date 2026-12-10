@@ -124,12 +124,22 @@ def test_default_runner_is_threads():
     plan = _mk_simple_plan()
     spec = resolve_runtime_spec(plan, RuntimeOptions())
     assert spec.stages[0].runner_type == "threads"
+    assert not spec.uses_process_runner
 
 
 def test_runner_override():
     plan = _mk_simple_plan()
     spec = resolve_runtime_spec(plan, RuntimeOptions(runner="process"))
     assert spec.stages[0].runner_type == "process"
+    assert spec.uses_process_runner
+
+
+def test_uses_process_runner_includes_per_stage_overrides() -> None:
+    spec = resolve_runtime_spec(
+        _mk_plan(), RuntimeOptions(per_stage_runner={1: "process"})
+    )
+    assert spec.stages[0].runner_type == "threads"
+    assert spec.uses_process_runner
 
 
 def test_inside_worker_demotes_process_to_threads():
@@ -138,6 +148,7 @@ def test_inside_worker_demotes_process_to_threads():
         plan, RuntimeOptions(runner="process"), inside_worker=True
     )
     assert spec.stages[0].runner_type == "threads"
+    assert not spec.uses_process_runner
 
 
 # ---------------------------------------------------------------------------

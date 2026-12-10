@@ -1,5 +1,6 @@
 """Tests for runtime option validation."""
 
+import multiprocessing as mp
 from dataclasses import fields, replace
 from inspect import signature
 
@@ -29,3 +30,16 @@ def test_gc_freeze_is_a_runtime_option(value: bool | None) -> None:
     options = RuntimeOptions(gc_freeze=value)
     assert options.gc_freeze is value
     assert replace(options).gc_freeze is value
+
+
+def test_mtp_context_is_an_independent_keyword_only_option() -> None:
+    worker = mp.get_context("spawn")
+    options = RuntimeOptions(mp_context=worker)
+    assert options.mtp_mp_context is None
+    overridden = replace(options, mtp_mp_context="forkserver")
+    assert overridden.mp_context is worker
+    assert overridden.mtp_mp_context == "forkserver"
+    assert (
+        signature(RuntimeOptions).parameters["mtp_mp_context"].kind.name
+        == "KEYWORD_ONLY"
+    )

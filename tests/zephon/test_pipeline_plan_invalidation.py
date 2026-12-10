@@ -138,6 +138,8 @@ def test_all_graph_mutating_methods_invalidate_plan() -> None:
             "preflight_tokenizers",
             "inflight_summary",
             "mtp_queue_stats",
+            # Startup preserves the configured graph.
+            "start",
             # Runtime cleanup leaves the graph and compiled plan intact.
             "close",
             # Adapters — return a wrapper object, do not mutate the graph

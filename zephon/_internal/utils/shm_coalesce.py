@@ -16,7 +16,7 @@ Supported payload types:
 - **bytes / memoryview / bytearray** — payloads above a size threshold are packed
   into a uint8 SHM buffer and restored as ``_ShmBytes`` wrappers. Fresh copies
   support index and same-length slice assignment; wrappers cannot resize.
-  Python 3.12+ exposes the shared buffer directly. Python 3.10/3.11 materializes
+  Python 3.12+ exposes the shared buffer directly. Python 3.11 materializes
   a bytearray subclass.
 - **homogeneous numeric lists** — coalesced as int64/float64 and restored
   as ordinary lists. Mixed lists and integers outside int64 use pickle.
@@ -103,7 +103,7 @@ Strategy (single memcpy):
 
 This module currently requires torch for SHM lifecycle management.  A
 future refactor can replace this with ``shm_open`` / ``mmap`` / ``DupFd``
-to remove the torch dependency entirely and support Python 3.10+ without
+to remove the torch dependency entirely and support Python 3.11+ without
 the ``__buffer__`` protocol.
 """
 

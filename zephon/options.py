@@ -5,7 +5,8 @@
 
 import multiprocessing as mp
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from multiprocessing.context import BaseContext
+from typing import Literal
 
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_BUFFER_BYTES,
@@ -62,7 +63,9 @@ class RuntimeOptions:
     per_stage_runner: dict[int, str] = field(
         default_factory=dict
     )  # Manual override for runner per-stage. Mostly useful for debugging and advanced usage.
-    mp_context: Any = mp.get_context("spawn")
+    mp_context: BaseContext | str | None = mp.get_context("spawn")
+    # None inherits the worker context, including explicit non-default settings.
+    mtp_mp_context: BaseContext | str | None = field(default=None, kw_only=True)
     # "autotune" is reserved for a future probe-based tuner; passing it today
     # raises NotImplementedError in resolve_runtime_spec.
     worker_allocation: Literal[
@@ -230,7 +233,8 @@ class RuntimeOptions:
     measure_bytes: bool | None = None
     #: Pin CPU tensors in each record's payload in the trainer's MTP prefetch
     #: thread. Requires CUDA, MTP in a non-daemon process, and a positive or
-    #: automatic MTP prefetch depth. Select the rank's CUDA device before iteration.
+    #: automatic MTP prefetch depth. Select the rank's CUDA device before
+    #: calling ``start()`` or beginning iteration, whichever comes first.
     #:
     #: Zephon traverses dicts, lists, tuples, named tuples, and other optree
     #: nodes, plus fields on dataclasses, attrs classes, and Pydantic v2 models.

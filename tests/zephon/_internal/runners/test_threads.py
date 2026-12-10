@@ -17,16 +17,20 @@ from tests.zephon._internal.runners._branch_helpers import (
     _branched_stage,
     _failing_stage,
     _mark,
+    _Nothing,
     _paths,
     _records,
+    _remember_contexts,
     _shape,
     _split_stages,
+    _Stray,
     _Twice,
 )
 from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
     _ctx_services,
     _extract_values,
+    _fails_once_stage,
     _mk_record,
     _mk_records,
     _probe_stage,
@@ -41,7 +45,7 @@ from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.base import StageRunnerBase
 from zephon._internal.runners.branching import BRANCH_TAG
-from zephon._internal.runners.concurrent import ConcurrentRunContext, RunnerResult
+from zephon._internal.runners.concurrent import RunnerResult
 from zephon._internal.runners.threads import ThreadStageRunner
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
@@ -86,6 +90,64 @@ def test_runner_emits_in_input_order_when_deterministic() -> None:
     )
     out_nondet = _collect(nondet_runner, data)
     assert sorted(out_nondet) == sorted(data)
+
+
+@pytest.mark.timeout(60)
+def test_thread_runner_runs_afresh_after_a_failed_run(tmp_path: Path) -> None:
+    # The failed run leaves seqs it never released and input it never read;
+    # the next run must not wait for those seqs or read that input.
+    runner = ThreadStageRunner(
+        _fails_once_stage(tmp_path / "failed"),
+        _ctx_services(),
+        max_workers=4,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    data = list(range(40))
+    try:
+        with pytest.raises(ValueError, match="op failed once"):
+            _collect(runner, data)
+
+        assert _collect(runner, data) == data
+    finally:
+        runner.close()
+
+
+def test_thread_op_state_drops_results_no_pump_handled_when_a_run_starts() -> None:
+    # A pump that raised stops reading its result queue.
+    runner = ThreadStageRunner(
+        _probe_stage("probe"),
+        _ctx_services(),
+        max_workers=1,
+        deterministic=True,
+        stage_output_mode="stream_items",
+    )
+    try:
+        (state,) = runner.ops
+        left = RunnerResult(
+            seq=3,
+            payload=_mk_records([3]),
+            wait_ns=0,
+            consumed_elements=1,
+            consumed_bytes=0,
+            queue_depth_snapshot=-1,
+            proc_ns=0,
+        )
+        state.next_seq, state.emit_seq = 4, 2
+        state.pending_results[3] = left
+        state.result_queue.put(left)
+        state._local_results.append(left)
+        state.input_queue.put(_mk_records([4]))
+
+        state.start_run()
+
+        assert (state.next_seq, state.emit_seq) == (0, 0)
+        assert not state.pending_results
+        assert state.result_queue.empty()
+        assert not state._local_results
+        assert state.input_queue.empty()
+    finally:
+        runner.close()
 
 
 def test_run_one_returns_through_single_op_stage() -> None:
@@ -923,21 +985,6 @@ def threads() -> Iterator[MakeThreads]:
         runner.close()
 
 
-def _remember_contexts(
-    runner: ThreadStageRunner, monkeypatch: pytest.MonkeyPatch
-) -> list[ConcurrentRunContext]:
-    """Collect the context of each run ``runner`` starts."""
-    contexts: list[ConcurrentRunContext] = []
-    create_context = runner._create_context
-
-    def remember_context() -> ConcurrentRunContext:
-        contexts.append(create_context())
-        return contexts[-1]
-
-    monkeypatch.setattr(runner, "_create_context", remember_context)
-    return contexts
-
-
 def _held_stage(release: threading.Event) -> Stage:
     """U, then a "held" branch op that waits for ``release``, or passthrough."""
 
@@ -948,27 +995,6 @@ def _held_stage(release: threading.Event) -> Stage:
     return _branched_stage(
         {"held": MapTransform(held), "other": None}, u=_mark("u", max_batch=1)
     )
-
-
-class _Stray(BaseOp):
-    """Waits, then returns a record that is none of its inputs."""
-
-    def traits(self) -> OpTraits:
-        return OpTraits(preserves_cursor_order=True)
-
-    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
-        time.sleep(0.2)
-        return [_branch_rec(99, "text") for _ in elems]
-
-
-class _Nothing(BaseOp):
-    """Gives no record for any batch, not even a dropped one."""
-
-    def traits(self) -> OpTraits:
-        return OpTraits(preserves_cursor_order=True)
-
-    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
-        return []
 
 
 def test_thread_runner_runs_each_record_through_only_its_branch_in_input_order(
@@ -992,8 +1018,9 @@ def test_thread_runner_runs_each_record_through_only_its_branch_in_input_order(
 def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order(
     threads: MakeThreads, deterministic: bool
 ) -> None:
-    # One batch of U is one group. Each branch op cuts its slice into batches
-    # of one, and earlier records take longer, so later batches finish first.
+    # One batch of U is one group, and U waits for all eight records. Each
+    # branch op cuts its slice into batches of one, and earlier records take
+    # longer, so later batches finish first.
     # Without determinism their parts also reach the merge out of order.
     stage = _branched_stage(
         {
@@ -1001,7 +1028,7 @@ def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order
             "chat": _mark("chat", max_batch=1, slow_first=True),
             "image": None,
         },
-        u=_mark("u", max_batch=8),
+        u=_mark("u", max_batch=8, whole_batches=True),
         j=_mark("j"),
         parallelism=3,
     )
@@ -1180,18 +1207,19 @@ def test_thread_runner_runs_a_branch_point_whose_branches_are_all_passthrough(
     assert _paths(out) == [(0, ("u", "j")), (1, ("u", "j"))]
 
 
-# The engine builds new runners for each run, so the thread runner is not run
-# again after an error: with or without branches, its seq counters carry over.
-def test_thread_runner_drops_open_groups_when_a_branch_op_fails(
+@pytest.mark.timeout(60)
+def test_thread_runner_drops_a_failed_group_and_runs_the_next_run_afresh(
     threads: MakeThreads,
 ) -> None:
     runner = threads(_failing_stage())
-
     with pytest.raises(ValueError, match="branch op failed"):
         list(runner.run(iter(_branch_recs(["text", "chat"]))))
-
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+    out = list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    assert _paths(out) == [(0, ("u", "text")), (1, ("u",))]
 
 
 def test_thread_runner_builds_the_aggregator_when_a_run_starts(

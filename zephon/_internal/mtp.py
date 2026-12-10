@@ -69,10 +69,11 @@ import traceback
 import warnings
 from collections import deque
 from dataclasses import dataclass
-from multiprocessing.connection import Connection
+from multiprocessing.connection import Connection, wait
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
-from typing import Any, Callable, Iterator, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
 from zephon._internal.notify import (
     NotifyArgs,
@@ -83,6 +84,7 @@ from zephon._internal.notify import (
 )
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon._internal.utils.fault_handling import setup_faulthandler
+from zephon._internal.utils.fork_safety import protect_fork
 from zephon._internal.utils.gc_freeze import GCFreeze, resolve_gc_freeze
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_TRANSPORT,
@@ -93,6 +95,10 @@ from zephon._internal.utils.rank import rank_ctx
 from zephon.observability.mtp_stats import MTPQueueStats
 from zephon.options import IpcTransport
 from zephon.types import StreamItem
+
+if TYPE_CHECKING:
+    from zephon._internal.io.catalog import ShardCatalogHandle
+    from zephon.io.dataset import Dataset
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -111,8 +117,9 @@ def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
 # Constants
 # ---------------------------------------------------------------------------
 
-# Timeout for checkpoint operations and subprocess shutdown polls (5 min).
+# Time allowed for an outstanding checkpoint request.
 _CHECKPOINT_TIMEOUT_S: float = 300.0
+_PARENT_POLL_S: float = 5.0
 
 # ---------------------------------------------------------------------------
 # IPC message tags
@@ -143,6 +150,25 @@ class _ErrorSentinel:
 
     tb: str
     from_worker: bool = True
+
+
+@dataclass(slots=True)
+class _CatalogPins:
+    directory: Path
+    handles: dict[int, ShardCatalogHandle]
+
+    @classmethod
+    def from_engine(cls, engine: Any, ids: tuple[int, ...]) -> _CatalogPins:
+        datasets = engine._ctx["datasets_by_id"]
+        return cls(engine._catalog_dir, {i: datasets[i]._catalog_handle for i in ids})
+
+
+@dataclass(slots=True)
+class _CheckpointReply:
+    state: dict[str, Any]
+    # The shards in state were snapshotted before the coordinator completed this round.
+    last_round_id: str | None
+    pins: _CatalogPins | None = None
 
 
 class _CheckpointFailureReported(Exception):
@@ -274,7 +300,11 @@ class _Prefetcher:
                 msg, terminal = exc, True
             else:
                 terminal = isinstance(msg, (_StopSentinel, _ErrorSentinel))
-                if pin is not None and not terminal and not is_sentinel(msg[0]):
+                if (
+                    pin is not None
+                    and isinstance(msg, tuple)
+                    and not is_sentinel(msg[0])
+                ):
                     pin(msg[0])
             self._publish(msg)
             if terminal:
@@ -331,6 +361,7 @@ def _mtp_worker(
     inflight_shm: ctypes.Array[ctypes.c_int] | None = None,
     *,
     gc_freeze: bool = True,
+    pin_ids: tuple[int, ...] = (),
 ) -> None:
     """Entry point for the MTP worker subprocess.
 
@@ -360,6 +391,10 @@ def _mtp_worker(
         # remain outside the frozen generation.
         freezer = GCFreeze(gc_freeze)
         pipeline = cloudpickle.loads(pipeline_bytes)
+        # start() leaves token calibration to this child. Plain iter() primes in
+        # the trainer and sends the ratios here. A restore loads its saved ratios.
+        if restore_ckpt is None and pipeline.ws.requires_token_priming:
+            pipeline._prime_worksource(in_mtp=True)
         # We cannot iterate the pipeline directly (``for item in pipeline``)
         # because (a) with mtp_mode=True the pipeline's __iter__ would
         # recursively spawn another MTP subprocess, and (b) the inline path
@@ -378,8 +413,12 @@ def _mtp_worker(
         pending: dict[int, NotifyArgs] = {}
         seq = 0
 
-        shutdown = False
         for item in iterator:
+            if pin_ids:
+                # Iterating starts process runners. Start the queue feeder only after
+                # their first launch, just as for an ordinary data message.
+                data_q.put(_CatalogPins.from_engine(engine, pin_ids))
+                pin_ids = ()
             # Extract lightweight notify args now (before the item leaves
             # scope), so pending never holds full payloads.  All items
             # including tombstones go through the ACK path to preserve
@@ -396,31 +435,29 @@ def _mtp_worker(
                     break
                 except _queue_mod.Full:
                     if _drain_ctrl(ctrl_conn, pending, engine):
-                        shutdown = True
-                        break
-            if shutdown:
-                break
+                        return
 
             seq += 1
 
             # Opportunistically drain control messages without blocking
             if _drain_ctrl(ctrl_conn, pending, engine):
-                break
+                return
 
-        if not shutdown:
-            # Iteration complete — send stop sentinel.
-            # Use timeout+drain like the item put loop: the main process may
-            # not have consumed all items yet, so the queue could be full.
-            sentinel_sent = False
-            while not sentinel_sent:
-                try:
-                    data_q.put(_StopSentinel(), timeout=0.05)
-                    sentinel_sent = True
-                except _queue_mod.Full:
-                    if _drain_ctrl(ctrl_conn, pending, engine):
-                        break
-            # Wait for remaining ACKs + commands until SHUTDOWN
-            _wait_for_shutdown(ctrl_conn, pending, engine)
+        if pin_ids:  # Empty stream: no first item carried the discovery result.
+            data_q.put(_CatalogPins.from_engine(engine, pin_ids))
+        # Use timeout+drain like the item put loop: the main process may
+        # not have consumed all items yet, so the queue could be full.
+        while True:
+            try:
+                data_q.put(_StopSentinel(), timeout=0.05)
+                break
+            except _queue_mod.Full:
+                if _drain_ctrl(ctrl_conn, pending, engine):
+                    return
+        _wait_for_shutdown(ctrl_conn, pending, engine)
+        # The trainer closed or died. A feeder blocked writing unread batches
+        # must not hold up interpreter exit.
+        data_q.cancel_join_thread()
 
     except _CheckpointFailureReported:
         # The checkpoint caller already has the traceback.  Exit without also
@@ -479,7 +516,11 @@ def _handle_ctrl_msg(
                 if tag == _LOCAL_CHECKPOINT
                 else engine.state_dict()
             )
-            ctrl_conn.send((_STATE_DICT, state))
+            # A checkpoint can arrive before the trainer has read the first item.
+            pins = _CatalogPins.from_engine(engine, val) if val else None
+            ctrl_conn.send(
+                (_STATE_DICT, _CheckpointReply(state, engine._last_round_id, pins))
+            )
         except Exception:
             # The caller is blocked in checkpoint(), not consuming data_q, so
             # report the failure on the control pipe and then terminate.  A
@@ -513,15 +554,25 @@ def _wait_for_shutdown(
     pending: dict[int, NotifyArgs],
     engine: Any,
 ) -> None:
-    """Block on control connection until SHUTDOWN.
-
-    Uses a 5-minute poll timeout per message so the subprocess exits
-    even if the main process never sends SHUTDOWN (e.g. unclean exit).
-    """
+    """Serve the finished stream's ACKs and checkpoints until its trainer closes or exits."""
+    parent = mp.parent_process()
+    assert parent is not None and parent.pid is not None  # MTP child entry point
     while True:
         try:
-            if not ctrl_conn.poll(timeout=_CHECKPOINT_TIMEOUT_S):
-                return  # no message for 5 min — assume main process is gone
+            ready = wait([ctrl_conn, parent.sentinel], timeout=_PARENT_POLL_S)
+            if parent.sentinel in ready:
+                return
+            if not ready:
+                # A forked sibling can keep both pipes open after trainer death.
+                # Under forkserver the trainer PID differs from os.getppid().
+                if os.name == "posix":
+                    try:
+                        os.kill(parent.pid, 0)
+                    except ProcessLookupError:
+                        return
+                    except PermissionError:
+                        pass  # The trainer exists under a different UID.
+                continue
             tag, val = ctrl_conn.recv()
         except (EOFError, OSError):
             return
@@ -609,6 +660,7 @@ class MTPPipeline:
     # Shared-memory array size for per-lane inflight counts.
     # Lane IDs are small integers (typically 0..dp_degree*replicas).
     _INFLIGHT_SHM_LANES: int = 256
+    _pin_targets: dict[int, Dataset] | None = None
 
     def __init__(
         self,
@@ -622,6 +674,11 @@ class MTPPipeline:
     ) -> None:
         import cloudpickle
 
+        self._pin_targets = {
+            i: ds
+            for i, ds in pipeline.ws.datasets_by_id.items()
+            if ds._needs_catalog_pin()
+        }
         self._buffer_size = buffer_size
         capacity = _prefetch_capacity(buffer_size) if prefetch is None else prefetch
         pin_memory = pipeline._options.pin_memory
@@ -631,11 +688,13 @@ class MTPPipeline:
             )
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
-        # Use the engine's start method (RuntimeOptions.mp_context, default
-        # "spawn"), never fork: the parent's live CUDA and obstore tokio runtime
-        # don't survive fork(), so a forked child segfaults. The IPC primitives
-        # below must share this context with the Process.
-        ctx = _resolve_mp_context(pipeline._options.mp_context)
+        # The coordinator and its IPC primitives must use the same context.
+        opts = pipeline._options
+        ctx = _resolve_mp_context(
+            opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
+        )
+        # Serializing user objects can initialize native runtimes in the trainer.
+        pipeline_bytes = cloudpickle.dumps(pipeline)
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping
@@ -659,8 +718,6 @@ class MTPPipeline:
             ctypes.c_int, self._INFLIGHT_SHM_LANES
         )
 
-        pipeline_bytes = cloudpickle.dumps(pipeline)
-
         self._process = cast(Any, ctx).Process(
             target=_mtp_worker,
             args=(
@@ -671,18 +728,26 @@ class MTPPipeline:
                 buffer_size,
                 self._inflight_shm,
             ),
-            kwargs={"gc_freeze": gc_freeze},
+            kwargs={"gc_freeze": gc_freeze, "pin_ids": tuple(self._pin_targets)},
             daemon=False,
             name="zephon-mtp-worker",
         )
-        self._process.start()
-        # Close subprocess end of the pipe in the main process
-        sub_conn.close()
+        try:
+            with protect_fork(ctx):
+                self._process.start()
+        except BaseException:
+            self._main_conn.close()
+            self._data_q.close()
+            raise
+        finally:
+            # Close the subprocess end of the pipe in the trainer.
+            sub_conn.close()
 
         self._closed = False
         self._exhausted = False
         self._last_state: dict[str, Any] | None = None
         self._last_state_is_local = False
+        self.last_round_id: str | None = None
 
         # All data_q reads go through the prefetcher (single reader).  With
         # capacity 0 it is a plain passthrough; otherwise a low-priority
@@ -765,6 +830,32 @@ class MTPPipeline:
         prefetch.stop()
         _shutdown_process(process, main_conn, data_q)
 
+    def _adopt_catalog_pins(self, pins: _CatalogPins) -> None:
+        targets = self._pin_targets
+        if targets:
+            for i, handle in pins.handles.items():
+                targets[i]._pin_catalog(handle, pins.directory)
+            self._pin_targets = None
+
+    def _request_checkpoint(self, local: bool) -> None:
+        targets = self._pin_targets
+        self._main_conn.send(
+            (
+                _LOCAL_CHECKPOINT if local else _CHECKPOINT,
+                tuple(targets) if targets else None,
+            )
+        )
+
+    def _remember_checkpoint(
+        self, reply: _CheckpointReply, local: bool
+    ) -> dict[str, Any]:
+        if reply.pins is not None:
+            self._adopt_catalog_pins(reply.pins)
+        self._last_state = reply.state
+        self._last_state_is_local = local
+        self.last_round_id = reply.last_round_id
+        return reply.state
+
     def __iter__(self) -> Iterator[StreamItem]:
         """Yield items from the prefetch buffer, ACKing each on dequeue.
 
@@ -793,6 +884,9 @@ class MTPPipeline:
                         f"(pid {self._process.pid}, exit code {self._process.exitcode})"
                     ) from exc
 
+            if isinstance(msg, _CatalogPins):
+                self._adopt_catalog_pins(msg)
+                continue
             if isinstance(msg, _StopSentinel):
                 self._exhausted = True
                 return
@@ -859,7 +953,7 @@ class MTPPipeline:
                 "a checkpoint is available."
             )
         try:
-            self._main_conn.send((_LOCAL_CHECKPOINT if local else _CHECKPOINT, None))
+            self._request_checkpoint(local)
         except (BrokenPipeError, EOFError, OSError) as exc:
             exitcode = self._process.exitcode
             self.close()
@@ -884,9 +978,7 @@ class MTPPipeline:
         if tag != _STATE_DICT:
             self.close()
             raise RuntimeError(f"Expected _STATE_DICT response, got tag={tag}")
-        self._last_state = val
-        self._last_state_is_local = local
-        return val
+        return self._remember_checkpoint(val, local)
 
     def capture_final_state(
         self, timeout: float = _CHECKPOINT_TIMEOUT_S, *, local: bool = False
@@ -910,7 +1002,7 @@ class MTPPipeline:
         if self._closed:
             return
         try:
-            self._main_conn.send((_LOCAL_CHECKPOINT if local else _CHECKPOINT, None))
+            self._request_checkpoint(local)
         except (BrokenPipeError, OSError):
             return
 
@@ -923,8 +1015,7 @@ class MTPPipeline:
                 except (EOFError, OSError):
                     return
                 if tag == _STATE_DICT:
-                    self._last_state = val
-                    self._last_state_is_local = local
+                    self._remember_checkpoint(val, local)
                 elif tag == _CHECKPOINT_ERROR:
                     warnings.warn(
                         f"[zephon] MTP mode: checkpoint failed while capturing final state:\n{val}",
@@ -948,8 +1039,7 @@ class MTPPipeline:
                         try:
                             tag, val = self._main_conn.recv()
                             if tag == _STATE_DICT:
-                                self._last_state = val
-                                self._last_state_is_local = local
+                                self._remember_checkpoint(val, local)
                             elif tag == _CHECKPOINT_ERROR:
                                 warnings.warn(
                                     f"[zephon] MTP mode: checkpoint failed while capturing final state:\n{val}",

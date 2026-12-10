@@ -31,7 +31,7 @@ import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -55,7 +55,7 @@ class LoadedCatalog:
     column views are referenced, so the mapped pages are not unmapped early.
     """
 
-    header: dict
+    header: dict[str, Any]
     columns: dict[str, np.ndarray]
     _file: BinaryIO | None = None
     _mmap: mmap.mmap | None = None

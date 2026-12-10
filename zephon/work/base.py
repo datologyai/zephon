@@ -6,7 +6,7 @@
 import copy
 from abc import ABC
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Iterator, Mapping, MutableMapping, Sequence
 
 from zephon._internal.checkpoint import (
@@ -25,14 +25,14 @@ SourcedSampleId = tuple[SampleId, MixtureComponent]
 SamplesPerComponent = MutableMapping[MixtureComponent, list[SampleId]]
 
 
-class MixtureReadMode(str, Enum):
+class MixtureReadMode(StrEnum):
     """Supported sampling strategies when iterating over a ``WorkChunk``."""
 
     WEIGHTED_RANDOM = "weighted_random"
     WEIGHTED_ROUND_ROBIN = "weighted_round_robin"
 
 
-class ComponentOrder(str, Enum):
+class ComponentOrder(StrEnum):
     """How to traverse samples within an individual mixture component."""
 
     AS_IS = "as_is"
@@ -363,6 +363,11 @@ class WorkSource(ABC):
     def requires_token_priming(self) -> bool:
         """Whether :meth:`prime` must run before this source produces chunks."""
         return False
+
+    @property
+    def _priming_may_start_workers(self) -> bool:
+        """Custom priming implementations may use the supplied multiprocessing context."""
+        return self.requires_token_priming
 
     def prime(
         self,

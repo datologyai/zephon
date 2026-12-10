@@ -12,7 +12,7 @@ import functools
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, TypeVar, Union, cast, overload
+from typing import Any, Callable, Optional, Self, TypeVar, Union, cast, overload
 
 from zephon._internal.functional_op import _FunctionalOp
 from zephon._internal.ops.decode_text import DecodeText
@@ -31,9 +31,6 @@ from zephon.ops.config import (
 )
 from zephon.ops.traits import OpTraits
 from zephon.types import SamplePayload, SampleRecord
-
-# Self type for builder methods shared by Pipeline and Branch
-_RecordOpsT = TypeVar("_RecordOpsT", bound="_RecordOps")
 
 # TypeVar for Pipeline methods that mutate the graph or cached plan state
 _PipelineMethod = TypeVar("_PipelineMethod", bound=Callable[..., Any])
@@ -79,9 +76,7 @@ class _RecordOps:
         raise NotImplementedError
 
     @_mutates_graph
-    def decode_text(
-        self: _RecordOpsT, parallelism: Optional[int] = None, **kwargs: Any
-    ) -> _RecordOpsT:
+    def decode_text(self, parallelism: Optional[int] = None, **kwargs: Any) -> Self:
         self._attach(
             "decode_text",
             DecodeText(**kwargs),
@@ -92,13 +87,13 @@ class _RecordOps:
 
     @_mutates_graph
     def map_transform(
-        self: _RecordOpsT,
+        self,
         transform_fn: Callable[[SamplePayload], SamplePayload | None],
         *,
         drop_none: bool = True,
         placement: str = "auto",
         parallelism: Optional[int] = None,
-    ) -> _RecordOpsT:
+    ) -> Self:
         """Add a map-style transformation operator.
 
         Applies a user-provided transformation function to each sample's payload.
@@ -130,17 +125,17 @@ class _RecordOps:
 
     @overload
     def add_op(
-        self: _RecordOpsT,
+        self,
         op: BaseOp,
         /,
         *,
         name: Optional[str] = None,
         placement: str = "auto",
-    ) -> _RecordOpsT: ...
+    ) -> Self: ...
 
     @overload
     def add_op(
-        self: _RecordOpsT,
+        self,
         name: str,
         /,
         *,
@@ -156,11 +151,11 @@ class _RecordOps:
         batch_shape_sensitive: bool = False,
         requires_serial_state: bool = False,
         preserves_records: bool | None = None,
-    ) -> _RecordOpsT: ...
+    ) -> Self: ...
 
     @_mutates_graph
     def add_op(
-        self: _RecordOpsT,
+        self,
         name_or_op: Union[str, BaseOp],
         /,
         *,
@@ -177,7 +172,7 @@ class _RecordOps:
         batch_shape_sensitive: Optional[bool] = None,
         requires_serial_state: Optional[bool] = None,
         preserves_records: Optional[bool] = None,
-    ) -> _RecordOpsT:
+    ) -> Self:
         """Append a custom operator — two forms.
 
         **Instance form**: ``pipe.add_op(op, name=..., placement=...)``.
@@ -409,7 +404,7 @@ class _RecordOps:
 
     @_mutates_graph
     def tokenize(
-        self: _RecordOpsT,
+        self,
         tokenizer: Any | None = None,
         tokenizer_id: str | None = None,
         *,
@@ -429,7 +424,7 @@ class _RecordOps:
         eos_token_id: int | None = None,
         placement: str = "auto",
         parallelism: Optional[int] = None,
-    ) -> _RecordOpsT:
+    ) -> Self:
         """Tokenize a text field.
 
         Array outputs preserve the dtype supplied by the tokenizer, which may be
@@ -460,12 +455,12 @@ class _RecordOps:
 
     @_mutates_graph
     def expand_chat(
-        self: _RecordOpsT,
+        self,
         *,
         field: str = "messages",
         placement: str = "auto",
         parallelism: int | None = None,
-    ) -> _RecordOpsT:
+    ) -> Self:
         """Emit one conversation prefix per user query containing an assistant.
 
         Each prefix ends before the next user, or at the end of the input.
@@ -496,7 +491,7 @@ class _RecordOps:
 
     @_mutates_graph
     def tokenize_chat(
-        self: _RecordOpsT,
+        self,
         tokenizer: Any | None = None,
         tokenizer_id: str | None = None,
         *,
@@ -519,7 +514,7 @@ class _RecordOps:
         preserve_upstream_payload: bool = False,
         placement: str = "auto",
         parallelism: Optional[int] = None,
-    ) -> _RecordOpsT:
+    ) -> Self:
         """Tokenize each conversation into token IDs and a loss mask.
 
         Reads role/content messages from ``field`` (default: ``messages``).
