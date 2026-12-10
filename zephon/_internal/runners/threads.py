@@ -18,6 +18,7 @@ from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
     StopToken,
+    _discard_queued,
     _QueueLike,
 )
 from zephon._internal.runners.queue_drain import (
@@ -79,6 +80,16 @@ class _ThreadOperatorState(QueueDrainOperatorState[RunnerResult]):
         )
         result_capacity = max(1, self.queue_capacity * self.parallelism)
         self.result_queue = queue.Queue[RunnerResult](maxsize=result_capacity)
+
+    def start_run(self) -> None:
+        """Also drop results of the last run that no pump handled.
+
+        A pump that raised stops reading ``result_queue`` and may leave
+        ``_local_results`` unhandled; the queue outlives the run.
+        """
+        super().start_run()
+        self._local_results.clear()
+        _discard_queued(self.result_queue)
 
     def acquire_instance(self) -> BaseOp:
         return self._instance_queue.get()
