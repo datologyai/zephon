@@ -107,7 +107,10 @@ def record_obstore_use() -> None:
 def _resident_cuda_driver() -> ctypes.CDLL:
     # RTLD_NOLOAD only opens a resident driver. A failed lookup raises, so the
     # cache retries if a framework loads CUDA between successive forks.
-    return ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
+    driver = ctypes.CDLL("libcuda.so.1", mode=os.RTLD_NOLOAD)
+    driver.cuDeviceGetCount.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    driver.cuDeviceGetCount.restype = ctypes.c_int
+    return driver
 
 
 def _can_probe_cuda() -> bool:
@@ -133,8 +136,6 @@ def _cuda_driver_initialized() -> bool:
         if not _can_probe_cuda():
             return False
         get_count = _resident_cuda_driver().cuDeviceGetCount
-        get_count.argtypes = [ctypes.POINTER(ctypes.c_int)]
-        get_count.restype = ctypes.c_int
         # cuDeviceGetCount requires prior cuInit. The runtime's cudaGetDeviceCount
         # would initialize CUDA itself. Success matters even if the count is zero.
         if get_count(ctypes.byref(ctypes.c_int())) != 0:
