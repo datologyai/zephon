@@ -60,11 +60,13 @@ def _exercise_cuda_trainer() -> None:
     status = driver.cuDeviceGetCount(ctypes.byref(ctypes.c_int()))
     if status != 3:  # CUDA_ERROR_NOT_INITIALIZED
         raise SystemExit(_CUDA_UNAVAILABLE)
-    assert run_pipeline("fork") == ["fork"]
+    warning = "Zephon is forking after CUDA initialization"
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=warning, category=RuntimeWarning)
+        assert run_pipeline("fork") == ["fork"]
     status = driver.cuInit(0)
     if status != 0:
         raise SystemExit(_CUDA_UNAVAILABLE)
-    warning = "Zephon is forking after CUDA initialization"
     # Container procfs implementations may omit process flags. Zephon then skips
     # the native probe because the driver could have been inherited across fork.
     flags = int(Path("/proc/self/stat").read_bytes().rsplit(b") ", 1)[1].split()[6])

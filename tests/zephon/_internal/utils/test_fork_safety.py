@@ -107,6 +107,7 @@ def test_cuda_probe_only_runs_for_fork(
 def test_cuda_probe_ignores_unavailable_driver_state(
     monkeypatch: pytest.MonkeyPatch, outcome: int | Exception
 ) -> None:
+    monkeypatch.setattr(fork_safety, "_cuda_init_pid", None)
     monkeypatch.setattr(fork_safety, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(fork_safety, "_can_probe_cuda", lambda: True)
     driver = mock.Mock(spec=["cuDeviceGetCount"])
