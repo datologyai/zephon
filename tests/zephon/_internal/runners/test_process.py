@@ -1005,6 +1005,11 @@ class TestFeederErrorDetection:
         q = self._make_queue(maxsize=10, transport=transport)
         try:
             q.put("before")
+            # Wait for the feeder thread to finish writing "before" to the
+            # transport before invoking _on_queue_feeder_error from the test
+            # thread; otherwise _frame_writer.clear() races with the active
+            # frame write on socketpair (especially under free-threaded 3.14t).
+            assert q._reader.poll(5.0)
 
             try:
                 raise RuntimeError("test_interleave")
