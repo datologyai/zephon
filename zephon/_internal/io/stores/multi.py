@@ -104,7 +104,11 @@ def prepare_cloud_catalogs_for_fork(
     *,
     fork_required: bool = True,
 ) -> bool:
-    """Prepare pending cloud catalogs. Return whether disk preflight ran."""
+    """Prepare cloud catalogs without initializing obstore in a clean fork parent.
+
+    A required fork rejects prior obstore use; calibration alone may hit its
+    cache and skip the fork. Return whether the complete disk budget was checked.
+    """
     if fork_required:
         check_obstore_before_fork()
     cloud = {
@@ -133,21 +137,22 @@ def prepare_cloud_catalogs_for_fork(
         {key: ds for key, ds in datasets.items() if key not in pending}
     )
     with ExitStack() as stack:
+        future = None
         with discovery_context(fork_required=fork_required) as ctx:
-            if ctx is None:
-                directory, resolved = _discover_cloud_catalogs(
-                    pending, options, other_parquet
-                )
-            else:
+            if ctx is not None:
                 pool = stack.enter_context(
                     StartupProcessPool(max_workers=1, mp_context=ctx)
                 )
+                # A fork-context executor starts its worker on the first submit.
                 future = pool.submit(
                     _discover_cloud_catalogs, pending, options, other_parquet
                 )
         # Release the fork guard before blocking on remote I/O.
-        if ctx is not None:
-            directory, resolved = future.result()
+        directory, resolved = (
+            _discover_cloud_catalogs(pending, options, other_parquet)
+            if future is None
+            else future.result()
+        )
     for key, ds in resolved.items():
         handle = ds._catalog_handle
         assert handle is not None
@@ -245,8 +250,13 @@ def _cacheable_dataset_flags(
     cacheable = False
     parquet = False
     for dataset in datasets.values():
-        backend = dataset.backend
-        kind = backend.get("kind") if isinstance(backend, dict) else None
+        # An explicit from_path format suffices for budgeting, even on a cold descriptor.
+        source = dataset._source
+        if source is not None and source[1] is not None:
+            kind = source[1]
+        else:
+            backend = dataset.backend
+            kind = backend.get("kind") if isinstance(backend, dict) else None
         if not isinstance(kind, str) or kind == "inmem":
             continue
         cacheable = True
