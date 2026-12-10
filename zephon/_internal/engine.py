@@ -84,7 +84,7 @@ from zephon._internal.runners.process import ProcessStageRunner
 from zephon._internal.runners.threads import ThreadStageRunner
 from zephon._internal.runtime_spec import RuntimeSpec
 from zephon._internal.stream import EngineSample, LanePtr, RunnerStageOut
-from zephon._internal.utils.fork_safety import check_obstore_before_fork, uses_fork
+from zephon._internal.utils.fork_safety import uses_fork
 from zephon._internal.utils.rank import rank_ctx
 from zephon._internal.world import World, check_step_lane_windows
 from zephon.observability import ExecutionTrackingMode
@@ -305,10 +305,12 @@ class Engine:
             ),
         }
         # Pipeline construction leaves discovery lazy. Resolve pending cloud catalogs here before workers fork.
-        if uses_fork(self._mp_context) and runtime_spec.uses_process_runner:
-            check_obstore_before_fork()
-            prepare_cloud_catalogs_for_fork(datasets_by_id, opts.io_options)
-        if has_cacheable_dataset(datasets_by_id):
+        cache_checked = (
+            uses_fork(self._mp_context)
+            and runtime_spec.uses_process_runner
+            and prepare_cloud_catalogs_for_fork(datasets_by_id, opts.io_options)
+        )
+        if not cache_checked and has_cacheable_dataset(datasets_by_id):
             validate_store_cache_disk_space(datasets_by_id, opts.io_options)
         # Mixture query service for EnsureMixture operator
         base_ctx["get_chunk_mixture"] = self._get_chunk_mixture

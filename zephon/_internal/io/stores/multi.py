@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import multiprocessing as mp
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Iterator, Mapping, cast
@@ -33,6 +32,10 @@ from zephon._internal.io.stores.file_backed import FileBackedDatasetShardView
 from zephon._internal.io.stores.registry import DatasetStoreRegistry
 from zephon._internal.io.types import ShardLocator
 from zephon._internal.utils.disk import check_cache_disk_space
+from zephon._internal.utils.fork_safety import (
+    check_obstore_before_fork,
+    discovery_context,
+)
 from zephon._internal.utils.startup_pool import StartupProcessPool
 from zephon.io.dataset import Dataset
 from zephon.io.options import StoreOptions
@@ -75,7 +78,7 @@ def finalize_dataset_catalogs(
 ) -> Path:
     """Finalize file-backed handles and return their node-local catalog directory.
 
-    Engine preflight and the spawned discovery helper use the same source-key
+    Engine preflight and the discovery helper use the same source-key
     lock in ``finalize`` for one full build per node. The finalized descriptors
     carry the catalog fingerprints that workers use to attach.
     """
@@ -88,23 +91,29 @@ def finalize_dataset_catalogs(
 
 
 def _discover_cloud_catalogs(
-    datasets: Mapping[int, Dataset], options: StoreOptions
+    datasets: Mapping[int, Dataset], options: StoreOptions, other_parquet: bool
 ) -> tuple[Path, Mapping[int, Dataset]]:
     """Return finalized descriptors and the directory where the helper built them."""
+    validate_store_cache_disk_space(datasets, options, other_parquet=other_parquet)
     return finalize_dataset_catalogs(datasets, options), datasets
 
 
 def prepare_cloud_catalogs_for_fork(
-    datasets: Mapping[int, Dataset], options: StoreOptions
-) -> None:
-    """Keep remote metadata I/O out of a process that will fork workers."""
+    datasets: Mapping[int, Dataset],
+    options: StoreOptions,
+    *,
+    fork_required: bool = True,
+) -> bool:
+    """Prepare pending cloud catalogs. Return whether disk preflight ran."""
+    if fork_required:
+        check_obstore_before_fork()
     cloud = {
         key: ds
         for key, ds in datasets.items()
         if RouterStorageBackend.uses_obstore(ds._source_path() or "")
     }
     if not cloud:
-        return
+        return False
     directory = set_catalog_dir(options)
     # With spawn, preflight can rebuild a missing catalog from cloud storage in this process.
     # Before fork, check the pinned catalog locally so a helper handles any cloud I/O.
@@ -118,16 +127,32 @@ def prepare_cloud_catalogs_for_fork(
         )
     }
     if not pending:
-        return
-    # One future returns pinned handles or raises the child error. Shard arrays stay on disk.
-    with StartupProcessPool(max_workers=1, mp_context=mp.get_context("spawn")) as pool:
-        directory, resolved = pool.submit(
-            _discover_cloud_catalogs, pending, options
-        ).result()
+        return False
+    # The cache budget covers the whole mixture, including decoded local Parquet.
+    _, other_parquet = _cacheable_dataset_flags(
+        {key: ds for key, ds in datasets.items() if key not in pending}
+    )
+    with ExitStack() as stack:
+        with discovery_context(fork_required=fork_required) as ctx:
+            if ctx is None:
+                directory, resolved = _discover_cloud_catalogs(
+                    pending, options, other_parquet
+                )
+            else:
+                pool = stack.enter_context(
+                    StartupProcessPool(max_workers=1, mp_context=ctx)
+                )
+                future = pool.submit(
+                    _discover_cloud_catalogs, pending, options, other_parquet
+                )
+        # Release the fork guard before blocking on remote I/O.
+        if ctx is not None:
+            directory, resolved = future.result()
     for key, ds in resolved.items():
         handle = ds._catalog_handle
         assert handle is not None
         datasets[key]._pin_catalog(handle, directory)
+    return True
 
 
 def _attached_entries(
@@ -232,13 +257,15 @@ def _cacheable_dataset_flags(
 def validate_store_cache_disk_space(
     datasets: Mapping[int, Dataset],
     options: StoreOptions | None = None,
+    *,
+    other_parquet: bool = False,
 ) -> None:
     """Preflight the complete on-disk cache budget before workers start."""
     store_opts = StoreOptions.from_any(options)
     cacheable, parquet = _cacheable_dataset_flags(datasets)
     if not cacheable:
         return
-    if parquet:
+    if parquet or other_parquet:
         validate_parquet_cache_disk_space(store_opts)
         return
     if store_opts.cache.enabled:

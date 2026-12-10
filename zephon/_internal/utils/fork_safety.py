@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import multiprocessing as mp
 import os
 import sys
 import threading
@@ -85,6 +86,36 @@ def protect_fork(ctx: BaseContext) -> Generator[None, None, None]:
             yield
         finally:
             _forking = was_forking
+
+
+def _can_fork_discovery() -> bool:
+    # The helper runs native storage code. On Linux procfs includes threads
+    # started by native libraries that threading.active_count() cannot see.
+    if sys.platform != "linux" or "fork" not in mp.get_all_start_methods():
+        return False
+    try:
+        with os.scandir("/proc/self/task") as tasks:
+            return next(tasks, None) is not None and next(tasks, None) is None
+    except OSError:
+        return False
+
+
+@contextmanager
+def discovery_context(
+    *, fork_required: bool
+) -> Generator[BaseContext | None, None, None]:
+    """Choose a helper at submission time; None means this process owns obstore."""
+    with _start_lock:
+        if fork_required:
+            check_obstore_before_fork()
+        if _obstore_pid is None and _can_fork_discovery():
+            ctx = mp.get_context("fork")
+            with protect_fork(ctx):
+                yield ctx
+            return
+        # A raw-fork child cannot reuse an ancestor's runtime even for discovery.
+        inline = _obstore_pid == os.getpid()
+    yield None if inline else mp.get_context("spawn")
 
 
 def record_obstore_use() -> None:
