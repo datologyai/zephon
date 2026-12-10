@@ -691,7 +691,7 @@ def test_cloud_preparation_precedes_token_calibration(
     work.prime.side_effect = lambda **kwargs: calls.append("prime")
     monkeypatch.setattr(
         "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork",
-        lambda datasets, options: calls.append("discover"),
+        lambda datasets, options, *, fork_required: calls.append("discover"),
     )
     pipe._prime_worksource()
     assert calls == (["discover", "prime"] if expect_discovery else ["prime"])
@@ -707,12 +707,26 @@ def test_cloud_preparation_precedes_token_calibration(
     ],
 )
 def test_pinned_priming_only_prepares_for_a_fork_in_this_process(
-    runner: str, launch_mtp: bool, mtp_ctx: str | None, expected: bool
+    runner: str,
+    launch_mtp: bool,
+    mtp_ctx: str | None,
+    expected: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pipe = Pipeline(Mock(_priming_may_start_workers=False)).options(
         runner=runner, mp_context="fork", mtp_mp_context=mtp_ctx
     )
-    assert pipe._priming_needs_fork_preparation(launch_mtp=launch_mtp) is expected
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    pipe._prepare_cloud_for_startup(launch_mtp=launch_mtp, checkpoint=False)
+    if expected:
+        prepare.assert_called_once_with(
+            pipe.ws.datasets_by_id, pipe._options.io_options, fork_required=True
+        )
+    else:
+        prepare.assert_not_called()
 
 
 def test_start_requires_mtp() -> None:

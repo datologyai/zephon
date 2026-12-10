@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,19 @@ class InsufficientCacheSpaceError(RuntimeError):
             f"{_DISABLE_ENV}=1 to bypass this check (e.g. on filesystems that "
             "misreport free space)."
         )
+
+    def __reduce__(
+        self,
+    ) -> tuple[Callable[[], "InsufficientCacheSpaceError"], tuple[()]]:
+        """Preserve the budget details when discovery reports this error from a helper."""
+        return partial(
+            type(self),
+            root=self.root,
+            limit_bytes=self.limit_bytes,
+            free_bytes=self.free_bytes,
+            existing_bytes=self.existing_bytes,
+            device_total=self.device_total,
+        ), ()
 
 
 def _existing_ancestor(path: Path) -> tuple[Path, os.stat_result]:

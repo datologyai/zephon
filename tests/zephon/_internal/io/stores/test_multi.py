@@ -572,3 +572,18 @@ def test_prepare_cloud_catalogs_attaches_from_helper_after_directory_switch(
 
     assert len(dataset) == 3
     assert not (tmp_path / "other").exists()
+
+
+def test_required_fork_fails_before_launching_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from zephon._internal.utils import fork_safety
+
+    monkeypatch.setattr(fork_safety, "_obstore_pid", 1)
+    helper = Mock()
+    monkeypatch.setattr(multi_store, "StartupProcessPool", helper)
+    ds = Dataset.from_path("demo", "s3://bucket/data")
+    with pytest.raises(fork_safety.UnsafeForkError):
+        multi_store.prepare_cloud_catalogs_for_fork({0: ds}, StoreOptions())
+    helper.assert_not_called()
+    assert ds._metadata is None

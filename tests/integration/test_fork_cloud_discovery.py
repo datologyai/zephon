@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from zephon import Pipeline
+from zephon._internal.utils.disk import InsufficientCacheSpaceError
+from zephon._internal.utils.fork_safety import UnsafeForkError
 from zephon.build_index import build_index
 from zephon.io.dataset import Dataset
 from zephon.work.static_mixture import StaticMixtureWorkSource
@@ -19,35 +21,76 @@ from zephon.work.token_estimation import TokenEstimation
 pytestmark = pytest.mark.integration
 
 
+def _one_token(payload: object) -> int:
+    return 1
+
+
 def _read_cloud(
     cache: Path, worker_ctx: str, mtp_ctx: str | None, scenario: str
 ) -> None:
     dataset = Dataset.from_path("demo", "s3://bucket/data", fmt="jsonl")
-    if scenario in {"after_count", "reject_fork_after_count"}:
+    if scenario in {
+        "after_count",
+        "reject_fork_after_count",
+        "ratio_hit",
+        "ratio_miss",
+        "dirty_mtp",
+    }:
         assert len(dataset) == 2
-    pinned = scenario == "daemon_pinned"
+    datasets = [dataset]
+    estimation = None
+    if scenario in {
+        "daemon_pinned",
+        "checkpoint_pinned",
+        "dirty_mtp",
+        "space_during_priming",
+    }:
+        estimation = TokenEstimation(primer=1.0)
+    elif scenario in {"seed_ratios", "ratio_hit", "ratio_miss"}:
+        estimation = TokenEstimation(
+            measure=_one_token, calibration_samples=2, calibration_shards_min=1
+        )
+    if scenario.startswith("space_"):
+        datasets.append(
+            Dataset.from_path("local", str(cache.parent / "parquet"), fmt="parquet")
+        )
     work = StaticMixtureWorkSource(
-        [dataset],
-        {"demo": 1.0},
+        datasets,
+        dict.fromkeys((ds.name for ds in datasets), 1.0 / len(datasets)),
         chunk_size=2,
-        token_estimation=TokenEstimation(primer=1.0) if pinned else None,
+        token_estimation=estimation,
     )
     pipe = (
         Pipeline(work)
         .decode_text()
         .options(
-            runner="inline" if pinned else "process",
+            runner="inline" if scenario == "daemon_pinned" else "process",
             max_workers=1,
             mtp_mode=mtp_ctx is not None,
             mp_context=worker_ctx,
             mtp_mp_context=mtp_ctx,
-            io_options={"cache": {"root": str(cache), "limit_bytes": 1 << 20}},
+            io_options={
+                "cache": {"root": str(cache), "limit_bytes": 1 << 20},
+                "parquet": {"rg_cache": {"enabled": True, "limit_bytes": 1 << 60}}
+                if scenario.startswith("space_")
+                else {},
+            },
         )
     )
-    if scenario == "reject_fork_after_count":
-        with pytest.raises(RuntimeError, match="Cannot fork after Zephon used obstore"):
+    if scenario.startswith("space_"):
+        with pytest.raises(InsufficientCacheSpaceError) as error:
+            list(pipe)
+        assert error.value.limit_bytes >= 1 << 60
+        assert not list(cache.rglob("*.fp"))
+        return
+    if scenario in {"reject_fork_after_count", "ratio_miss", "dirty_mtp"}:
+        with pytest.raises(
+            UnsafeForkError, match="Cannot fork after Zephon used obstore"
+        ):
             list(pipe)
         return
+    if scenario.startswith("checkpoint_"):
+        assert pipe.checkpoint()
     records = list(pipe)
     assert sorted(r.payload["text"] for r in records) == ["hello", "world"]
     if mtp_ctx is not None:
@@ -68,6 +111,14 @@ def _read_cloud(
         ("spawn", None, "cold"),
         ("fork", "spawn", "after_count"),
         ("fork", None, "reject_fork_after_count"),
+        ("fork", "spawn", "checkpoint_pinned"),
+        ("spawn", "fork", "checkpoint_pinned"),
+        ("spawn", "fork", "checkpoint_samples"),
+        ("spawn", "fork", "dirty_mtp"),
+        ("fork", "spawn", "ratio_hit"),
+        ("fork", "spawn", "ratio_miss"),
+        ("fork", None, "space_at_engine"),
+        ("fork", None, "space_during_priming"),
     ],
 )
 def test_cloud_pipeline_startup(
@@ -83,6 +134,14 @@ def test_cloud_pipeline_startup(
     (root / "data.jsonl").write_text('{"text":"hello"}\n{"text":"world"}\n')
     build_index("jsonl", root, progress=False)
 
+    if scenario.startswith("space_"):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        local = tmp_path / "parquet"
+        local.mkdir()
+        pq.write_table(pa.table({"text": ["alpha", "beta"]}), local / "part.parquet")
+
     class Handler(SimpleHTTPRequestHandler):
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             with (tmp_path / "requests.log").open("a") as log:
@@ -96,19 +155,23 @@ def test_cloud_pipeline_startup(
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     # Fresh interpreter with no pytest plugins or HTTP server threads to inherit.
-    proc = mp.get_context("spawn").Process(
-        target=_read_cloud,
-        args=(tmp_path / "cache", worker_ctx, mtp_ctx, scenario),
-        daemon=scenario == "daemon_pinned",
-    )
     try:
-        proc.start()
-        proc.join(45)
-        assert proc.exitcode == 0
+        scenarios = ["seed_ratios", scenario] if scenario == "ratio_hit" else [scenario]
+        for run in scenarios:
+            proc = mp.get_context("spawn").Process(
+                target=_read_cloud,
+                args=(tmp_path / "cache", worker_ctx, mtp_ctx, run),
+                daemon=run == "daemon_pinned",
+            )
+            proc.start()
+            try:
+                proc.join(45)
+                assert proc.exitcode == 0
+            finally:
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join()
     finally:
-        if proc.is_alive():
-            proc.kill()
-            proc.join()
         server.shutdown()
         server.server_close()
         thread.join()

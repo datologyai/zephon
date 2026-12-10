@@ -1255,29 +1255,43 @@ class Pipeline(_RecordOps):
             ops.append(node.op)
         return _PreTokenizeReplay(ops) if ops else None
 
-    def _priming_needs_fork_preparation(self, *, launch_mtp: bool) -> bool:
-        # Daemon loaders cannot launch multiprocessing children and MTP runs inline.
+    def _prepare_cloud_for_startup(self, *, launch_mtp: bool, checkpoint: bool) -> None:
         if mp.current_process().daemon:
-            return False
+            return
         opts = self._options
-        if launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context):
-            return True
-        return uses_fork(opts.mp_context) and (
-            self.ws._priming_may_start_workers
-            or (not launch_mtp and self._compile().uses_process_runner)
+        mtp_forks = launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        fork_workers = uses_fork(opts.mp_context)
+        # A fresh checkpoint builds an engine here even when iteration will launch MTP.
+        engine_forks = (
+            fork_workers
+            and (checkpoint or not launch_mtp)
+            and self._compile().uses_process_runner
         )
+        if (
+            mtp_forks
+            or engine_forks
+            or (fork_workers and self.ws._priming_may_start_workers)
+        ):
+            prepare_cloud_catalogs_for_fork(
+                self.ws.datasets_by_id,
+                opts.io_options,
+                fork_required=engine_forks or (mtp_forks and not checkpoint),
+            )
 
-    def _prime_worksource(self, *, in_mtp: bool = False) -> None:
+    def _prime_worksource(
+        self, *, checkpoint: bool = False, in_mtp: bool = False
+    ) -> None:
         """Prime token-aware work sources before worker pickling.
 
         Restores keep checkpointed ratios instead of remeasuring, so a
         tokenizer or data change cannot silently shift the mixture.
         """
-        if not self.ws.requires_token_priming:
+        needs_priming = self.ws.requires_token_priming
+        if not (needs_priming or checkpoint):
             return
         # Restores still need graph validation even though ratios come from
         # the checkpoint.
-        tokenize = self._validate_token_mixture_graph()
+        tokenize = self._validate_token_mixture_graph() if needs_priming else None
         if self._pending_restore is not None:
             return
         if self._engine is not None and not self._engine._closed:
@@ -1285,11 +1299,11 @@ class Pipeline(_RecordOps):
             return
         set_catalog_dir(self._options.io_options)
         # Token calibration can read shard metadata and fork workers before an Engine exists.
-        opts = self._options
-        if self._priming_needs_fork_preparation(
-            launch_mtp=opts.mtp_mode and not in_mtp
-        ):
-            prepare_cloud_catalogs_for_fork(self.ws.datasets_by_id, opts.io_options)
+        self._prepare_cloud_for_startup(
+            launch_mtp=self._options.mtp_mode and not in_mtp, checkpoint=checkpoint
+        )
+        if not needs_priming:
+            return
         self.ws.prime(
             io_options=self._options.io_options,
             counting_spec=(
@@ -1814,7 +1828,7 @@ class Pipeline(_RecordOps):
             )
         # The only engine build that bypasses __iter__: prime first, or the
         # checkpoint serializes unprimed token lanes no restore can prime.
-        self._prime_worksource()
+        self._prime_worksource(checkpoint=True)
         self._ensure()
         assert self._engine is not None
         return self._engine.state_dict()
