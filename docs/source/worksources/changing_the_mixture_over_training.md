@@ -187,7 +187,9 @@ token budget when you select its records; Zephon then reads each record once.
 
 A dataset that the schedule holds at weight 0 is not read while it is there. If the source
 would end, or the schedule would finish, with such a dataset still holding records, Zephon
-raises instead of skipping them; keep a small positive weight until it runs dry.
+raises instead of skipping them by default: keep a small positive weight until it runs dry.
+Pass `leftover_policy="drop"` to stop without those records instead. The source then logs
+how many records each dataset leaves unread.
 Redistribution works with both chunk-round and token-positioned schedules. A dataset that
 runs dry can end its chunk early, which would move every later optimizer step of a step plan.
 
@@ -213,6 +215,33 @@ work_source = ScheduledMixtureWorkSource(
     token_estimation=TokenEstimation(),
 )
 ```
+
+To size each phase to the dataset it leads, ask the pipeline for its estimates first.
+`Pipeline.estimated_tokens()` primes the work source through the pipeline's tokenize op,
+as iteration would, and returns the estimated tokens each dataset holds. These are the
+counts the schedule's positions use, so phases placed at their running totals end where
+each dataset would be read in full:
+
+```python
+def build(work_source):
+    return Pipeline(work_source).tokenize(tokenizer_id=..., field="text")  # ...
+
+estimate = build(
+    StaticMixtureWorkSource(datasets, dict.fromkeys(names, 1), token_estimation=TokenEstimation())
+).estimated_tokens()
+starts = itertools.accumulate((estimate[name] for name in names[:-1]), initial=0)
+pipeline = build(
+    ScheduledMixtureWorkSource(
+        datasets,
+        MixtureSchedule(phases=[(round(s), lead(n)) for s, n in zip(starts, names)], unit="token"),
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(),
+    )
+)
+```
+
+Priming is cached, so the second pipeline reuses the first one's measurement as long as
+the datasets, seed and tokenizer match.
 
 Near a boundary, the current mixture's mean estimated record cost determines how many
 records each lane should draw. A boundary exactly one round away uses a full chunk.
