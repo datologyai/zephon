@@ -7,11 +7,17 @@ permissions:
 # reporting `Unit Tests Gate` green so required checks never hang.
 on:
   push:
+    # main is gated by merge_group (full matrix pre-merge); pushes to main
+    # only run tests when uv.lock or pyproject.toml changes (via `changes`)
+    # so the 3.14t venv caches stay warm on main for PRs to restore.
     branches:
     - main
     - release/*
   pull_request:
   merge_group: {}
+  schedule:
+    # Weekly full-matrix backstop on main (catches runner-image / upstream drift)
+    - cron: '0 3 * * 0'
   workflow_call:
   workflow_dispatch: {}
 
@@ -36,6 +42,7 @@ jobs:
       id: filter
       env:
         EVENT_NAME: ${{ github.event_name }}
+        REF: ${{ github.ref }}
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
       run: |
         if [[ "$EVENT_NAME" != "pull_request" && "$EVENT_NAME" != "merge_group" && "$EVENT_NAME" != "push" ]]; then
@@ -49,6 +56,16 @@ jobs:
         changed=$(git diff --name-only "$BASE_SHA...HEAD")
         if [[ -z "$changed" ]]; then
           echo "run_tests=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" ]]; then
+          # main is already verified pre-merge by merge_group; only re-run on
+          # lockfile/pyproject changes so 3.14t venv caches refresh on main.
+          if printf '%s\n' "$changed" | grep -qE '^(uv\.lock|pyproject\.toml)$'; then
+            echo "run_tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_tests=false" >> "$GITHUB_OUTPUT"
+          fi
           exit 0
         fi
         if printf '%s\n' "$changed" | grep -vqE '^([^/]+\.md|docs/)'; then
@@ -66,9 +83,9 @@ jobs:
     strategy:
       matrix:
         # PRs test the lowest (3.11) and highest (3.14t) Python boundaries;
-        # merge_group, main, release/*, workflow_dispatch, workflow_call, and
-        # PRs carrying `full-ci` (added before pushing or reopening) also test
-        # intermediate 3.12 and 3.13.
+        # merge_group, schedule, release/*, lockfile pushes to main,
+        # workflow_dispatch, workflow_call, and PRs carrying `full-ci` (added
+        # before pushing or reopening) also test intermediate 3.12 and 3.13.
         python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13"]' || '["3.11"]') }}
         runner: ["ubuntu-latest"]
         shard: ["process-runner", "remainder"]
@@ -258,8 +275,8 @@ jobs:
       run: uv run --python 3.12 pytest --run-packaging tests/packaging -ra
 
   ray:
-    # Saved for merge_group / main / release/* / full-ci to preserve zephon-large
-    # capacity for boundary checks during PR iteration.
+    # Saved for merge_group / schedule / release/* / full-ci (and lockfile
+    # pushes to main) to preserve zephon-large capacity during PR iteration.
     name: Ray Tests
     needs: [changes]
     if: needs.changes.outputs.run_tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
