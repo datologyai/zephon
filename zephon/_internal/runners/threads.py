@@ -7,13 +7,17 @@ import queue
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Literal, Sequence, cast
+from typing import Any, Literal, NamedTuple, Sequence, cast
 
 from zephon._internal.graph import Node, Stage
 from zephon._internal.notify import is_sentinel
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
-from zephon._internal.runners.branching import tag_branches
+from zephon._internal.runners.branching import (
+    output_counts,
+    split_branches,
+    tag_branches,
+)
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
@@ -28,7 +32,16 @@ from zephon._internal.runners.queue_drain import (
 from zephon._internal.stream import Microbatch, RunnerStreamIn
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.ops.base import BaseOp, OpContext, StageInfo
-from zephon.types import StreamItem
+from zephon.types import SampleRecord, StreamItem
+
+
+class _WorkDone(NamedTuple):
+    """What a worker thread returns for one batch."""
+
+    outputs: list[StreamItem]
+    proc_ns: int
+    route_codes: bytes | None
+    output_counts: tuple[int, ...] | None
 
 
 @dataclass
@@ -394,18 +407,30 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult
                     queue_depth_snapshot = -1
 
             route = state.route
+            split = self._splits_in_workers(state)
+            count = state.in_branch
 
-            def work(
-                items: list[RunnerStreamIn],
-            ) -> tuple[list[StreamItem], int]:
+            def work(items: list[RunnerStreamIn]) -> _WorkDone:
                 start_ns = self._node_sw.start()
                 outputs = instance.process_many(items)
-                if route is not None:
-                    # U's work, done while its outputs are decoded.
+                codes = counts = None
+                # U's work, done while its outputs are decoded.
+                if split and route is not None:
+                    routed, codes = split_branches(outputs, route.router, route.name)
+                    outputs = list[StreamItem](routed)
+                elif route is not None:
                     outputs = list[StreamItem](
                         tag_branches(outputs, route.router, route.name)
                     )
-                return outputs, self._node_sw.elapsed(start_ns)
+                elif count:
+                    # A branch op's work: what each record gave, for the merge.
+                    counts = output_counts(
+                        cast(list[SampleRecord], items),
+                        cast(list[SampleRecord], outputs),
+                    )
+                return _WorkDone(
+                    outputs, self._node_sw.elapsed(start_ns), codes, counts
+                )
 
             state.inflight.increment()
             try:
@@ -427,11 +452,10 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult
                 return
             state.pump_timer.note("batches_submitted")
 
-        def done_callback(
-            fut: Future[tuple[list[StreamItem], int]],
-        ) -> None:
+        def done_callback(fut: Future[_WorkDone]) -> None:
+            codes = counts = None
             try:
-                result, proc_ns = fut.result()
+                result, proc_ns, codes, counts = fut.result()
             except Exception as exc:  # noqa: BLE001
                 self._record_error(context, exc)
                 result = None
@@ -462,6 +486,8 @@ class ThreadStageRunner(QueueDrainStageRunner[_ThreadOperatorState, RunnerResult
                     queue_depth_snapshot=queue_depth_snapshot,
                     proc_ns=proc_ns,
                     collect_metrics=collect_stats,
+                    route_codes=codes,
+                    output_counts=counts,
                 )
 
                 if should_put:

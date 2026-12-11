@@ -3031,9 +3031,10 @@ def test_process_runner_routes_a_stage_whose_branches_are_all_passthrough(
 def test_process_runner_routes_records_whose_payloads_stay_in_shared_memory(
     processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # U's tensors come back in shared memory. The pump routes each record by
-    # its tag without decoding its payload, and the payload reaches the
-    # branch op and the stage output intact.
+    # U's tensors come back in shared memory. U's worker cut each result by
+    # branch, so the pump routes it by its route codes without decoding a
+    # payload or reading a tag, and the payload reaches the branch op and the
+    # stage output intact.
     stage = _branched_stage(
         {"text": _mark("text"), "chat": None}, u=MapTransform(_with_tensor)
     )
@@ -3041,20 +3042,29 @@ def test_process_runner_routes_records_whose_payloads_stay_in_shared_memory(
         min_item_bytes=0, min_new_allocation_bytes=0, min_forward_bytes=0
     )
     runner = processes(stage, memory_policy=policy)
-    routed: list[tuple[bool, int]] = []
+    lazy: list[bool] = []
+    codes: list[int] = []
     route = runner._route
 
-    def spy(point: Any, items: Sequence[SampleRecord], context: Any) -> None:
+    def spy(
+        point: Any,
+        items: Sequence[SampleRecord],
+        context: Any,
+        route_codes: bytes | None = None,
+    ) -> None:
+        assert route_codes is not None
         for record in items:
-            lazy = isinstance(record.payload, LazyPayload)
-            routed.append((lazy, record.meta.tags[BRANCH_TAG]))
-        route(point, items, context)
+            lazy.append(isinstance(record.payload, LazyPayload))
+            assert BRANCH_TAG not in record.meta.tags
+        codes.extend(route_codes)
+        route(point, items, context, route_codes)
 
     monkeypatch.setattr(runner, "_route", spy)
 
     out = list(runner.run(iter(_branch_recs(["text", "chat", "text", "chat"]))))
 
-    assert routed == [(True, 0), (True, 1), (True, 0), (True, 1)]
+    assert lazy == [True] * 4
+    assert codes == [0, 1, 0, 1]
     assert _paths(out) == [
         (0, ("u", "text")),
         (1, ("u",)),
