@@ -81,6 +81,34 @@ reuses the shards already on disk. The next job reuses them only if it reads exa
 same shards; any difference, such as an added dataset, wipes the cache as before. Reused
 shards count toward `limit_bytes` and are evicted like any other shard.
 
+**Sharing downloads across nodes.** Each node's cache downloads the shards it needs, so
+many nodes that read the same data download it many times. If the nodes mount a common
+directory, such as a network volume, set `shared_root` in `CacheOptions` to it:
+
+```python
+CacheOptions(root="/nvme/zephon", shared_root="/mnt/shared/zephon")
+```
+
+The first node that needs a shard downloads it into the shared directory, and every node
+copies it from there into its own cache. A later node or a later run downloads nothing for
+the shards that are already there, whatever other datasets it reads. The node cache itself
+works as described above; the shared directory only replaces where its downloads come from.
+
+- The shared directory holds whole copies of the source files (a compressed shard stays
+  compressed). A copy appears only once it is complete.
+- A copy is named by the source file's path, size and modification time. A file that is
+  replaced at the source is downloaded again, and the old copy is never served.
+- Nodes do not coordinate: nodes that need the same missing shard at the same moment each
+  download it, and one copy remains.
+- For every shard a node prepares, Zephon still asks the source for the file's size and
+  modification time. Only the download itself is saved.
+- Zephon never deletes from the shared directory. Every file in it is disposable, and a
+  file's modification time is the last time a node copied it, so expire files by age from
+  outside, for example `find /mnt/shared/zephon -type f -mtime +7 -delete`.
+- The directory must be writable, and must neither contain `root` nor lie inside it. An
+  error in the shared directory fails the shard after `download_retry` attempts; Zephon
+  does not fall back to the source.
+
 The cache is disabled by default. Enable it with `enabled=True` or by setting `root`.
 An explicit `enabled=False` keeps it disabled even when `root` is set.
 

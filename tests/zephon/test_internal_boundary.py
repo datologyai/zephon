@@ -159,6 +159,17 @@ _ALLOWED_INTERNAL_TEST_IMPORTS: dict[str, frozenset[str]] = {
             "zephon._internal.ops.prefetch:PrefetchOp",
         }
     ),
+    # Nodes are bare cache managers over an instrumented origin, which counts the
+    # fetches that reach it and stalls one so the node can be killed mid-download.
+    "tests/integration/test_shared_cache.py": frozenset(
+        {
+            "zephon._internal.io.resolvers.cache:CacheManager",
+            "zephon._internal.io.storage:ReadThroughStorageBackend",
+            "zephon._internal.io.storage:RouterStorageBackend",
+            "zephon._internal.io.types:ShardFile",
+            "zephon._internal.io.types:ShardLocator",
+        }
+    ),
     # Inspect native thread pools inside real fetch workers after reader setup.
     "tests/integration/test_reader_options.py": frozenset(
         {
