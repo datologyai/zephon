@@ -160,6 +160,7 @@ EXPECTED_ALL = {
     ],
     "zephon.pipeline": [
         "Branch",
+        "CollatedPipeline",
         "Pipeline",
     ],
     "zephon.build_index": [

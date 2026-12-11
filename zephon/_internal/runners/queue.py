@@ -18,6 +18,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 from multiprocessing import queues as mp_queues
 from multiprocessing.context import BaseContext
@@ -238,15 +239,9 @@ class _FrameWriter(_SocketWriter):
         try:
             self.pending = EncodedMessage(value)
         except BaseException as exc:
-            # Stock _feed exits before its error hook for these failures.
-            if (
-                not isinstance(exc, Exception)
-                or getattr(exc, "errno", None) == errno.EPIPE
-            ):
+            # A fatal exit skips the feeder's exception handling entirely.
+            if not isinstance(exc, Exception):
                 self.abort()
-            elif isinstance(exc, IndexError):
-                # Stock _feed reads IndexError as "buffer empty" and would drop the item.
-                raise RuntimeError("Queue serialization failed") from exc
             raise
         # _feed hands this placeholder to send(); the real frame is self.pending.
         return b""
@@ -288,19 +283,34 @@ def _with_globals(function: FunctionType, **bindings: object) -> FunctionType:
 
 
 class _FeederGlobals:
-    """Namespace used by Queue._start_thread to select a queue's feeder.
+    """Per-queue bindings for CPython's feeder and its serializer."""
 
-    Difference to CPython: the stock thread runs the module-level ``_feed`` and
-    pickler; this hands it a copy of ``_feed`` bound to the queue's codec.
+    def __init__(
+        self, name: str, encode: Callable[[object], bytes | memoryview]
+    ) -> None:
+        self._name = name
+        self._encode = encode
 
-    Startup resolves Queue._feed and Queue's finalizer callbacks. Only _feed
-    needs a private serializer; the remaining attributes delegate to Queue.
-    """
+    @property
+    def _feed(self) -> FunctionType:
+        return _with_globals(getattr(mp_queues.Queue, "_feed"), _ForkingPickler=self)
 
-    def __init__(self, writer: _FrameWriter) -> None:
-        self._feed = _with_globals(
-            getattr(mp_queues.Queue, "_feed"), _ForkingPickler=writer
-        )
+    def dumps(self, value: object) -> bytes | memoryview:
+        """Put a serialization failure in the failed item's reserved queue slot."""
+        try:
+            return self._encode(value)
+        except Exception as exc:
+            if is_shm_error(exc):
+                # Use ENOSPC even if a reducer wrapped it in IndexError or
+                # BrokenPipeError, both of which CPython's feeder special-cases.
+                raise OSError(
+                    errno.ENOSPC, "Queue serialization exhausted shared memory"
+                ) from exc
+            # Re-enqueueing an error from the feeder hook can put it behind later
+            # data or end-of-stream. Encode it here, before the feeder moves on.
+            return self._encode(
+                FeederError(self._name, traceback.format_exc(), shm_usage_str())
+            )
 
     def __getattr__(self, name: str) -> object:
         return getattr(mp_queues.Queue, name)
@@ -308,13 +318,7 @@ class _FeederGlobals:
 
 @dataclass(frozen=True, slots=True)
 class FeederError:
-    """Sentinel enqueued when the feeder thread fails to serialize an item.
-
-    Placed on a queue's internal ``_buffer`` when serialization fails (e.g.
-    ``/dev/shm`` exhaustion with torch tensors).  Contains only strings so it
-    serializes without touching ``/dev/shm``.  The consumer's ``get()`` override
-    checks for it and raises :class:`QueueFeederError`.
-    """
+    """String-only error frame that get() surfaces as QueueFeederError."""
 
     queue_name: str
     traceback: str
@@ -337,14 +341,9 @@ class NamedQueue(mp_queues.Queue):
     free-threaded Python where GC finalizers run in background threads and can
     race with explicit cleanup.
 
-    Overrides ``_on_queue_feeder_error`` so that serialization failures in the
-    background feeder thread (e.g. ``/dev/shm`` exhaustion when pickling torch
-    tensors) are handled as follows:
-
-    * **SHM errors** (``ENOSPC``): retry indefinitely with exponential-jittered
-      backoff, blocking the ``_feed`` thread to provide natural backpressure.
-    * **Other errors**: enqueue a :class:`FeederError` sentinel so the
-      consumer's ``get()`` raises :class:`QueueFeederError`.
+    The feeder retries shared-memory exhaustion with backoff. For a permanent
+    serialization failure it sends a :class:`FeederError` in the item's queue
+    slot, so ``get()`` raises :class:`QueueFeederError` in producer order.
 
     ``transport="socketpair"`` (default) swaps the stock ``os.pipe()`` for an
     AF_UNIX socketpair carrying ``buffer_bytes`` of kernel buffering (see
@@ -513,9 +512,7 @@ class NamedQueue(mp_queues.Queue):
         For all other errors, enqueues a :class:`FeederError` sentinel so the
         consumer's ``get()`` raises :class:`QueueFeederError`.
         """
-        import traceback as tb_mod
-
-        tb_str = tb_mod.format_exc()
+        tb_str = traceback.format_exc()
         if self._transport_state is not None:
             assert self._frame_writer is not None
             self._frame_writer.clear()
@@ -599,8 +596,7 @@ class NamedQueue(mp_queues.Queue):
         if isinstance(item, FeederError):
             raise QueueFeederError(
                 f"Queue '{item.queue_name}' feeder thread failed to serialize "
-                f"an item (likely /dev/shm exhaustion).  The item was silently "
-                f"dropped by CPython's Queue._feed thread. "
+                f"an item. "
                 f"{item.shm_usage}\n\n"
                 f"Original traceback from feeder thread:\n{item.traceback}"
             )
@@ -788,19 +784,16 @@ class NamedQueue(mp_queues.Queue):
     def _start_thread(self) -> None:
         """Start the feeder thread.
 
-        Difference to CPython: the thread is named after the queue, and socketpair
-        queues run CPython's ``_feed`` with the FD-aware codec (_FeederGlobals).
+        Use the selected codec inside CPython's feeder on both transports.
         """
-        if self._transport_state is None:
-            super()._start_thread()  # ty: ignore[missing-attribute]
-        else:
+        encode = getattr(mp_queues, "_ForkingPickler").dumps
+        if self._transport_state is not None:
             assert self._frame_writer is not None
-            # Run CPython's own feeder loop, but with its `_ForkingPickler` name
-            # resolving to our _FrameWriter (FD-aware dumps() and send()).
-            _with_globals(
-                getattr(mp_queues.Queue, "_start_thread"),
-                Queue=_FeederGlobals(self._frame_writer),
-            )(self)
+            encode = self._frame_writer.dumps
+        _with_globals(
+            getattr(mp_queues.Queue, "_start_thread"),
+            Queue=_FeederGlobals(self._name_label, encode),
+        )(self)
         thread = getattr(self, "_thread", None)
         if thread is not None:
             thread.name = f"QueueFeederThread[{self._name_label}]"

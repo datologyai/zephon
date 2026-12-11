@@ -10,13 +10,12 @@ tuples — the full ``NotifyPayload`` never crosses the process boundary.
 
 Protocol overview::
 
-    [Subprocess]                             [Main Process]
-    produce item
-      _pending[seq] = item
-      data_q.put((item, seq))      ────────> data_q.get() → (item, seq)
+    [Subprocess]                              [Main Process]
+    extract NotifyArgs into pending[seq]
+    collate visible data if configured
+    data_q.put((value, seq)) or put(seq) ────> pop message
                                              ctrl_conn.send((_ACK, seq))
-      ctrl_conn.recv() → (_ACK, seq)  <────  yield item to training loop
-      _notify_item(engine, _pending.pop(seq), use_monotone)
+    apply pending.pop(seq) on ACK     <────── yield visible value
 
 Prefetch thread
 ---------------
@@ -73,13 +72,20 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Generic,
+    Iterator,
+    TypeVar,
+    cast,
+)
 
 from zephon._internal.notify import (
     NotifyArgs,
     _apply_notify_args,
     _extract_notify_args,
-    is_sentinel,
     should_notify,
 )
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
@@ -98,7 +104,10 @@ from zephon.types import StreamItem
 
 if TYPE_CHECKING:
     from zephon._internal.io.catalog import ShardCatalogHandle
+    from zephon._internal.pipeline import Pipeline
     from zephon.io.dataset import Dataset
+
+_T = TypeVar("_T")
 
 
 def _resolve_mp_context(spec: BaseContext | str | None) -> BaseContext:
@@ -284,8 +293,7 @@ class _Prefetcher:
             msg = self._buf.popleft()
             self._not_full.notify()
         # The drain thread stores exceptions it hit as buffer entries so they
-        # surface here in arrival order.  Genuine data messages are (item, seq)
-        # tuples or sentinel objects, so this check cannot misfire on data.
+        # surface here in arrival order. User values always travel inside tuples.
         if isinstance(msg, BaseException):
             raise msg
         return msg
@@ -345,7 +353,7 @@ def _mtp_worker(
         # Freeze before deserialization so the new engine and its buffers
         # remain outside the frozen generation.
         freezer = GCFreeze(gc_freeze)
-        pipeline = cloudpickle.loads(pipeline_bytes)
+        pipeline, convert = cloudpickle.loads(pipeline_bytes)
         # start() leaves token calibration to this child. Plain iter() primes in
         # the trainer and sends the ratios here. A restore loads its saved ratios.
         if restore_ckpt is None and pipeline.ws.requires_token_priming:
@@ -368,6 +376,7 @@ def _mtp_worker(
         pending: dict[int, NotifyArgs] = {}
         seq = 0
 
+        failure: _ErrorSentinel | None = None
         for item in iterator:
             if pin_ids:
                 # Iterating starts process runners. Start the queue feeder only after
@@ -380,13 +389,26 @@ def _mtp_worker(
             # notification ordering.
             # Flush and EOD have dummy cursors. Omit them from pending so their
             # ACKs cannot report false progress to the engine.
+            # Internal controls need an ordered ACK; their payload stays in the child.
+            message = seq
             if should_notify(item):
-                pending[seq] = _extract_notify_args(item, use_monotone)
+                notify = _extract_notify_args(item, use_monotone)
+                if notify.delivered:
+                    try:
+                        message = (convert(item), seq)
+                    except Exception:
+                        # Stop producing immediately. Earlier values can still be
+                        # received and checkpointed before the consumer sees the error.
+                        failure = _ErrorSentinel(
+                            tb=f"collate() failed at sequence {seq}:\n{traceback.format_exc()}"
+                        )
+                        break
+                pending[seq] = notify
 
             # Put item on queue, draining ctrl while waiting if queue is full
             while True:
                 try:
-                    data_q.put((item, seq), timeout=0.05)
+                    data_q.put(message, timeout=0.05)
                     break
                 except _queue_mod.Full:
                     if _drain_ctrl(ctrl_conn, pending, engine):
@@ -402,9 +424,10 @@ def _mtp_worker(
             data_q.put(_CatalogPins.from_engine(engine, pin_ids))
         # Use timeout+drain like the item put loop: the main process may
         # not have consumed all items yet, so the queue could be full.
+        terminal = failure if failure is not None else _StopSentinel()
         while True:
             try:
-                data_q.put(_StopSentinel(), timeout=0.05)
+                data_q.put(terminal, timeout=0.05)
                 break
             except _queue_mod.Full:
                 if _drain_ctrl(ctrl_conn, pending, engine):
@@ -583,12 +606,12 @@ def _shutdown_process(
 # ---------------------------------------------------------------------------
 
 
-class MTPPipeline:
+class MTPPipeline(Generic[_T]):
     """Main-process handle managing the MTP worker subprocess and IPC.
 
     Usage::
 
-        sp = MTPPipeline(pipeline, restore_ckpt=None)
+        sp = MTPPipeline(pipeline, convert, restore_ckpt=None)
         for item in sp:
             train(item)
         sp.close()
@@ -605,7 +628,8 @@ class MTPPipeline:
 
     def __init__(
         self,
-        pipeline: Any,
+        pipeline: Pipeline,
+        convert: Callable[[StreamItem], _T],
         *,
         buffer_size: int = 16,
         buffer_bytes: int = DEFAULT_MTP_BUFFER_BYTES,
@@ -628,8 +652,10 @@ class MTPPipeline:
         ctx = _resolve_mp_context(
             opts.mp_context if opts.mtp_mp_context is None else opts.mtp_mp_context
         )
+        self.convert = convert
+        self.checkpoint_only = False
         # Serializing user objects can initialize native runtimes in the trainer.
-        pipeline_bytes = cloudpickle.dumps(pipeline)
+        pipeline_bytes = cloudpickle.dumps((pipeline, convert))
 
         # NamedQueue over plain ctx.Queue: feeder serialization failures
         # raise QueueFeederError on get() instead of silently dropping
@@ -777,7 +803,7 @@ class MTPPipeline:
         self.last_round_id = reply.last_round_id
         return reply.state
 
-    def __iter__(self) -> Iterator[StreamItem]:
+    def __iter__(self) -> Iterator[_T]:
         """Yield items from the prefetch buffer, ACKing each on dequeue.
 
         ACKs are sent here — not in the prefetch thread — so an item is
@@ -788,7 +814,13 @@ class MTPPipeline:
             # instead of blocking forever.
             while True:
                 try:
-                    msg = self._prefetch.get(timeout=5.0)
+                    msg: (
+                        tuple[_T, int]
+                        | int
+                        | _CatalogPins
+                        | _StopSentinel
+                        | _ErrorSentinel
+                    ) = self._prefetch.get(timeout=5.0)
                     break
                 except _queue_mod.Empty:
                     if not self._process.is_alive():
@@ -805,22 +837,20 @@ class MTPPipeline:
                         f"(pid {self._process.pid}, exit code {self._process.exitcode})"
                     ) from exc
 
-            if isinstance(msg, _CatalogPins):
+            if isinstance(msg, tuple):
+                value, seq = msg
+                self._main_conn.send((_ACK, seq))
+                yield value
+            elif isinstance(msg, int):
+                # Control record: acknowledge its sequence without yielding a value.
+                self._main_conn.send((_ACK, msg))
+            elif isinstance(msg, _CatalogPins):
                 self._adopt_catalog_pins(msg)
-                continue
-            if isinstance(msg, _StopSentinel):
+            else:
                 self._exhausted = True
+                if isinstance(msg, _ErrorSentinel):
+                    raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
                 return
-
-            if isinstance(msg, _ErrorSentinel):
-                self._exhausted = True
-                raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
-
-            item, seq = msg
-            # ACK immediately on dequeue — seq number only, no payload
-            self._main_conn.send((_ACK, seq))
-            if not is_sentinel(item):
-                yield item
 
     def queue_stats(self) -> MTPQueueStats:
         """Sample the hand-off queue occupancy."""

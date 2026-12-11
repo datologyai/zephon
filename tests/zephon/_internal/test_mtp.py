@@ -34,6 +34,7 @@ from zephon._internal.mtp import (
     _StopSentinel,
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
+from zephon._internal.pipeline import _raw_item
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
 
@@ -1072,7 +1073,7 @@ def test_mtp_resolves_context_and_passes_gc_policy(
     monkeypatch.setattr(mtp.threading, "Thread", mock.Mock())
     monkeypatch.setattr(cloudpickle, "dumps", lambda _pipeline: b"pipeline")
     pipeline = _mk_pipe(gc_freeze=option, mp_context=worker_ctx, mtp_mp_context=mtp_ctx)
-    MTPPipeline(pipeline)
+    MTPPipeline(pipeline, _raw_item)
     resolve.assert_called_once_with(expected)
     assert pipeline._options.mp_context == worker_ctx
     assert ctx.Process.call_args.kwargs["kwargs"] == {
@@ -1122,11 +1123,11 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
             raise RuntimeError("build")
         return engine, iterate(), True
 
-    def deserialize(_data: bytes) -> mock.Mock:
+    def deserialize(_data: bytes) -> tuple[mock.Mock, mock.Mock]:
         events.append("deserialize")
         if failure == "deserialize":
             raise RuntimeError("deserialize")
-        return mock.Mock(_build_raw_iter=build)
+        return mock.Mock(_build_raw_iter=build), mock.Mock()
 
     monkeypatch.setattr(cloudpickle, "loads", deserialize)
     output = mock.Mock()
@@ -1157,9 +1158,12 @@ def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mtp, "protect_fork", calls.guard)
     pipeline = _mk_pipe()
     with pytest.raises(RuntimeError, match="unsafe fork"):
-        MTPPipeline(pipeline)
+        MTPPipeline(pipeline, _raw_item)
     ctx.Process.return_value.start.assert_not_called()
-    assert calls.mock_calls == [mock.call.serialize(pipeline), mock.call.guard(ctx)]
+    assert calls.mock_calls == [
+        mock.call.serialize((pipeline, _raw_item)),
+        mock.call.guard(ctx),
+    ]
     for resource in (parent, child, queue):
         resource.close.assert_called_once_with()
 
@@ -1214,7 +1218,7 @@ def test_worker_primes_only_pending_token_ratios(
     pipe = mock.Mock()
     pipe.ws.requires_token_priming = needs_priming
     pipe._build_raw_iter.return_value = (mock.Mock(), iter(()), True)
-    monkeypatch.setattr(cloudpickle, "loads", lambda _: pipe)
+    monkeypatch.setattr(cloudpickle, "loads", lambda _: (pipe, _raw_item))
     monkeypatch.setattr(mtp.signal, "signal", mock.Mock())
     monkeypatch.setattr(mtp, "setup_faulthandler", mock.Mock())
     monkeypatch.setattr(mtp, "_wait_for_shutdown", mock.Mock())

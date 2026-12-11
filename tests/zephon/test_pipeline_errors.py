@@ -67,7 +67,7 @@ def test_yield_while_notifying_type_checks_and_forwards() -> None:
         )
     )
 
-    out = list(Pipeline._yield_while_notifying(pipe, [rec, batch]))
+    out = list(Pipeline._yield_while_notifying(pipe, [rec, batch], lambda item: item))
     # Pass-through of both elements
     assert out[0] is rec
     assert out[1] is batch
@@ -89,7 +89,7 @@ def test_yield_while_notifying_unsupported_type_raises() -> None:
     plan = Plan(stages=[], explain="", indexable=True, preserves_cursor_order=False)
     object.__setattr__(pipe, "_plan", plan)
     with pytest.raises(TypeError):
-        _ = list(Pipeline._yield_while_notifying(pipe, [123]))
+        _ = list(Pipeline._yield_while_notifying(pipe, [123], lambda item: item))
 
 
 def test_pipeline_batch_requires_positive_microbatch() -> None:
@@ -117,7 +117,7 @@ def test_yield_while_notifying_drops_tombstones() -> None:
         meta=SampleMeta(sample_id=(0, 0, 2), lane_id=0, chunk_id=0), payload={}
     )
 
-    out = list(Pipeline._yield_while_notifying(pipe, [tomb, kept]))
+    out = list(Pipeline._yield_while_notifying(pipe, [tomb, kept], lambda item: item))
     assert out == [kept]
     assert stub.completion_calls == [(0, list(tomb.meta.contribution_refs()))]
     assert len(stub.calls) == 1

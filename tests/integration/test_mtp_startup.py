@@ -14,6 +14,8 @@ import pytest
 
 from zephon import Pipeline
 from zephon.io import Dataset, InMemoryShard
+from zephon.pipeline import CollatedPipeline
+from zephon.types import SampleRecord
 from zephon.work import StaticMixtureWorkSource
 from zephon.work.token_estimation import TokenEstimation
 
@@ -151,9 +153,10 @@ def test_finished_warmup_can_checkpoint_after_the_trainer_pauses(
         pipe.close()
 
 
+@pytest.mark.parametrize("collated", [False, True], ids=["raw", "collated"])
 @pytest.mark.parametrize("warm_second_rank", [True, False], ids=["warm", "cold"])
 def test_restored_rank_checkpoints_before_its_first_record(
-    tmp_path: Path, warm_second_rank: bool
+    tmp_path: Path, warm_second_rank: bool, collated: bool
 ) -> None:
     options = dict(
         runner="inline",
@@ -162,14 +165,21 @@ def test_restored_rank_checkpoints_before_its_first_record(
         aggregate_timeout_s=30,
         run_id="mtp-restore",
     )
-    seed = _pipeline(16, mtp_mode=False, **options)
+
+    def output(**kwargs: Any) -> Pipeline | CollatedPipeline[SampleRecord]:
+        pipe = _pipeline(16, **options, **kwargs)
+        return (
+            pipe.batch(1).collate(lambda batch: batch.records[0]) if collated else pipe
+        )
+
+    seed = output(mtp_mode=False)
     try:
         saved = seed.checkpoint()
     finally:
         seed.close()
 
-    def collect(rank_id: int) -> tuple[int | None, dict, dict]:
-        rank = _pipeline(16, world_size=2, global_rank=rank_id, **options)
+    def collect(rank_id: int) -> tuple[int, dict, dict, dict]:
+        rank = output(world_size=2, global_rank=rank_id)
         first = None
         try:
             rank.restore(saved)
@@ -181,25 +191,33 @@ def test_restored_rank_checkpoints_before_its_first_record(
             initial = rank.checkpoint()
             if rank_id == 1:
                 rank.close()
-            return first, initial, rank.checkpoint()
+            # Checkpoint through the raw pipeline before choosing a view to consume.
+            checkpointer = rank.pipeline if isinstance(rank, CollatedPipeline) else rank
+            final = checkpointer.checkpoint()
+            if rank_id == 1:
+                # The checkpoint implicitly restarted this rank with no records consumed.
+                rows = iter(rank)
+                first = next(rows).payload["id"]
+            assert first is not None
+            return first, initial, final, rank.checkpoint()
         finally:
             rank.close()
 
     with ThreadPoolExecutor(2) as executor:
-        (first, initial, left), (_, other_initial, right) = executor.map(
-            collect, range(2)
-        )
-    assert first is not None
+        rank_zero, rank_one = executor.map(collect, range(2))
+    first, initial, left, after = rank_zero
+    second, other_initial, right, other_after = rank_one
+    assert after == other_after and after["lane_emitted"] == {0: 1, 1: 1}
     assert initial == other_initial and left == right
     assert left["world"]["world_size"] == 2
     assert initial["lane_emitted"] == left["lane_emitted"] == {0: 1, 1: 0}
 
-    resumed = _pipeline(16, mtp_mode=False, **options)
+    resumed = output(mtp_mode=False)
     try:
-        resumed.restore(left)
-        assert sorted([first, *(row.payload["id"] for row in resumed)]) == list(
-            range(16)
-        )
+        for checkpoint, consumed in [(left, [first]), (after, [first, second])]:
+            resumed.restore(checkpoint)
+            remaining = [row.payload["id"] for row in resumed]
+            assert sorted(consumed + remaining) == list(range(16))
     finally:
         resumed.close()
 

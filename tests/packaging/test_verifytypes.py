@@ -29,12 +29,19 @@ from typing import Any, assert_type
 
 from torch.utils.data import Dataset, IterableDataset
 
-from zephon import Pipeline
+from zephon import Pipeline, SampleBatch
 
 
 def check(pipeline: Pipeline) -> None:
     assert_type(pipeline.to_torch_dataset(), IterableDataset[Any])
     assert_type(pipeline.to_indexable_torch_dataset(), Dataset[Any])
+
+    def prepare(batch: SampleBatch, *, limit: int) -> tuple[int, ...]:
+        return tuple(batch.lane_ids[:limit])
+
+    ready = pipeline.batch(4).collate(prepare, limit=2)
+    assert_type(ready.to_torch_dataset(), IterableDataset[tuple[int, ...]])
+    assert_type(next(iter(ready.to_torch_dataset())), tuple[int, ...])
 """
 
 

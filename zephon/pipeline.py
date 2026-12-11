@@ -4,12 +4,14 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 from zephon._internal.pipeline import (
+    CollatedPipeline,
     Pipeline,
 )
 from zephon._internal.record_ops import Branch
 
 __all__ = [
     "Branch",
+    "CollatedPipeline",
     "Pipeline",
 ]
 
