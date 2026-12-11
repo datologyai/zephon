@@ -28,11 +28,13 @@ class StartupProcessPool(ProcessPoolExecutor):
             with suppress(ProcessLookupError, ValueError):
                 worker.kill()
         self.shutdown(wait=False, cancel_futures=True)
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 2.0
         # The manager reaps these children. Wait for it to exit before joining
         # worker handles directly so we do not race on Process.join().
         if isinstance(manager, Thread) and manager.ident is not None:
             manager.join(timeout=max(0.0, deadline - time.monotonic()))
+            if manager.is_alive():
+                return False
         # Ensure every killed worker is actually reaped before returning (on
         # Python 3.11 or interrupted first submission, shutdown(wait=False) can
         # leave workers unjoined even after the manager thread exits).

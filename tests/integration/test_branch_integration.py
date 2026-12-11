@@ -217,7 +217,7 @@ def _options(
         runner=runner,
         deterministic=True,
         canonical_replicas=lanes,
-        max_workers=2,
+        max_workers=4,
         default_stage_prefetch=stage_prefetch,
         prefetch_batches=final_prefetch,
     )
@@ -514,7 +514,9 @@ def test_branches_continue_on_more_ranks(
     assert by_lane(prefix, *resumed) == baseline
 
 
-@_runner_and_prefetch(1, 2)
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("lanes", [1, 2])
+@_PREFETCH
 def test_branches_pass_on_that_a_source_ran_out(
     runner: str, lanes: int, prefetch: tuple[int, int]
 ) -> None:
@@ -546,7 +548,8 @@ def test_branches_pass_on_that_a_source_ran_out(
     assert _summary(_identities(pipe)) == _expected(short + long)
 
 
-@_runner_and_prefetch()
+@pytest.mark.parametrize("runner", RUNNERS)
+@_PREFETCH
 @pytest.mark.timeout(60)
 def test_a_failing_branch_op_ends_the_run(
     runner: str, prefetch: tuple[int, int], tmp_path: Path
@@ -571,7 +574,8 @@ def test_a_failing_branch_op_ends_the_run(
     assert delivered == expected[: len(delivered)]
 
 
-@_runner_and_prefetch()
+@pytest.mark.parametrize("runner", RUNNERS)
+@_PREFETCH
 @pytest.mark.timeout(60)
 def test_closing_a_branched_run_early_stops_it(
     runner: str, prefetch: tuple[int, int], tmp_path: Path

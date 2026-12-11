@@ -118,14 +118,13 @@ def _run_pipeline(
         shuffle_within_shard=True,
     )
 
-    op_parallelism = min(workers, 4) if runner_kind == "process" else 8
     pipe = PublicPipeline(work)
     pipe = pipe.decode_text()
-    pipe = pipe._delay(max_delay_ms=2.0, parallelism=op_parallelism)
+    pipe = pipe._delay(max_delay_ms=2.0, parallelism=workers)
     pipe = pipe.tokenize(
         tokenizer_id="__fallback__",
         field="text",
-        parallelism=op_parallelism,
+        parallelism=workers,
         preserve_upstream_payload=True,
     )
     pipe = pipe.options(
@@ -210,8 +209,9 @@ def _build_repro_param_cases() -> list[pytest.ParameterSet]:
         [True],
         [0],
         [0],
-        # Doubles to 4 workers in the second loop; avoids spawning 16x processes
-        # per stage on small CI runners while still testing worker-count changes.
+        # Op parallelism follows `workers` (2 here, doubling to 4 in the second
+        # loop), avoiding 8/16 worker processes per stage on small CI runners
+        # while still testing worker-count changes.
         workers_list=[2],
     )
     return cases
