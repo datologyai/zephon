@@ -8,8 +8,16 @@ import dataclasses
 from zephon._internal.branching import stateless_violation
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split, Stage, Vertex
 from zephon._internal.ops.batch import Batch
+from zephon._internal.ops.fetch import FetchOp
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
 from zephon._internal.ops.replay_filter import ReplayFilter
+from zephon.ops.accumulators import CountingAccumulator
+
+# How far past its own max_batch a branch op's batch may grow when the planner
+# sizes U's batches for its branches: a slice of up to this many times the
+# op's max_batch runs as one batch. With two branches of the same size, each
+# slice then runs whole.
+BRANCH_BATCH_GROWTH = 2
 
 
 class Planner:
@@ -90,6 +98,7 @@ class Planner:
 
         stages = self._split_batch_stages(stages)
         self._place_branch_points(stages, graph.merges, branch_ops)
+        self._size_branch_batches(stages, graph.merges, branch_ops)
 
         indexable = True
         preserves_cursor_order = True
@@ -160,9 +169,11 @@ class Planner:
             after.setdefault(id(ops[-1]), []).append(merge.name)
 
         entries: list[str] = []
-        for node in stage.nodes:
+        for index, node in enumerate(stage.nodes):
             entries.extend(before.get(id(node), []))
             text = f"{node.name}@p{node.parallelism}"
+            if index in stage.batch_sizes:
+                text += f" max_batch={stage.batch_sizes[index]}"
             branch = branch_of.get(id(node))
             entries.append(text if branch is None else f"[{branch}] {text}")
             entries.extend(after.get(id(node), []))
@@ -395,6 +406,88 @@ class Planner:
                 )
             first.splits.append(merge.split)
             first.merges.append(merge)
+
+    @staticmethod
+    def _size_branch_batches(
+        stages: list[Stage],
+        merges: list[Merge],
+        branch_ops: dict[int, dict[str, list[Node]]],
+    ) -> None:
+        """Size U's batches so each branch op gets about a full batch from each.
+
+        The runner cuts each of U's batches into one slice per branch and runs
+        each slice as its own batch, so with U at its default size every
+        branch op runs batches of about U's size over the number of branches.
+        A branch op costs the runner a roughly fixed amount per batch, so half-
+        size batches cost about twice as much per record as one op that picks
+        per record with an if/else.
+
+        When U is fetch and the user did not set its ``max_batch``, this sets
+        U's batch size to the sum of the branch ops' ``max_batch`` (when that
+        is larger), so each branch op gets about its own ``max_batch`` from
+        each of U's batches when records split in that proportion. Each branch
+        op may then run a slice of up to ``BRANCH_BATCH_GROWTH`` times its own
+        ``max_batch`` (and at most U's batch) as one batch, rather than a full
+        batch and a small remainder; a larger slice is cut at that size.
+
+        Neither changes any output. Fetch is record-local, so how its input is
+        batched changes nothing it outputs; every branch op is stateless and
+        record-local (``_validate_branch_ops``), and the merge rebuilds each
+        of U's batches in input order. The routing, the merge window, the
+        checkpoints and the plan id stay as they are.
+
+        It applies only when every branch op batches with a
+        ``CountingAccumulator`` that keeps partial batches, and at least one
+        branch has an op; passthrough branches add nothing. The sizes go in
+        ``Stage.batch_sizes`` of the stages that run U and the branch ops.
+        """
+        where = {
+            id(node): (stage, index)
+            for stage in stages
+            for index, node in enumerate(stage.nodes)
+        }
+        for merge in merges:
+            upstream = merge.split.input
+            op = upstream.op
+            if not isinstance(op, FetchOp) or op._max_batch_explicit:
+                continue
+            if stateless_violation(upstream) is not None:
+                continue
+            sizes = Planner._counting_batch_sizes(branch_ops[id(merge)])
+            if not sizes:
+                continue
+            total = sum(size for _, size in sizes)
+            if total <= op._max_batch:
+                continue
+            stage, index = where[id(upstream)]
+            stage.batch_sizes[index] = total
+            for node, size in sizes:
+                grown = min(total, BRANCH_BATCH_GROWTH * size)
+                if grown > size:
+                    stage, index = where[id(node)]
+                    stage.batch_sizes[index] = grown
+
+    @staticmethod
+    def _counting_batch_sizes(
+        chains: dict[str, list[Node]],
+    ) -> list[tuple[Node, int]] | None:
+        """Return each branch op with its ``CountingAccumulator``'s ``max_batch``.
+
+        Returns:
+            One entry per branch op, or None when a branch op batches with
+            another accumulator or drops partial batches.
+        """
+        sizes: list[tuple[Node, int]] = []
+        for chain in chains.values():
+            for node in chain:
+                accumulator = node.op.accumulator(deterministic=True, ctx={})
+                if (
+                    type(accumulator) is not CountingAccumulator
+                    or accumulator._drop_last
+                ):
+                    return None
+                sizes.append((node, accumulator._max_batch))
+        return sizes
 
     def _validate_map_batch_ordering(self, nodes: list[Node]) -> None:
         """Ensure map operators appear on the correct side of Batch."""

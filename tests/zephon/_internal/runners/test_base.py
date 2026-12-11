@@ -920,10 +920,75 @@ def test_build_accumulator_drops_counting_latency_only_when_deterministic(
 
 
 def test_build_accumulator_leaves_custom_accumulators_alone() -> None:
-    """The deterministic guard only touches `CountingAccumulator`."""
+    """The deterministic guard and the planned size only touch `CountingAccumulator`."""
     passthrough = PassthroughAccumulator[Any]()
     op = _FixedAccOp(passthrough)
     assert build_accumulator(op, deterministic=True, ctx={}) is passthrough
+    assert build_accumulator(op, deterministic=True, ctx={}, max_batch=8) is passthrough
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_build_accumulator_gives_a_counting_accumulator_the_planned_size(
+    deterministic: bool,
+) -> None:
+    acc = CountingAccumulator[Any](max_batch=4, max_latency_ms=5)
+    op = _FixedAccOp(acc)
+
+    built = build_accumulator(op, deterministic=deterministic, ctx={}, max_batch=8)
+
+    assert built is acc and acc._max_batch == 8
+
+
+class _CountingOp(_FixedAccOp):
+    """Op that builds a fresh ``CountingAccumulator`` of ``max_batch`` per call."""
+
+    def __init__(self, max_batch: int) -> None:
+        super().__init__(PassthroughAccumulator[Any]())
+        self._max_batch = max_batch
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[Any]:
+        return CountingAccumulator[Any](max_batch=self._max_batch)
+
+
+def test_operator_state_keeps_its_planned_batch_size_across_runs() -> None:
+    state = BaseOperatorState(
+        node=Node(name="op", op=_CountingOp(max_batch=2)),
+        deterministic=True,
+        ctx_proto={},
+    )
+
+    state.set_max_batch(3)
+    first = state.enqueue([_rec(i) for i in range(3)])
+    # A new run rebuilds the accumulator with the same size.
+    state.reset_buffers()
+    second = state.enqueue([_rec(i) for i in range(3)])
+
+    assert [len(batch) for batch, _ in first] == [3]
+    assert [len(batch) for batch, _ in second] == [3]
+
+
+def test_stage_runner_gives_each_op_its_stage_batch_size() -> None:
+    first = Node(name="first", op=_CountingOp(max_batch=2))
+    second = Node(name="second", op=_CountingOp(max_batch=2), inputs=[first])
+    stage = Stage(
+        name="s",
+        nodes=[first, second],
+        placement="auto",
+        break_reason="start",
+        batch_sizes={1: 5},
+    )
+
+    runner = InlineStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        accumulators = [state.accumulator_impl for state in runner.ops]
+    finally:
+        runner.close()
+
+    assert [
+        acc._max_batch for acc in accumulators if isinstance(acc, CountingAccumulator)
+    ] == [2, 5]
 
 
 # -- branch points: the stage walk and run_one -------------------------------

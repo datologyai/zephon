@@ -140,6 +140,13 @@ def test_fetch_op_preserves_order_across_groups(jsonl_dataset: Dataset) -> None:
     assert [r.payload["value"] for r in out] == [4, 0, 3, 2]
 
 
+def test_fetch_op_notes_whether_the_user_set_its_batch_size() -> None:
+    default, chosen = FetchOp(), FetchOp(max_batch=64)
+
+    assert default._max_batch == chosen._max_batch == FetchOp.DEFAULT_MAX_BATCH
+    assert not default._max_batch_explicit and chosen._max_batch_explicit
+
+
 def test_fetch_op_traits_and_accumulator() -> None:
     op = FetchOp(max_batch=32, max_latency_ms=10)
     t = op.traits()
