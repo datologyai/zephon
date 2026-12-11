@@ -21,6 +21,7 @@ on:
     branches:
     - main
     - release/*
+  merge_group: {}
   release:
     types: [published]
   workflow_dispatch:
@@ -61,7 +62,7 @@ jobs:
       id: target
       env:
         TAG: ${{ inputs.tag }}
-        PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
       run: |
         if [ -n "$TAG" ]; then
           if [ "$PUBLISH" != true ]; then
