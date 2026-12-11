@@ -3,42 +3,73 @@ name: Unit Tests
 permissions:
   contents: read
 
-# Docs-only changes are skipped.
+# Docs-only changes skip the test jobs via the `changes` job while still
+# reporting `Unit Tests Gate` green so required checks never hang.
 on:
   push:
     branches:
     - main
     - release/*
-    paths:
-    - "**"
-    - "!*.md"
-    - "!docs/**"
   pull_request:
-    paths:
-    - "**"
-    - "!*.md"
-    - "!docs/**"
+  merge_group: {}
   workflow_call:
   workflow_dispatch: {}
 
-# PR pushes cancel the superseded run; push/dispatch runs fall back to
-# run_id so they are always their own group and never cancel each other.
+# PR pushes cancel the superseded run; push/merge_group/dispatch runs fall back
+# to run_id so they are always their own group and never cancel each other.
 concurrency:
   group: "${{ github.workflow }}-${{ github.head_ref || github.run_id }}"
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect non-docs changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_tests: ${{ steps.filter.outputs.run_tests }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: Check changed files
+      id: filter
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+      run: |
+        if [[ "$EVENT_NAME" != "pull_request" && "$EVENT_NAME" != "merge_group" && "$EVENT_NAME" != "push" ]]; then
+          echo "run_tests=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+          echo "run_tests=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        changed=$(git diff --name-only "$BASE_SHA...HEAD")
+        if [[ -z "$changed" ]]; then
+          echo "run_tests=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if printf '%s\n' "$changed" | grep -vqE '^([^/]+\.md|docs/)'; then
+          echo "run_tests=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "run_tests=false" >> "$GITHUB_OUTPUT"
+        fi
+
   unit:
     name: Unit Tests (${{ matrix.python_version }}, ${{ matrix.shard }})
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true'
     timeout-minutes: 30
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
-        # Lean PR matrix (3.11 floor + 3.12 primary + 3.14t free-threaded);
-        # main, release/*, workflow_dispatch, workflow_call, and PRs carrying
-        # the `full-ci` label (added before pushing or reopening) run the full
-        # matrix including 3.13.
-        python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13"]' || '["3.11", "3.12"]') }}
+        # PRs test the lowest (3.11) and highest (3.14t) Python boundaries;
+        # merge_group, main, release/*, workflow_dispatch, workflow_call, and
+        # PRs carrying `full-ci` (added before pushing or reopening) also test
+        # intermediate 3.12 and 3.13.
+        python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13"]' || '["3.11"]') }}
         runner: ["ubuntu-latest"]
         shard: ["process-runner", "remainder"]
         include:
@@ -113,6 +144,8 @@ jobs:
         key: venv-unit-${{ matrix.python_version }}-${{ runner.os }}-${{ env.IMAGE_OS }}-${{ hashFiles('pyproject.toml', 'uv.lock') }}
   tokenizers-v1:
     name: Tokenizers v1 (${{ matrix.python_version }}, ${{ matrix.tokenizers_version }})
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     strategy:
@@ -161,6 +194,8 @@ jobs:
     # Installs the OLDEST versions allowed by pyproject.toml (instead of uv.lock)
     # to verify the declared `>=` floors; on failure, bump the offending floor.
     name: Unit Tests (lowest bounds, ${{ matrix.shard }})
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true'
     timeout-minutes: 30
     runs-on: ubuntu-latest
     strategy:
@@ -199,6 +234,8 @@ jobs:
           -m "not integration and not requires_ray" --maxfail=10
   packaging:
     name: Packaging Tests
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -221,7 +258,11 @@ jobs:
       run: uv run --python 3.12 pytest --run-packaging tests/packaging -ra
 
   ray:
+    # Saved for merge_group / main / release/* / full-ci to preserve zephon-large
+    # capacity for boundary checks during PR iteration.
     name: Ray Tests
+    needs: [changes]
+    if: needs.changes.outputs.run_tests == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     timeout-minutes: 20
     runs-on: zephon-large
     steps:
@@ -251,3 +292,22 @@ jobs:
         set -ex
         uv run --python 3.12 pytest -m "requires_ray" --maxfail=10 \
           --reruns=2 --only-rerun "WorkerCrashed|ActorDiedError|Segmentation"
+
+  unit-tests-gate:
+    name: Unit Tests Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [changes, unit, tokenizers-v1, lowest-bounds, packaging, ray]
+    steps:
+    - name: Verify all unit test jobs passed or were skipped
+      env:
+        RESULTS: ${{ toJSON(needs.*.result) }}
+      run: |
+        python3 -c '
+        import json, os, sys
+        results = json.loads(os.environ["RESULTS"])
+        print("Upstream job results:", results)
+        if any(r not in ("success", "skipped") for r in results):
+            sys.exit(1)
+        '

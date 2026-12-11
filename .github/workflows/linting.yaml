@@ -12,6 +12,7 @@ on:
     branches:
     - main
     - release/*
+  merge_group: {}
   workflow_call:
   workflow_dispatch: {}
 defaults:
@@ -60,7 +61,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python_version: ["3.11", "3.12", "3.13", "3.14"]
+        # PRs check the lowest (3.11) and highest (3.14) Python boundaries;
+        # merge_group, main, release/*, workflow_dispatch, workflow_call, and
+        # PRs carrying `full-ci` (added before pushing or reopening) check all 4.
+        python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13", "3.14"]' || '["3.11", "3.14"]') }}
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
@@ -78,3 +82,22 @@ jobs:
     - name: Run ty type check
       run: |
         uv run ty check --python-version ${{ matrix.python_version }}
+
+  lint-gate:
+    name: Lint Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [linting, typecheck]
+    steps:
+    - name: Verify lint and typecheck jobs succeeded
+      env:
+        RESULTS: ${{ toJSON(needs.*.result) }}
+      run: |
+        python3 -c '
+        import json, os, sys
+        results = json.loads(os.environ["RESULTS"])
+        print("Upstream job results:", results)
+        if any(r not in ("success", "skipped") for r in results):
+            sys.exit(1)
+        '
