@@ -16,8 +16,9 @@ on:
   pull_request:
     # Base-branch filter: stack-internal PRs (base = another feature branch)
     # keep unit/lint signal but skip this matrix until they retarget main.
-    # Use the `full-ci` PR label (before pushing/rerunning) or workflow_dispatch
-    # to run the full 4-version matrix on a PR.
+    # To run the full 4-version matrix on a PR into main or release/*, add
+    # the `full-ci` label and then push (or close and reopen the PR), or use
+    # workflow_dispatch.
     branches:
       - main
       - release/*

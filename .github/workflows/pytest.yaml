@@ -37,7 +37,8 @@ jobs:
       matrix:
         # Lean PR matrix (3.11 floor + 3.12 primary + 3.14t free-threaded);
         # main, release/*, merge_group, workflow_dispatch, workflow_call, and
-        # PRs carrying the `full-ci` label run the full matrix including 3.13.
+        # PRs carrying the `full-ci` label (added before pushing or reopening)
+        # run the full matrix including 3.13.
         python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13"]' || '["3.11", "3.12"]') }}
         runner: ["ubuntu-latest"]
         shard: ["process-runner", "remainder"]
@@ -160,8 +161,6 @@ jobs:
   lowest-bounds:
     # Installs the OLDEST versions allowed by pyproject.toml (instead of uv.lock)
     # to verify the declared `>=` floors; on failure, bump the offending floor.
-    # Skipped on regular PRs unless labeled `full-ci`; always runs on main/release/merge_group.
-    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
     name: Unit Tests (lowest bounds, ${{ matrix.shard }})
     timeout-minutes: 30
     runs-on: ubuntu-latest
