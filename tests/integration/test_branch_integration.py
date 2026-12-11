@@ -396,8 +396,8 @@ def test_branches_match_one_if_else_map(
     after: str,
     tmp_path: Path,
 ) -> None:
-    def build(with_branches: bool) -> Pipeline:
-        pipe = _pipeline(runner, tmp_path, u=u, lanes=lanes, prefetch=prefetch)
+    def build(with_branches: bool, *, use_runner: str = runner) -> Pipeline:
+        pipe = _pipeline(use_runner, tmp_path, u=u, lanes=lanes, prefetch=prefetch)
         if with_branches:
             placement = "branches" if u.startswith("map-") else "auto"
             _branch(
@@ -414,7 +414,10 @@ def test_branches_match_one_if_else_map(
     cut = _cut(len(kept), after, 0.5, lanes) if after == "shuffle" else None
 
     branched, with_branches = _run(build(with_branches=True), cut)
-    chained, without = _run(build(with_branches=False), cut)
+    # Deterministic reference output and oldest-in-flight watermark are
+    # runner-independent; computing the unbranched reference inline avoids
+    # spawning a second set of process workers per case.
+    chained, without = _run(build(with_branches=False, use_runner="inline"), cut)
 
     assert branched == chained
     assert [record_id for record_id, _, _ in _summary(branched)] == kept
@@ -471,8 +474,8 @@ def test_branches_resume_from_a_checkpoint(
 def test_branches_continue_on_more_ranks(
     runner: str, ranks: int, tmp_path: Path
 ) -> None:
-    def build(**options: Any) -> Pipeline:
-        pipe = _finish(_expanded(_pipeline(runner, tmp_path, lanes=4)), "map")
+    def build(*, use_runner: str = runner, **options: Any) -> Pipeline:
+        pipe = _finish(_expanded(_pipeline(use_runner, tmp_path, lanes=4)), "map")
         return pipe.options(**options)
 
     def by_lane(*runs: Iterable[Any]) -> dict[int, list[tuple[Any, ...]]]:
@@ -483,7 +486,7 @@ def test_branches_continue_on_more_ranks(
                 lanes[int(record.meta.lane_id)].append(_identity(record))
         return dict(lanes)
 
-    baseline = by_lane(build())
+    baseline = by_lane(build(use_runner="inline"))
     # Six records from each of the four lanes, then a checkpoint.
     pipe = build()
     with _iterating(pipe) as iterator:
@@ -551,15 +554,15 @@ def test_branches_pass_on_that_a_source_ran_out(
 def test_a_failing_branch_op_ends_the_run(
     runner: str, prefetch: tuple[int, int], tmp_path: Path
 ) -> None:
-    def build(text_op: Callable[[Any], Any]) -> Pipeline:
-        pipe = _pipeline(runner, tmp_path, u="fetch", prefetch=prefetch)
+    def build(text_op: Callable[[Any], Any], *, use_runner: str = runner) -> Pipeline:
+        pipe = _pipeline(use_runner, tmp_path, u="fetch", prefetch=prefetch)
         return pipe.branch(
             _route,
             {"text": lambda b: b.map_transform(text_op), "chat": lambda b: b},
             default="chat",
         )
 
-    expected = _identities(build(_unchanged))
+    expected = _identities(build(_unchanged, use_runner="inline"))
     delivered: list[tuple[Any, ...]] = []
 
     # Runners report the op's error in their own way; the message survives.
@@ -606,8 +609,8 @@ def test_branches_without_determinism_give_every_record_once(
 def test_a_slow_rare_branch_holds_up_nothing_with_queues_of_one(
     runner: str, tmp_path: Path
 ) -> None:
-    def build(with_branches: bool) -> Pipeline:
-        pipe = _pipeline(runner, tmp_path, u="fetch").options(
+    def build(with_branches: bool, *, use_runner: str = runner) -> Pipeline:
+        pipe = _pipeline(use_runner, tmp_path, u="fetch").options(
             op_queue_capacity=1, max_workers=2
         )
         if with_branches:
@@ -622,5 +625,5 @@ def test_a_slow_rare_branch_holds_up_nothing_with_queues_of_one(
 
     branched = _identities(build(with_branches=True))
 
-    assert branched == _identities(build(with_branches=False))
+    assert branched == _identities(build(with_branches=False, use_runner="inline"))
     assert len(branched) == _ROWS
