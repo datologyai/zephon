@@ -11,8 +11,8 @@
 
 <p align="center">
   <a href="https://pypi.org/project/zephon/"><img src="https://img.shields.io/pypi/v/zephon.svg?color=096361" alt="PyPI" /></a>
-  <a href="https://github.com/datologyai/zephon/actions/workflows/pytest.yaml"><img src="https://github.com/datologyai/zephon/actions/workflows/pytest.yaml/badge.svg?event=merge_group" alt="Unit Tests" /></a>
-  <a href="https://github.com/datologyai/zephon/actions/workflows/pytest-integration.yaml"><img src="https://github.com/datologyai/zephon/actions/workflows/pytest-integration.yaml/badge.svg?event=merge_group" alt="Integration Tests" /></a>
+  <a href="https://github.com/datologyai/zephon/actions/workflows/pytest.yaml"><img src="https://github.com/datologyai/zephon/actions/workflows/pytest.yaml/badge.svg" alt="Unit Tests" /></a>
+  <a href="https://github.com/datologyai/zephon/actions/workflows/pytest-integration.yaml"><img src="https://github.com/datologyai/zephon/actions/workflows/pytest-integration.yaml/badge.svg" alt="Integration Tests" /></a>
   <a href="https://docs.zephon.io/"><img src="https://img.shields.io/badge/docs-user%20guide-096361.svg" alt="Docs" /></a>
   <a href="https://github.com/datologyai/zephon/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-096361.svg" alt="License" /></a>
 </p>
