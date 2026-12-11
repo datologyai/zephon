@@ -1330,6 +1330,25 @@ class Pipeline(_RecordOps):
             mp_context=self._options.mp_context,
         )
 
+    def estimated_tokens(self) -> dict[str, float]:
+        """Estimated tokens each dataset of a token-aware mixture holds.
+
+        Primes the work source the way iteration would, calibrating through
+        this pipeline's tokenize op, and returns its
+        ``estimated_tokens()``: the counts a ``MixtureSchedule(unit="token")``
+        positions itself in. Use them to size curriculum phases to the data.
+        Priming is cached, so a pipeline built afterwards with the same
+        datasets, seed and tokenizer reuses the measurement.
+        """
+        estimate = getattr(self.ws, "estimated_tokens", None)
+        if estimate is None:
+            raise TypeError(
+                f"{type(self.ws).__name__} does not estimate tokens; use a "
+                "mixture work source with token_estimation"
+            )
+        self._prime_worksource()
+        return estimate()
+
     def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")

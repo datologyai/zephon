@@ -2966,6 +2966,26 @@ class _MixtureWorkSource(WorkSource):
         self._validate_mixture()
         self._recompute_total_samples()
 
+    def estimated_tokens(self) -> dict[str, float]:
+        """Estimated tokens each dataset holds, keyed by dataset name.
+
+        These are the per-record estimates that token-aware allocation and a
+        ``MixtureSchedule(unit="token")`` count, summed over every record, so
+        phases placed at their running totals end where each dataset would be
+        read in full. Needs ``token_estimation`` and primed ratios:
+        ``Pipeline.estimated_tokens()`` primes through the pipeline's tokenize
+        op first.
+        """
+        strategy = self._strategy
+        if not isinstance(strategy, TokenAwareStrategy):
+            raise ValueError(
+                "estimated_tokens() needs a work source with token_estimation"
+            )
+        costs = strategy._ensure_cost_table()
+        return {
+            name: costs.total_cost(name) for name in self._alloc_config.component_order
+        }
+
     # ------------------------------------------------------------------
     # Chunk production
     # ------------------------------------------------------------------

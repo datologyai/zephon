@@ -1,9 +1,11 @@
 """Tests for cursor initialization and step-plan binding in scheduled work sources."""
 
 import math
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from typing import Any
 
 import pytest
 
@@ -13,6 +15,9 @@ from zephon.work import (
     MixtureSchedule,
     ScheduledMixtureWorkSource,
     StepMixturePlan,
+    TokenEstimation,
+    WorkChunk,
+    WorkSource,
 )
 from zephon.work.curriculum import CompiledStepPlan
 
@@ -60,3 +65,130 @@ def test_independent_step_plans_bind_concurrently(
         ]
         for binding in bindings:
             binding.result()
+
+
+def _make_dataset(name: str, n: int) -> Dataset:
+    return Dataset.from_dict(
+        name, {0: InMemoryShard([{"text": f"{name}-{i}"} for i in range(n)])}
+    )
+
+
+def _drain(lane: WorkSource) -> list[WorkChunk]:
+    chunks: list[WorkChunk] = []
+    while (chunk := lane.next_chunk()) is not None:
+        chunks.append(chunk)
+    return chunks
+
+
+def _drawn(chunks: list[WorkChunk]) -> list[str]:
+    return [
+        name for chunk in chunks for name, ids in chunk.components.items() for _ in ids
+    ]
+
+
+def _counts(chunk: WorkChunk) -> dict[str, int]:
+    return {name: len(ids) for name, ids in chunk.components.items() if ids}
+
+
+def test_drop_leftovers_stops_with_zero_weight_records_unread(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+        MixtureSchedule(
+            phases=[(0, {"alpha": 1, "beta": 1}), (2, {"alpha": 1, "beta": 0})]
+        ),
+        chunk_size=10,
+        exhausted_policy="redistribute",
+        leftover_policy="drop",
+    ).clone_for_lane(0, 1)
+    drawn = Counter(_drawn(_drain(work)))
+    # Two shared rounds read 10 of beta; alpha then reads alone until dry.
+    assert drawn == {"alpha": 100, "beta": 10}
+    assert "beta: 90" in caplog.text
+
+
+def test_drop_leftovers_stops_when_only_zero_weight_data_is_left(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 20), _make_dataset("beta", 100)],
+        MixtureSchedule(
+            phases=[(0, {"alpha": 1, "beta": 0}), (100, {"alpha": 1, "beta": 1})]
+        ),
+        chunk_size=10,
+        exhausted_policy="redistribute",
+        leftover_policy="drop",
+    ).clone_for_lane(0, 1)
+    assert [_counts(chunk) for chunk in _drain(work)] == [{"alpha": 10}] * 2
+    assert "beta: 100" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        (
+            {"leftover_policy": "drain", "exhausted_policy": "redistribute"},
+            "'error' or 'drop'",
+        ),
+        ({"leftover_policy": "drop", "exhausted_policy": "repeat"}, "only applies"),
+    ],
+)
+def test_leftover_policy_is_validated(kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        ScheduledMixtureWorkSource(
+            [_make_dataset("alpha", 100), _make_dataset("beta", 100)],
+            MixtureSchedule({"alpha": 1, "beta": 1}),
+            chunk_size=10,
+            **kwargs,
+        )
+
+
+def test_estimated_tokens_size_phases_that_end_where_each_dataset_runs_dry() -> None:
+    # Records cost their byte length under primer=1.0, so the estimate is exact.
+    lengths = {"short": 20, "long": 100}
+    datasets = [
+        Dataset.from_dict(
+            name,
+            {
+                shard: InMemoryShard(
+                    [{"text": f"{i:06d}".ljust(n, "x")} for i in range(100)]
+                )
+                for shard in range(2)
+            },
+        )
+        for name, n in lengths.items()
+    ]
+
+    def build(schedule: MixtureSchedule) -> ScheduledMixtureWorkSource:
+        work = ScheduledMixtureWorkSource(
+            datasets,
+            schedule,
+            chunk_size=10,
+            exhausted_policy="redistribute",
+            token_estimation=TokenEstimation(primer=1.0),
+        )
+        work.prime()
+        return work
+
+    tokens = build(MixtureSchedule({"short": 1, "long": 1})).estimated_tokens()
+    assert tokens == {ds.name: float(ds.raw_bytes().sum()) for ds in datasets}
+    schedule = MixtureSchedule(
+        phases=[
+            (0, {"short": 1, "long": 0}),
+            (round(tokens["short"]), {"short": 0, "long": 1}),
+        ],
+        unit="token",
+    )
+    drawn = _drawn(_drain(build(schedule).clone_for_lane(0, 1)))
+    # Sized right, each phase reads its own dataset in full: nothing is left
+    # for the default leftover_policy="error" to raise on.
+    assert drawn == ["short"] * 200 + ["long"] * 200
+
+
+def test_estimated_tokens_needs_token_estimation() -> None:
+    work = ScheduledMixtureWorkSource(
+        [_make_dataset("alpha", 10)], MixtureSchedule({"alpha": 1}), chunk_size=5
+    )
+    with pytest.raises(ValueError, match="needs a work source with token_estimation"):
+        work.estimated_tokens()

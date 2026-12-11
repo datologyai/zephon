@@ -376,3 +376,27 @@ def test_custom_op_default_rejects_automatic_calibration(form: str) -> None:
     assert "calibration_replayable=False" in message
     assert "Review the OpTraits.calibration_replayable contract" in message
     assert "calibration_replayable=True" in message
+
+
+def test_estimated_tokens_primes_through_the_tokenize_op() -> None:
+    short = _make_token_dataset("short", 10)
+    long = _make_token_dataset("long", 40)
+    ws = StaticMixtureWorkSource(
+        [short, long],
+        {"short": 0.5, "long": 0.5},
+        chunk_size=64,
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(),
+    )
+    pipe = (
+        PublicPipeline(ws)
+        .tokenize(tokenizer_id="__fallback__", field="text", special_tokens="none")
+        .options(deterministic=True, max_workers=1, default_stage_prefetch=0)
+    )
+    estimated = pipe.estimated_tokens()
+    assert not ws.requires_token_priming
+    # Every document of a dataset is identical, so the estimate is exact, and
+    # redistribute reads each record once.
+    delivered = sum(len(record.payload["input_ids"]) for record in pipe)
+    assert sum(estimated.values()) == pytest.approx(delivered, rel=1e-9)
+    assert estimated["long"] > 3 * estimated["short"]

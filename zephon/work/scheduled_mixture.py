@@ -87,9 +87,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     With ``"redistribute"``, a dataset that runs dry leaves the mix and its
     scheduled share goes to the datasets that still have records, so every
     record is read once. A redistributing dataset the schedule holds at
-    weight 0 is never read while it is there; the source raises rather than
-    stop with records left in it. The schedule determines the length, so
-    ``len()`` is undefined. ``total_samples`` returns infinity for an
+    weight 0 is never read while it is there. ``leftover_policy`` decides what
+    happens if the schedule finishes, or every dataset with a positive weight
+    runs dry, while such a dataset still holds records: ``"error"`` (default)
+    raises rather than stop with records unread, ``"drop"`` logs how many
+    records each dataset leaves unread and stops. The schedule determines the
+    length, so ``len()`` is undefined. ``total_samples`` returns infinity for an
     unbounded source and is otherwise unavailable.
 
     Checkpoints store the schedule's configuration (for a step plan, also the
@@ -112,7 +115,13 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
+        leftover_policy: Literal["error", "drop"] = "error",
     ) -> None:
+        if leftover_policy not in ("error", "drop"):
+            raise ValueError(
+                f"leftover_policy must be 'error' or 'drop', got {leftover_policy!r}"
+            )
+        self._leftover_policy = leftover_policy
         names = tuple(ds.name for ds in datasets)
         # Exact types: a subclass could train on weights other than the ones the
         # repeat guard checked and the checkpoint stored.
@@ -184,6 +193,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             token_estimation=token_estimation,
             supports_redistribution=isinstance(schedule, MixtureSchedule),
         )
+        if leftover_policy != "error" and not self._alloc_config.redistributing:
+            raise ValueError(
+                "leftover_policy only applies to datasets with "
+                "exhausted_policy='redistribute'"
+            )
 
     @property
     def _has_schedule(self) -> bool:
@@ -357,13 +371,28 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             for name in cfg.redistributing
             if weights[name] <= 0.0 and self._cursors[name].remaining > 0
         ]
-        if stranded:
-            raise ValueError(
-                f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
-                f"dataset with a positive weight has run dry, but the schedule "
-                f"holds {sorted(stranded)} at weight 0 with records left. Give them "
-                "a positive weight here so redistribution can read them."
-            )
+        if not stranded:
+            return
+        if self._leftover_policy == "drop":
+            self._log_dropped(stranded)
+            return
+        raise ValueError(
+            f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
+            f"dataset with a positive weight has run dry, but the schedule "
+            f"holds {sorted(stranded)} at weight 0 with records left. Give them "
+            "a positive weight here so redistribution can read them, or pass "
+            "leftover_policy='drop' to stop without them."
+        )
+
+    def _log_dropped(self, names: list[str]) -> None:
+        unread = ", ".join(
+            f"{name}: {self._cursors[name].remaining}" for name in sorted(names)
+        )
+        _logger.warning(
+            "Lane %s: leftover_policy='drop' leaves records unread (%s).",
+            self._lane,
+            unread,
+        )
 
     def _validate_execution(
         self,
@@ -501,11 +530,14 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             and name in cfg.redistributing
             and self._cursors[name].remaining > 0
         ]
-        if stranded:
+        # Under "drop" the source still stops once the datasets that draw run
+        # dry; the end-of-source check logs what was left.
+        if stranded and self._leftover_policy == "error":
             raise ValueError(
                 f"From chunk round {chunk_round} on, the schedule holds {stranded} "
                 "at weight 0 with records left, so redistribution would never "
-                "read them. Keep a positive final weight until they run dry."
+                "read them. Keep a positive final weight until they run dry, or "
+                "pass leftover_policy='drop' to stop without them."
             )
         if cfg.stop_after_passes is not None:
             unfinished = [
@@ -699,6 +731,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         clone._token_positions = self._token_positions
         clone._tokens_drawn = self._tokens_drawn
         clone._token_round = self._token_round
+        clone._leftover_policy = self._leftover_policy
         # The clone's strategy starts at the full chunk size.
         clone._last_scheduled_round = -1
         clone._final_mixture_checked = self._final_mixture_checked
