@@ -7,8 +7,9 @@ permissions:
 # reporting `Unit Tests Gate` green so required checks never hang.
 on:
   push:
+    # main is gated by merge_group (full matrix pre-merge), so only release/*
+    # branches need post-push runs here.
     branches:
-    - main
     - release/*
   pull_request:
   merge_group: {}
