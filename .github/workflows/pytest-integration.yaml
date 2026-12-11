@@ -25,7 +25,6 @@ on:
     paths-ignore:
       - "*.md"
       - "docs/**"
-  merge_group: {}
   workflow_dispatch: {}
 
 # PR pushes cancel the superseded run; push/dispatch runs fall back to
@@ -42,8 +41,8 @@ jobs:
     strategy:
       matrix:
         # Lean PR matrix (3.12 + free-threaded 3.14t) halves zephon-large usage
-        # during stacked PR pushes; main, release/*, merge_group, workflow_dispatch,
-        # and PRs carrying the `full-ci` label run the full 4-version matrix.
+        # during stacked PR pushes; main, release/*, workflow_dispatch, and PRs
+        # carrying the `full-ci` label run the full 4-version matrix.
         python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13", "3.14t"]' || '["3.12", "3.14t"]') }}
         shard: ["elastic-io", "branch-curriculum", "remainder"]
     steps:

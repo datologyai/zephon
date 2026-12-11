@@ -18,7 +18,6 @@ on:
     - "**"
     - "!*.md"
     - "!docs/**"
-  merge_group: {}
   workflow_call:
   workflow_dispatch: {}
 
@@ -36,9 +35,9 @@ jobs:
     strategy:
       matrix:
         # Lean PR matrix (3.11 floor + 3.12 primary + 3.14t free-threaded);
-        # main, release/*, merge_group, workflow_dispatch, workflow_call, and
-        # PRs carrying the `full-ci` label (added before pushing or reopening)
-        # run the full matrix including 3.13.
+        # main, release/*, workflow_dispatch, workflow_call, and PRs carrying
+        # the `full-ci` label (added before pushing or reopening) run the full
+        # matrix including 3.13.
         python_version: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && '["3.11", "3.12", "3.13"]' || '["3.11", "3.12"]') }}
         runner: ["ubuntu-latest"]
         shard: ["process-runner", "remainder"]
