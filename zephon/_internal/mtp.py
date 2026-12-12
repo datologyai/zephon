@@ -73,7 +73,7 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.context import BaseContext
 from multiprocessing.util import Finalize
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
 from zephon._internal.notify import (
     NotifyArgs,
@@ -146,9 +146,10 @@ class _StopSentinel:
 
 @dataclass(slots=True)
 class _ErrorSentinel:
-    """Subprocess-side exception propagation."""
+    """Terminal failure from the subprocess or prefetch thread."""
 
     tb: str
+    from_worker: bool = True
 
 
 @dataclass(slots=True)
@@ -223,7 +224,13 @@ class _Prefetcher:
     # data_q poll interval — bounds stop() latency, not throughput.
     _GET_POLL_S = 0.5
 
-    def __init__(self, data_q: mp.Queue, capacity: int) -> None:  # type: ignore[type-arg]
+    def __init__(
+        self,
+        data_q: mp.Queue,  # type: ignore[type-arg]
+        capacity: int,
+        *,
+        pin_device: int | None = None,
+    ) -> None:
         self._data_q = data_q
         self._capacity = capacity
         self._buf: deque[Any] = deque()
@@ -235,13 +242,47 @@ class _Prefetcher:
         if capacity > 0:
             self._thread = threading.Thread(
                 target=self._loop,
+                args=(pin_device,),
                 name="zephon-mtp-prefetch",
                 daemon=True,
             )
             self._thread.start()
 
-    def _loop(self) -> None:
+    def _loop(self, pin_device: int | None) -> None:
         _lower_thread_priority()
+        try:
+            pin = None
+            if pin_device is not None:
+                import torch
+
+                from zephon._internal.pin_memory import pin_item
+
+                torch.cuda.set_device(pin_device)
+                pin = pin_item
+            self._drain(pin)
+            return
+        except BaseException:
+            # Device setup and pinning failures occupy their stream position,
+            # just like a producer failure. Teardown can discard them without ACK.
+            self._publish(
+                _ErrorSentinel(
+                    tb=f"Trainer prefetch thread:\n{traceback.format_exc()}",
+                    from_worker=False,
+                )
+            )
+
+        # Leave the exception handler to release tensors held by the traceback.
+        # Final-state capture still needs a reader to unblock the producer,
+        # including a producer trying to enqueue its own terminal error.
+        self._drain(None)
+
+    def _publish(self, msg: Any) -> None:
+        with self._not_empty:
+            if not self._stop_evt.is_set():
+                self._buf.append(msg)
+                self._not_empty.notify()
+
+    def _drain(self, pin: Callable[[StreamItem], None] | None) -> None:
         while not self._stop_evt.is_set():
             with self._not_full:
                 while len(self._buf) >= self._capacity and not self._stop_evt.is_set():
@@ -259,9 +300,13 @@ class _Prefetcher:
                 msg, terminal = exc, True
             else:
                 terminal = isinstance(msg, (_StopSentinel, _ErrorSentinel))
-            with self._not_empty:
-                self._buf.append(msg)
-                self._not_empty.notify()
+                if (
+                    pin is not None
+                    and isinstance(msg, tuple)
+                    and not is_sentinel(msg[0])
+                ):
+                    pin(msg[0])
+            self._publish(msg)
             if terminal:
                 return
 
@@ -421,7 +466,21 @@ def _mtp_worker(
     except Exception:
         tb = traceback.format_exc()
         try:
-            data_q.put(_ErrorSentinel(tb=tb))
+            error = _ErrorSentinel(tb=tb)
+            while True:
+                try:
+                    data_q.put(error, timeout=0.05)
+                    break
+                except _queue_mod.Full:
+                    # An explicit checkpoint waits on the control pipe without
+                    # consuming data. A failed producer cannot checkpoint.
+                    while ctrl_conn.poll():
+                        tag, _ = ctrl_conn.recv()
+                        if tag == _SHUTDOWN:
+                            return
+                        if tag in (_CHECKPOINT, _LOCAL_CHECKPOINT):
+                            ctrl_conn.send((_CHECKPOINT_ERROR, tb))
+                            return
         except Exception:
             pass
     finally:
@@ -621,6 +680,12 @@ class MTPPipeline:
             if ds._needs_catalog_pin()
         }
         self._buffer_size = buffer_size
+        capacity = _prefetch_capacity(buffer_size) if prefetch is None else prefetch
+        pin_memory = pipeline._options.pin_memory
+        if pin_memory and capacity <= 0:
+            raise ValueError(
+                "pin_memory=True requires mtp_prefetch >= 1 (or None for auto)"
+            )
         gc_freeze = resolve_gc_freeze(pipeline._options.gc_freeze, mtp=True)
 
         # The coordinator and its IPC primitives must use the same context.
@@ -687,8 +752,22 @@ class MTPPipeline:
         # All data_q reads go through the prefetcher (single reader).  With
         # capacity 0 it is a plain passthrough; otherwise a low-priority
         # thread pre-pops messages so __iter__ never blocks on IPC.
-        capacity = _prefetch_capacity(buffer_size) if prefetch is None else prefetch
-        self._prefetch = _Prefetcher(self._data_q, capacity)
+        try:
+            pin_device = None
+            if pin_memory:
+                # Resolve on the trainer thread, after the child has started so
+                # enabling pinning doesn't initialize CUDA ahead of a fork.
+                import torch
+
+                if not torch.cuda.is_available():
+                    raise RuntimeError(
+                        "pin_memory=True requires CUDA-enabled PyTorch and an available GPU"
+                    )
+                pin_device = torch.cuda.current_device()
+            self._prefetch = _Prefetcher(self._data_q, capacity, pin_device=pin_device)
+        except BaseException:
+            _shutdown_process(self._process, self._main_conn, self._data_q)
+            raise
 
         # multiprocessing.util.Finalize runs inside _exit_function's
         # _run_finalizers(0) — guaranteed BEFORE non-daemon children are
@@ -929,10 +1008,6 @@ class MTPPipeline:
 
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            # Subprocess died — no point waiting.
-            if not self._process.is_alive():
-                break
-
             # Check for STATE_DICT response on ctrl pipe.
             if self._main_conn.poll(0):
                 try:
@@ -948,11 +1023,16 @@ class MTPPipeline:
                     )
                 return
 
+            if not self._process.is_alive():
+                return
+
             # Drain one item (no ACK) to free queue space and unblock the
             # subprocess's put-retry → _drain_ctrl loop.
             try:
                 msg = self._prefetch.get(timeout=0.05)
-                if isinstance(msg, (_StopSentinel, _ErrorSentinel)):
+                if isinstance(msg, _StopSentinel) or (
+                    isinstance(msg, _ErrorSentinel) and msg.from_worker
+                ):
                     # Subprocess finished — wait for STATE_DICT response.
                     remaining = max(0.0, deadline - time.monotonic())
                     if self._main_conn.poll(remaining):
@@ -970,7 +1050,9 @@ class MTPPipeline:
                     return
             except _queue_mod.Empty:
                 pass
-            except QueueTransportError:
+            except (QueueTransportError, EOFError, OSError):
+                # A failed child can exit before a shared tensor's handles
+                # are rebuilt. Preserve the original iteration error.
                 return
             except QueueFeederError as exc:
                 # Raising would escape generator teardown into user code —

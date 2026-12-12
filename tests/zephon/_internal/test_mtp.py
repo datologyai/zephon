@@ -11,6 +11,7 @@ import queue
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -35,7 +36,13 @@ from zephon._internal.mtp import (
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
-from zephon.types import ContributorRef, SampleBatch, SampleCursor, SampleRecord
+from zephon.types import (
+    ContributorRef,
+    SampleBatch,
+    SampleCursor,
+    SampleMeta,
+    SampleRecord,
+)
 
 
 @pytest.mark.parametrize("exit_reason", ["shutdown", "parent-exit", "pipe-eof"])
@@ -260,6 +267,240 @@ class TestMTPBasic:
         assert all(len(b) == 2 for b in batches)
 
 
+@pytest.mark.parametrize("mtp_mode, prefetch", [(False, 1), (True, 0), (True, -1)])
+@pytest.mark.parametrize("warmup", [False, True], ids=["iter", "start"])
+def test_pin_memory_fails_before_source_setup(
+    mtp_mode: bool, prefetch: int, warmup: bool
+) -> None:
+    pipe = _mk_pipe(
+        mtp=mtp_mode, mtp_prefetch=prefetch, pin_memory=True, auto_validation="off"
+    )
+    with (
+        mock.patch.object(pipe, "_run_auto_validation") as validate,
+        mock.patch.object(pipe, "_prime_worksource") as prime,
+        mock.patch.object(mtp, "MTPPipeline") as start,
+        pytest.raises(ValueError, match="pin_memory=True requires mtp"),
+    ):
+        if warmup:
+            pipe.start()
+        else:
+            iter(pipe)
+    validate.assert_not_called()
+    prime.assert_not_called()
+    start.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"mtp_mode": False}, {"mtp_prefetch": 0}])
+def test_pin_memory_rechecked_on_first_next(change: dict[str, Any]) -> None:
+    pipe = _mk_pipe(mtp=False).options(pin_memory=True).options(mtp_mode=True)
+    it = iter(pipe)
+    pipe.options(**change)
+    with pytest.raises(ValueError, match="pin_memory=True requires mtp"):
+        next(it)
+
+
+def test_pin_memory_rejects_daemon_fallback() -> None:
+    pipe = _mk_pipe(pin_memory=True)
+    with (
+        mock.patch(
+            "multiprocessing.current_process", return_value=mock.Mock(daemon=True)
+        ),
+        pytest.raises(ValueError, match="non-daemon"),
+    ):
+        iter(pipe)
+
+
+def test_pin_memory_requires_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    before = set(multiprocessing.active_children())
+    with pytest.raises(RuntimeError, match="pin_memory=True requires CUDA"):
+        next(iter(_mk_pipe(pin_memory=True)))
+    assert set(multiprocessing.active_children()) <= before
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_prefetch_pin_error_preserves_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, shuffle: bool
+) -> None:
+    torch = pytest.importorskip("torch")
+    trainer_thread = threading.current_thread()
+    configured: list[threading.Thread] = []
+    failed = threading.Event()
+
+    def current_device() -> int:
+        assert threading.current_thread() is trainer_thread
+        return 3
+
+    def set_device(index: int) -> None:
+        assert index == 3
+        assert threading.current_thread() is not trainer_thread
+        configured.append(threading.current_thread())
+
+    calls = 0
+
+    def pin(item: Any) -> None:
+        nonlocal calls
+        assert configured == [threading.current_thread()]
+        calls += 1
+        if calls == 2:
+            failed.set()
+            raise RuntimeError("test pin failure")
+
+    def pipeline(*, pin_memory: bool = False) -> PublicPipeline:
+        pipe = _mk_pipe(n_rows=8, chunk_size=4, pin_memory=pin_memory, mtp_prefetch=2)
+        return pipe.shuffle(buffer_size=3, seed=42) if shuffle else pipe
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", current_device)
+    monkeypatch.setattr(torch.cuda, "set_device", set_device)
+    monkeypatch.setattr("zephon._internal.pin_memory.pin_item", pin)
+    baseline = [r.payload for r in pipeline()]
+    pipe = pipeline(pin_memory=True)
+    it = iter(pipe)
+    try:
+        assert next(it).payload == baseline[0]
+        assert failed.wait(timeout=5)
+        checkpoint = pipe.checkpoint()
+        with pytest.raises(RuntimeError, match="test pin failure"):
+            next(it)
+    finally:
+        it.close()
+
+    resumed = pipeline()
+    resumed.restore(checkpoint)
+    assert [r.payload for r in resumed] == baseline[1:]
+
+
+@pytest.mark.filterwarnings("error:.*failed to capture checkpoint")
+@pytest.mark.parametrize("checkpoint_before_next", [False, True])
+def test_pin_and_producer_fail_on_full_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_before_next: bool
+) -> None:
+    torch = pytest.importorskip("torch")
+    marker = tmp_path / "producer-failed"
+    failed_pin = threading.Event()
+    pipe = _mk_pipe(mtp_buffer=1, mtp_prefetch=1, pin_memory=True)
+
+    def build_raw(**kwargs: Any) -> Any:
+        def records() -> Iterator[SampleRecord]:
+            for i in range(3):
+                yield SampleRecord(SampleMeta((0, 0, i), 0, 0), i)
+            marker.touch()
+            raise RuntimeError("producer failure")
+
+        return mock.Mock(), records(), True
+
+    def fail_pin(item: SampleRecord) -> None:
+        if item.payload == 0:
+            return
+        assert item.payload == 1
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert marker.exists()
+        failed_pin.set()
+        raise RuntimeError("pin failed first in stream order")
+
+    monkeypatch.setattr(pipe, "_build_raw_iter", build_raw)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_device", lambda index: None)
+    monkeypatch.setattr("zephon._internal.pin_memory.pin_item", fail_pin)
+    capture = MTPPipeline.capture_final_state
+    monkeypatch.setattr(
+        MTPPipeline,
+        "capture_final_state",
+        lambda self, **kw: capture(self, timeout=3, **kw),
+    )
+    it = iter(pipe)
+    try:
+        assert next(it).payload == 0
+        assert failed_pin.wait(timeout=12)
+        if checkpoint_before_next:
+            assert pipe._sp is not None
+            with pytest.raises(RuntimeError, match="producer failure"):
+                pipe._sp.checkpoint(timeout=3)
+        else:
+            with pytest.raises(RuntimeError, match="pin failed first in stream order"):
+                next(it)
+    finally:
+        it.close()
+
+
+def test_close_with_buffered_pin_error_keeps_draining() -> None:
+    sp = object.__new__(MTPPipeline)
+    sp._closed = False
+    sp._last_state = None
+    sp._process = mock.Mock(**{"is_alive.return_value": True})
+    sp._prefetch = mock.Mock()
+    sp._prefetch.get.side_effect = [
+        mtp._ErrorSentinel("pin error", from_worker=False),
+        (SampleRecord(SampleMeta((0, 0, 0), 0, 0), 1), 1),
+        _StopSentinel(),
+    ]
+    sp._main_conn = mock.Mock()
+    sp._main_conn.poll.side_effect = lambda timeout: sp._prefetch.get.call_count == 3
+    sp._main_conn.recv.return_value = (
+        _STATE_DICT,
+        mtp._CheckpointReply({"delivered": 0}, None),
+    )
+    sp.capture_final_state(timeout=2, local=True)
+    assert sp._last_state == {"delivered": 0}
+    sp._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, None))
+
+
+@pytest.mark.parametrize("warmup", [False, True], ids=["iter", "start"])
+def test_cuda_pins_received_shared_tensor(
+    monkeypatch: pytest.MonkeyPatch, warmup: bool
+) -> None:
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("requires a CUDA GPU")
+
+    # Prefer a non-default device on multi-GPU hosts.
+    device = torch.cuda.device_count() - 1
+    matrix = torch.arange(12).reshape(3, 4)
+    views = {
+        "transpose": matrix.T,
+        "expand": matrix[0].expand_as(matrix),
+        "column": matrix[:, 1],
+    }
+    from zephon._internal.pin_memory import pin_item
+
+    def check_received(item: SampleRecord) -> None:
+        received = item.payload
+        assert all(t.is_shared() and not t.is_pinned() for t in received.values())
+        assert torch.cuda.current_device() == device
+        pin_item(item)
+        for key, original in received.items():
+            assert original.data_ptr() != item.payload[key].data_ptr()
+            assert not original.is_pinned()
+
+    monkeypatch.setattr("zephon._internal.pin_memory.pin_item", check_received)
+    pipe = _mk_pipe(n_rows=2, pin_memory=True).map_transform(
+        lambda _: views, placement="local"
+    )
+    with torch.cuda.device(device):
+        if warmup:
+            pipe.start()
+    with torch.cuda.device(0 if warmup else device):
+        records = list(pipe)
+        assert len(records) == 2
+        for record in records:
+            for key, source in views.items():
+                pinned = record.payload[key]
+                assert pinned.is_pinned()
+                torch.testing.assert_close(
+                    pinned.to(device, non_blocking=True).cpu(), source
+                )
+                assert (
+                    pinned.untyped_storage().nbytes()
+                    == source.numel() * source.element_size()
+                )
+            assert record.payload["transpose"].stride() == views["transpose"].stride()
+
+
 class TestMTPEarlyBreak:
     """MTP mode handles early iteration break cleanly."""
 
@@ -347,6 +588,16 @@ def test_transport_error_survives_final_state_capture(
 
 class TestCaptureFinalStateErrors:
     """Final-state capture reports failures without raising during teardown."""
+
+    def test_disconnected_shared_tensor_preserves_prior_state(self) -> None:
+        sp = object.__new__(MTPPipeline)
+        sp._closed = False
+        prior = sp._last_state = {"prior": True}
+        sp._process = mock.Mock(**{"is_alive.return_value": True})
+        sp._main_conn = mock.Mock(**{"poll.return_value": False})
+        sp._prefetch = mock.Mock(**{"get.side_effect": ConnectionResetError()})
+        sp.capture_final_state(timeout=0.5, local=True)
+        assert sp._last_state is prior
 
     @pytest.mark.parametrize("drain_sentinel", [False, True])
     @pytest.mark.parametrize("error", [EOFError, ConnectionResetError])

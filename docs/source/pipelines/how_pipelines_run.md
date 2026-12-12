@@ -128,6 +128,9 @@ instead, such that only finished training-ready batches are handed back to the m
 training process. Both of our [Training integrations](../training_integrations.md) enable
 this mode for their pipelines, and we generally recommend it for production runs.
 
+If copying batches to a CUDA GPU is slowing training, you can
+[try pinned memory](inspecting_and_tuning_pipelines.md#pinned-memory-for-cuda-transfers).
+
 Finally, keep in mind that in a distributed training run, every rank that loads data will
 run its own `Pipeline` instance. The [Distributed training](distributed_training.md) page
 covers how these `Pipeline` instances can be configured to divide up the training
