@@ -236,10 +236,11 @@ class RuntimeOptions:
     #: automatic MTP prefetch depth. Select the rank's CUDA device before
     #: calling ``start()`` or beginning iteration, whichever comes first.
     #:
-    #: Zephon traverses dicts, lists, tuples, named tuples, and other optree
-    #: nodes, plus fields on dataclasses, attrs classes, and Pydantic v2 models.
-    #: A custom batch can override traversal with ``pin_memory()`` and return its
-    #: pinned form. Use this hook for cyclic references or private model state.
+    #: Zephon traverses dicts, lists, tuples, named tuples, other built-in
+    #: optree nodes, and fields on dataclasses, attrs classes and Pydantic v2
+    #: models. A custom batch can override traversal with ``pin_memory()`` and
+    #: return its pinned form. Use this hook for optree nodes registered in a
+    #: custom namespace, cyclic references or private model state.
     #: Repeated references to a tensor or hook share its result
     #: within one delivered item. NumPy arrays and bytes pass through unchanged.
     #:

@@ -6,6 +6,7 @@
 import importlib.util as _importlib_util
 import multiprocessing as mp
 import os
+import sys
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -1687,7 +1688,17 @@ class Pipeline(_RecordOps):
                         # TODO: To handle the stuck-in-next(iterator) case, we'd
                         # need a background thread in the subprocess listening on
                         # ctrl_conn, or a signal-based interrupt mechanism.
-                        sp.capture_final_state(local=True)
+                        primary = sys.exception()
+                        try:
+                            sp.capture_final_state(local=True)
+                        except Exception as secondary:
+                            # A later payload can fail to unpickle during the
+                            # drain. Preserve the first failure in stream order.
+                            if not isinstance(primary, Exception):
+                                raise
+                            primary.add_note(
+                                f"MTP final-state capture also failed: {secondary!r}"
+                            )
                         if sp._last_state_is_local:
                             self._last_local_state = sp._last_state
                         else:

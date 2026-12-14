@@ -131,6 +131,12 @@ class _PayloadPinner:
                             f"{type(value).__name__}.__copy__ returned self. "
                             "Implement pin_memory() to pin this payload."
                         )
+                # Some dataclasses (e.g. Transformers ModelOutput) also expose
+                # fields through a mapping. Keep both access paths consistent.
+                if isinstance(result, dict) and result.get(name) is child:
+                    result[name] = replacement
+                    if getattr(result, name) is replacement:
+                        continue
                 object.__setattr__(result, name, replacement)
         return result
 

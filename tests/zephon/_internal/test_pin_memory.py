@@ -234,3 +234,19 @@ def test_strided_copy_layout(view: str, monkeypatch: pytest.MonkeyPatch) -> None
     assert result.untyped_storage().nbytes() == source.numel() * source.element_size()
     if view == "transpose":
         assert result.stride() == source.stride()
+
+
+def test_pin_dataclass_mapping_keeps_attribute_and_key_in_sync(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outputs = pytest.importorskip("transformers.modeling_outputs")
+    source = torch.ones(2)
+    replacement = source.clone()
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: replacement)
+    model = outputs.BaseModelOutput(last_hidden_state=source)
+    record = SampleRecord(SampleMeta((0, 0, 0), 0, 0), model)
+    pinning.pin_item(record)
+    result = record.payload
+    assert result.last_hidden_state is result["last_hidden_state"] is replacement
+    assert result[0] is replacement
+    assert model.last_hidden_state is model["last_hidden_state"] is source

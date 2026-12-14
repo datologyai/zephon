@@ -30,8 +30,9 @@ time on the training thread.  ``RuntimeOptions.mtp_prefetch``: None = auto,
 
 Shutdown
 --------
-The subprocess only checks ``ctrl_conn`` for ``_SHUTDOWN`` messages between
-items (via ``_drain_ctrl``).  When the main process calls ``close()`` during
+The subprocess checks ``ctrl_conn`` between items and while the queue is full.
+After a stop or error marker it keeps serving control messages until the
+trainer closes or exits. When the main process calls ``close()`` during
 partial iteration the subprocess is typically blocked inside
 ``next(iterator)`` producing the next item and cannot see the pipe message.
 
@@ -455,14 +456,11 @@ def _mtp_worker(
                 if _drain_ctrl(ctrl_conn, pending, engine):
                     return
         _wait_for_shutdown(ctrl_conn, pending, engine)
-        # The trainer closed or died. A feeder blocked writing unread batches
-        # must not hold up interpreter exit.
-        data_q.cancel_join_thread()
 
-    except _CheckpointFailureReported:
-        # The checkpoint caller already has the traceback.  Exit without also
-        # enqueueing an error on data_q, which the blocked caller is not reading.
-        pass
+    except _CheckpointFailureReported as exc:
+        # The caller already has the traceback via the control pipe. Keep any
+        # in-progress frame readable until the trainer stops its reader.
+        _wait_for_shutdown(ctrl_conn, {}, None, failure=str(exc))
     except Exception:
         tb = traceback.format_exc()
         try:
@@ -472,21 +470,22 @@ def _mtp_worker(
                     data_q.put(error, timeout=0.05)
                     break
                 except _queue_mod.Full:
-                    # An explicit checkpoint waits on the control pipe without
-                    # consuming data. A failed producer cannot checkpoint.
                     while ctrl_conn.poll():
                         tag, _ = ctrl_conn.recv()
-                        if tag == _SHUTDOWN:
+                        if _handle_failed_ctrl(tag, tb, ctrl_conn):
                             return
-                        if tag in (_CHECKPOINT, _LOCAL_CHECKPOINT):
-                            ctrl_conn.send((_CHECKPOINT_ERROR, tb))
-                            return
-        except Exception:
+            # put() admitted the error to the feeder's local buffer. Even if the
+            # feeder has flushed, earlier records still need a live ACK endpoint.
+            _wait_for_shutdown(ctrl_conn, {}, None, failure=tb)
+        except (EOFError, OSError, QueueTransportError):
             pass
     finally:
         # Ignore further SIGTERM during cleanup so engine.close() isn't
         # interrupted by a second terminate() from the main process.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        # The trainer has stopped reading. A feeder writing an unread batch
+        # must not block exit, including on shutdown from a full put loop.
+        data_q.cancel_join_thread()
         try:
             if engine is not None:
                 engine.close()
@@ -523,14 +522,13 @@ def _handle_ctrl_msg(
             )
         except Exception:
             # The caller is blocked in checkpoint(), not consuming data_q, so
-            # report the failure on the control pipe and then terminate.  A
-            # failed checkpoint may have partially mutated aggregation state;
-            # continuing this worker would be unsafe.
+            # report the failure on the control pipe. A failed checkpoint may
+            # have mutated aggregation state, so stop using this engine.
             tb = traceback.format_exc()
             try:
                 ctrl_conn.send((_CHECKPOINT_ERROR, tb))
             finally:
-                raise _CheckpointFailureReported from None
+                raise _CheckpointFailureReported(tb) from None
     elif tag == _SHUTDOWN:
         return True
     return False
@@ -549,12 +547,21 @@ def _drain_ctrl(
     return False
 
 
+def _handle_failed_ctrl(tag: int, tb: str, ctrl_conn: Connection) -> bool:
+    """Drain ACKs without touching a failed engine and reject both checkpoint kinds."""
+    if tag in (_CHECKPOINT, _LOCAL_CHECKPOINT):
+        ctrl_conn.send((_CHECKPOINT_ERROR, tb))
+    return tag == _SHUTDOWN
+
+
 def _wait_for_shutdown(
     ctrl_conn: Connection,
     pending: dict[int, NotifyArgs],
     engine: Any,
+    *,
+    failure: str | None = None,
 ) -> None:
-    """Serve the finished stream's ACKs and checkpoints until its trainer closes or exits."""
+    """Serve a finished or failed stream until its trainer closes or exits."""
     parent = mp.parent_process()
     assert parent is not None and parent.pid is not None  # MTP child entry point
     while True:
@@ -576,7 +583,10 @@ def _wait_for_shutdown(
             tag, val = ctrl_conn.recv()
         except (EOFError, OSError):
             return
-        if _handle_ctrl_msg(tag, val, pending, engine, ctrl_conn):
+        if failure is not None:
+            if _handle_failed_ctrl(tag, failure, ctrl_conn):
+                return
+        elif _handle_ctrl_msg(tag, val, pending, engine, ctrl_conn):
             return
 
 
@@ -589,29 +599,17 @@ def _shutdown_process(
     process: mp.Process,
     main_conn: Connection,
     data_q: mp.Queue,  # type: ignore[type-arg]
-    already_exhausted: bool = False,
 ) -> None:
-    """Send SHUTDOWN, drain queue, escalate to SIGTERM/SIGKILL, close IPC."""
-    # Items still queued were never ACKed, so drop them: abort wakes a subprocess
-    # blocked on a full queue at once, replacing the drain below.
+    """Send SHUTDOWN, escalate if needed and close IPC."""
+    # The prefetcher has stopped. The worker polls control even on a full
+    # queue and can now abandon its feeder. Reading again risks blocking on
+    # a partial pipe frame, for which get() has no timeout.
     if isinstance(data_q, NamedQueue) and data_q.supports_abort:
         data_q.abort()
-        already_exhausted = True
     try:
         main_conn.send((_SHUTDOWN, None))
     except (BrokenPipeError, OSError):
         pass
-
-    # Short drain to unblock subprocess puts.
-    if not already_exhausted:
-        deadline = time.monotonic() + 0.2
-        while time.monotonic() < deadline:
-            try:
-                msg = data_q.get(timeout=0.05)
-                if isinstance(msg, (_StopSentinel, _ErrorSentinel)):
-                    break
-            except Exception:
-                break
 
     # Short grace for pipe-based SHUTDOWN.
     process.join(timeout=0.2)
@@ -661,6 +659,7 @@ class MTPPipeline:
     # Lane IDs are small integers (typically 0..dp_degree*replicas).
     _INFLIGHT_SHM_LANES: int = 256
     _pin_targets: dict[int, Dataset] | None = None
+    _worker_failed: bool = False
 
     def __init__(
         self,
@@ -893,6 +892,7 @@ class MTPPipeline:
 
             if isinstance(msg, _ErrorSentinel):
                 self._exhausted = True
+                self._worker_failed = msg.from_worker
                 raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
 
             item, seq = msg
@@ -999,7 +999,9 @@ class MTPPipeline:
         keeps its previous value (from any earlier explicit
         ``checkpoint()`` call, or None).
         """
-        if self._closed:
+        # A worker error already carries the traceback and its engine cannot
+        # checkpoint. A trainer-side pin failure still allows final capture.
+        if self._closed or self._worker_failed:
             return
         try:
             self._request_checkpoint(local)
@@ -1083,4 +1085,4 @@ class MTPPipeline:
         # A partial frame ignores get() timeouts; wake it before joining prefetch.
         self._data_q.abort()
         self._prefetch.stop()
-        _shutdown_process(self._process, self._main_conn, self._data_q, self._exhausted)
+        _shutdown_process(self._process, self._main_conn, self._data_q)

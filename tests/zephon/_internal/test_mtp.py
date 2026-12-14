@@ -428,6 +428,104 @@ def test_pin_and_producer_fail_on_full_queue(
         it.close()
 
 
+@pytest.mark.filterwarnings("error:.*checkpoint failed while capturing final state")
+@pytest.mark.parametrize("action", ["checkpoint", "local", "iterate"])
+def test_producer_error_fits_in_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """An accepted error still needs a control reader, even after the feeder flushes."""
+    failed = tmp_path / "producer-failed"
+    pipe = _mk_pipe(mtp_buffer=12, mtp_prefetch=1, ipc_transport="pipe")
+    # Large messages block the feeder. Small messages let the worker exit
+    # before the first ACK if it stops reading control after the error put.
+    size = 4 if action == "iterate" else 1024 * 1024
+
+    def build_raw(**kwargs: Any) -> Any:
+        def records() -> Iterator[SampleRecord]:
+            for i in range(4):
+                yield SampleRecord(SampleMeta((0, 0, i), 0, 0), bytes(size))
+            failed.touch()
+            raise RuntimeError("failed after four records")
+
+        return mock.Mock(), records(), True
+
+    monkeypatch.setattr(pipe, "_build_raw_iter", build_raw)
+    pipe.start()
+    try:
+        sp = pipe._sp
+        assert sp is not None
+        deadline = time.monotonic() + 15
+        while not failed.exists() or not sp._prefetch.buffered:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        if action == "iterate":
+            sp._process.join(timeout=0.5)
+            rows = iter(pipe)
+            assert [next(rows).meta.sample_id[2] for _ in range(4)] == list(range(4))
+            with pytest.raises(RuntimeError, match="failed after four records"):
+                next(rows)
+        else:
+            with pytest.raises(RuntimeError, match="failed after four records"):
+                sp.checkpoint(timeout=2, local=action == "local")
+    finally:
+        pipe.close()
+    assert sp._process.exitcode == 0
+
+
+def test_mtp_preserves_pin_failure_if_later_payload_fails_to_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _mk_pipe()
+    sp = object.__new__(MTPPipeline)
+    sp._closed = sp._exhausted = sp._last_state_is_local = False
+    sp._last_state = None
+    sp._main_conn = mock.Mock(**{"poll.return_value": False})
+    sp._process = mock.Mock(**{"is_alive.return_value": True})
+    sp._prefetch = mock.Mock()
+    sp._prefetch.get.side_effect = [
+        mtp._ErrorSentinel("first pin failure", from_worker=False),
+        ValueError("later unpickle failure"),
+    ]
+    close = mock.Mock()
+    monkeypatch.setattr(sp, "close", close)
+    monkeypatch.setattr(pipe, "_sp", sp)
+    with pytest.raises(RuntimeError, match="first pin failure") as raised:
+        next(iter(pipe))
+    assert "later unpickle failure" in raised.value.__notes__[0]
+    close.assert_called_once()
+    sp._main_conn.send.assert_called_once_with((_LOCAL_CHECKPOINT, None))
+
+
+def test_close_during_full_pipe_put_releases_feeder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Close a healthy producer with the feeder stalled on an unread frame."""
+    ready = tmp_path / "third-record"
+    pipe = _mk_pipe(mtp_buffer=1, mtp_prefetch=1, ipc_transport="pipe")
+
+    def build_raw(**kwargs: Any) -> Any:
+        def records() -> Iterator[SampleRecord]:
+            for i in range(3):
+                if i == 2:
+                    ready.touch()
+                yield SampleRecord(SampleMeta((0, 0, i), 0, 0), bytes(1024 * 1024))
+
+        return mock.Mock(), records(), True
+
+    monkeypatch.setattr(pipe, "_build_raw_iter", build_raw)
+    pipe.start()
+    try:
+        sp = pipe._sp
+        assert sp is not None
+        deadline = time.monotonic() + 15
+        while not ready.exists() or sp._data_q.staged_bytes() <= 0:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    finally:
+        pipe.close()
+    assert sp._process.exitcode == 0
+
+
 def test_close_with_buffered_pin_error_keeps_draining() -> None:
     sp = object.__new__(MTPPipeline)
     sp._closed = False
