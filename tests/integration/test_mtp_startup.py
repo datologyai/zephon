@@ -103,6 +103,31 @@ def test_mtp_start_methods_in_cuda_trainer() -> None:
         trainer.close()
 
 
+def test_warmup_pins_records_from_lazy_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
+    pinned = []
+    monkeypatch.setattr("zephon._internal.pin_memory.pin_item", pinned.append)
+
+    (tmp_path / "events.jsonl").write_text('{"text":"hello"}\n', encoding="utf-8")
+    dataset = Dataset.from_path("events", str(tmp_path), fmt="jsonl")
+    source = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    pipe = Pipeline(source).decode_text().options(mtp_mode=True, pin_memory=True)
+    try:
+        assert dataset._needs_catalog_pin()
+        pipe.start()
+        records = list(pipe)
+        assert [record.payload["text"] for record in records] == ["hello"]
+        assert pinned == records
+        assert not dataset._needs_catalog_pin()
+    finally:
+        pipe.close()
+
+
 def test_warmup_prefetches_and_checkpoint_preserves_first_record() -> None:
     pipe = _pipeline(mtp_prefetch=2)
     try:

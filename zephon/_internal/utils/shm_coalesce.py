@@ -123,6 +123,7 @@ import optree
 
 from zephon._internal.stream import LazyPayload, resolve_lazy_payloads
 from zephon._internal.utils.shm import is_shm_error, wait_for_shm_space
+from zephon._internal.utils.struct_fields import struct_field_names
 from zephon.types import (
     SampleBatch,
     SampleMeta,
@@ -560,7 +561,7 @@ class _StructSlot(_LeafDescriptor):
 
     Only stores the class and the inner skeleton.  ``kind`` and
     ``field_names`` are derived from the class at extraction time (via
-    ``_struct_info``) and at reconstruction time (via ``hasattr`` checks)
+    ``struct_field_names``) and at reconstruction time (via ``hasattr`` checks)
     so they never travel through pickle.
     """
 
@@ -594,45 +595,15 @@ class _StructSlot(_LeafDescriptor):
 # ---------------------------------------------------------------------------
 # Structured type detection (dataclasses, pydantic, attrs)
 # ---------------------------------------------------------------------------
-@cache
-def _is_struct_type(cls: type) -> bool:
-    """Cache format detection; the same payload classes recur across records."""
-    return (
-        dataclasses.is_dataclass(cls)
-        or (hasattr(cls, "model_fields") and hasattr(cls, "model_construct"))
-        or hasattr(cls, "__attrs_attrs__")
-    )
-
-
 def _is_struct(obj: Any) -> bool:
-    """Return ``True`` for objects we can safely decompose into named fields."""
-    return not isinstance(obj, type) and _is_struct_type(type(obj))
-
-
-_struct_info_cache: dict[type, tuple[str, ...]] = {}
-
-
-def _struct_info(cls: type) -> tuple[str, ...]:
-    """Return cached field names for a struct class."""
-    cached = _struct_info_cache.get(cls)
-    if cached is not None:
-        return cached
-    if dataclasses.is_dataclass(cls):
-        names = tuple(f.name for f in dataclasses.fields(cls) if f.init)
-    elif hasattr(cls, "model_fields"):
-        model_fields: Any = getattr(cls, "model_fields")
-        names = tuple(model_fields.keys())
-    else:
-        attrs_fields: Any = getattr(cls, "__attrs_attrs__")
-        names = tuple(a.name for a in attrs_fields)
-    _struct_info_cache[cls] = names
-    return names
+    return not isinstance(obj, type) and struct_field_names(type(obj)) is not None
 
 
 def _struct_to_dict(obj: Any) -> tuple[type, tuple[str, ...], dict[str, Any]]:
     """Decompose a structured object into ``(cls, field_names, fields_dict)``."""
     cls = type(obj)
-    names = _struct_info(cls)
+    names = struct_field_names(cls)
+    assert names is not None
     return cls, names, {n: getattr(obj, n) for n in names}
 
 
