@@ -3,10 +3,8 @@
 
 """Integration test: SHM backpressure retry through a full zephon pipeline.
 
-Verifies that transient ``/dev/shm`` exhaustion (``ENOSPC``) during IPC queue
-serialization does **not** crash the pipeline.  Instead, the
-``NamedQueue._on_queue_feeder_error`` retry loop re-queues the item and
-the pipeline delivers all records.
+Verifies that the queue feeder retries transient ``/dev/shm`` exhaustion
+(``ENOSPC``) during serialization and the pipeline delivers all records.
 
 Strategy
 --------

@@ -150,10 +150,6 @@ def test_uses_unmodified_stdlib_feeder(framed_queue):
     value = _Counted()
     framed_queue.put(value)
     assert framed_queue._thread._target.__code__ is queue.mp_queues.Queue._feed.__code__
-    assert (
-        framed_queue._thread._target.__globals__["_ForkingPickler"]
-        is framed_queue._frame_writer
-    )
     assert framed_queue.get(timeout=5) == "payload"
     assert value.calls == 1
 
@@ -270,6 +266,41 @@ class _RetryShmOnce(_Counted):
         return str, ("retried",)
 
 
+@pytest.mark.parametrize("transport", ["pipe", "socketpair"])
+def test_shm_retry_keeps_the_only_queue_slot(
+    transport: IpcTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exercise the FD-aware serializer on macOS as well as Linux.
+    monkeypatch.setattr(queue, "_use_socket_transport", lambda t: t == "socketpair")
+    q = NamedQueue(
+        "one-slot", maxsize=1, ctx=mp.get_context("spawn"), transport=transport
+    )
+    waiting, resume = threading.Event(), threading.Event()
+
+    def wait(*args: Any, **kwargs: Any) -> int:
+        waiting.set()
+        assert resume.wait(5)
+        return 0
+
+    monkeypatch.setattr(queue, "wait_for_shm_space", wait)
+    try:
+        q.put(_RetryShmOnce())
+        assert waiting.wait(5)
+        # If this put succeeds, the only feeder waits for a slot occupied
+        # by an item it cannot send until the retry finishes.
+        assert q.full()
+        with pytest.raises(Full):
+            q.put_nowait("later")
+        resume.set()
+        assert q.get(timeout=5) == "retried"
+        q.put_nowait("later")
+        assert q.get(timeout=5) == "later"
+    finally:
+        resume.set()
+        q.close()
+        q.join_thread()
+
+
 def test_shm_retry_preserves_message_and_capacity(framed_queue, monkeypatch):
     waits = []
     monkeypatch.setattr(
@@ -282,6 +313,28 @@ def test_shm_retry_preserves_message_and_capacity(framed_queue, monkeypatch):
     assert framed_queue._frame_writer.pending is None
     framed_queue.put("after-retry")
     assert framed_queue.get(timeout=5) == "after-retry"
+
+
+def test_abort_interrupts_shm_retry(
+    framed_queue: NamedQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = threading.Event()
+
+    def has_space(*args: Any, **kwargs: Any) -> bool:
+        # Bound the wait even if cancellation regresses, so teardown can join.
+        if waiting.is_set():
+            return True
+        waiting.set()
+        return False
+
+    monkeypatch.setattr("zephon._internal.utils.shm.shm_has_free_space", has_space)
+    value = _RetryShmOnce()
+    framed_queue.put(value)
+    assert waiting.wait(5)
+    framed_queue.abort()
+    framed_queue._thread.join(timeout=2)
+    assert not framed_queue._thread.is_alive()
+    assert value.calls == 1
 
 
 @pytest.mark.timeout(5)
