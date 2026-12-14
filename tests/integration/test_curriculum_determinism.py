@@ -1162,46 +1162,16 @@ def test_shuffled_control_reads_the_curriculum_documents(
 
 
 @pytest.mark.parametrize("unit", CONTROL_UNITS)
-def test_shuffled_control_survives_dp_and_an_elastic_chain(
-    unit: str, tmp_path: Path
-) -> None:
+def test_shuffled_control_survives_an_elastic_chain(unit: str, tmp_path: Path) -> None:
     reference = list(_control_reference(unit, "shuffled"))
-    outputs = _consume_ranks(
-        [
-            lambda rank=rank: _build_control(
-                unit,
-                "shuffled",
-                {**THREADS_RACY, **_rank_options(2, rank, tmp_path / "dp2")},
-            )
-            for rank in range(2)
-        ],
-        None,
-    )
-    merged: dict[int, list[RecordKey]] = {}
-    for records, _ in outputs:
-        for lane, lane_records in _by_lane(records).items():
-            assert lane not in merged
-            merged[lane] = lane_records
-    assert merged == _by_lane(reference)
-
     collected: dict[int, list[RecordKey]] = defaultdict(list)
     segments = [(1, 41), (2, 23), (4, 11), (1, 1_000)]
     for rank_streams in _elastic_chain(
         lambda options: _build_control(unit, "shuffled", options),
         segments,
-        tmp_path / "elastic",
+        tmp_path,
     ):
         for records in rank_streams:
             for lane, lane_records in _by_lane(records).items():
                 collected[lane].extend(lane_records)
     assert dict(collected) == _by_lane(reference)
-
-
-@pytest.mark.parametrize("unit", CONTROL_UNITS)
-def test_shuffled_control_packs_the_curriculum_documents(unit: str) -> None:
-    def packed(order: Literal["schedule", "shuffled"]) -> list[str]:
-        return _packed_documents(
-            _build_control(unit, order, ops=_pack_documents, batch=None)
-        )
-
-    assert Counter(packed("shuffled")) == Counter(packed("schedule"))

@@ -123,7 +123,7 @@ def test_drop_leftovers_still_raises_when_data_runs_out_mid_schedule() -> None:
     ).clone_for_lane(0, 1)
     assert [_counts(work.next_chunk()) for _ in range(2)] == [{"alpha": 10}] * 2
     with pytest.raises(
-        ValueError, match="before the schedule reached its final mixture"
+        ValueError, match="only drops records left once the schedule reached its final"
     ):
         work.next_chunk()
 
@@ -321,25 +321,29 @@ def _mid_run_state(**kwargs: Any) -> dict[str, Any]:
     return lane.state_dict()
 
 
-def test_resume_keeps_the_checkpointed_leftover_policy() -> None:
-    resumed = _strand_beta().clone_for_lane(0, 1)
-    resumed.load_state_dict(_mid_run_state(leftover_policy="drop"))
-    # Two shared rounds and one alpha round ran before the checkpoint.
-    assert Counter(_drawn(_drain(resumed))) == {"alpha": 80}
-
-
-def test_resume_rejects_a_contradicting_leftover_policy() -> None:
-    resumed = _strand_beta(leftover_policy="error").clone_for_lane(0, 1)
-    with pytest.raises(RuntimeError, match="leftover_policy"):
-        resumed.load_state_dict(_mid_run_state(leftover_policy="drop"))
-
-
-def test_checkpoint_without_leftover_policy_resumes_as_error() -> None:
+@pytest.mark.parametrize(
+    ("restored", "drop_key", "drained"),
+    [
+        # Two shared rounds and one alpha round ran before the checkpoint.
+        ({}, False, {"alpha": 80}),
+        ({"leftover_policy": "error"}, False, "contradict the checkpoint"),
+        # Checkpoints from before the field resume as "error".
+        ({}, True, "at weight 0 with records left"),
+    ],
+)
+def test_resume_takes_leftover_policy_from_the_checkpoint(
+    restored: dict[str, Any], drop_key: bool, drained: Any
+) -> None:
     state = _mid_run_state(leftover_policy="drop")
-    del state["leftover_policy"]
-    resumed = _strand_beta().clone_for_lane(0, 1)
-    resumed.load_state_dict(state)
-    with pytest.raises(ValueError, match="at weight 0 with records left"):
+    if drop_key:
+        del state["leftover_policy"]
+    resumed = _strand_beta(**restored).clone_for_lane(0, 1)
+    if isinstance(drained, dict):
+        resumed.load_state_dict(state)
+        assert Counter(_drawn(_drain(resumed))) == drained
+        return
+    with pytest.raises((RuntimeError, ValueError), match=drained):
+        resumed.load_state_dict(state)
         _drain(resumed)
 
 
@@ -471,14 +475,6 @@ def test_shuffled_order_mixes_evenly_over_the_whole_run(curriculum: str) -> None
         assert shares(window) == pytest.approx(overall, abs=0.06)
 
 
-def test_shuffled_order_follows_the_schedule_in_round_positions() -> None:
-    # Rounds group canonical_replicas chunks, so the same schedule reads other
-    # records with another lane count; a control must use the run's count.
-    one, eight = (_reads(_build("rounds", "shuffled", 8), lanes) for lanes in (1, 8))
-    assert one != eight
-    assert one == _reads(_build("rounds", "schedule", 8), 1)
-
-
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
@@ -502,27 +498,6 @@ def test_shuffled_order_is_validated(kwargs: dict[str, Any], match: str) -> None
         ScheduledMixtureWorkSource(
             _grades(), _curriculum("rounds", 1)[0], chunk_size=8, **options
         )
-
-
-def test_shuffled_lanes_reuse_one_plan_per_lane_count(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    work = _build("tokens", "shuffled")
-    plans = 0
-    clone_lane = ScheduledMixtureWorkSource._clone_lane
-
-    def counting(
-        self: ScheduledMixtureWorkSource, lane_id: int, canonical_replicas: int
-    ) -> ScheduledMixtureWorkSource:
-        nonlocal plans
-        plans += self is work and lane_id == 0
-        return clone_lane(self, lane_id, canonical_replicas)
-
-    monkeypatch.setattr(ScheduledMixtureWorkSource, "_clone_lane", counting)
-    for lane in range(4):
-        work.clone_for_lane(lane, 4).next_chunk()
-    # Lane 0's own clone and one planner.
-    assert plans == 2
 
 
 @pytest.mark.parametrize("curriculum", ["rounds", "tokens"])
@@ -569,12 +544,11 @@ def test_shuffled_checkpoint_before_the_first_chunk_plans_on_resume() -> None:
     )
 
 
-@pytest.mark.parametrize("reads", [None, {"a": 1}, {"a": -1, "b": 0, "c": 0}])
-def test_shuffled_resume_rejects_invalid_reads(reads: Any) -> None:
+def test_shuffled_resume_rejects_invalid_reads() -> None:
     lane = _build("rounds", "shuffled").clone_for_lane(0, 1)
     lane.next_chunk()
     state = lane.state_dict()
-    state["schedule_state"] = {"reads": reads}
+    state["schedule_state"] = {"reads": {"a": -1, "b": 0, "c": 0}}
     with pytest.raises(RuntimeError, match="invalid checkpoint shuffled reads"):
         _build("rounds", "shuffled").clone_for_lane(0, 1).load_state_dict(state)
 

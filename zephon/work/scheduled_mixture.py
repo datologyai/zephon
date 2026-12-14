@@ -227,8 +227,6 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             # constructor value that contradicts it.
             self._explicit_policy_fields |= {"leftover_policy"}
         if order == "shuffled":
-            if not isinstance(schedule, MixtureSchedule):
-                raise ValueError("order='shuffled' needs a MixtureSchedule")
             cfg = self._alloc_config
             others = [n for n in cfg.component_order if n not in cfg.redistributing]
             if others:
@@ -455,21 +453,17 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         if self._leftover_policy == "drop" and self._final_mixture_checked:
             self._log_dropped(stranded)
             return
-        if self._leftover_policy == "drop":
-            raise ValueError(
-                f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
-                "dataset with a positive weight has run dry before the schedule "
-                f"reached its final mixture, which would skip {sorted(stranded)} and "
-                "every later phase. leftover_policy='drop' only drops records left "
-                "at the end; keep a positive weight on a dataset that lasts until "
-                "the next phase."
-            )
+        remedy = (
+            "leftover_policy='drop' only drops records left once the schedule "
+            "reached its final mixture"
+            if self._leftover_policy == "drop"
+            else "or pass leftover_policy='drop' to stop without them"
+        )
         raise ValueError(
             f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
             f"dataset with a positive weight has run dry, but the schedule "
             f"holds {sorted(stranded)} at weight 0 with records left. Give them "
-            "a positive weight here so redistribution can read them, or pass "
-            "leftover_policy='drop' to stop without them."
+            f"a positive weight here so redistribution can read them; {remedy}."
         )
 
     def _log_dropped(self, names: list[str]) -> None:
