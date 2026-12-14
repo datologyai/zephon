@@ -6,7 +6,9 @@
 import json
 import multiprocessing
 import os
+from collections.abc import Callable
 from pathlib import Path
+from queue import Empty
 from typing import TYPE_CHECKING, Never
 
 import pytest
@@ -579,16 +581,28 @@ class _UnpicklableResult:
         raise TypeError("cannot serialize model inputs")
 
 
+def _fail_rebuild() -> Never:
+    raise Empty("failed to rebuild model inputs")
+
+
+class _UndecodableResult:
+    def __reduce__(self) -> tuple[Callable[[], Never], tuple[()]]:
+        return _fail_rebuild, ()
+
+
+@pytest.mark.parametrize("decode", [False, True], ids=["encode", "decode"])
 @pytest.mark.parametrize("bad_index", [1, 4], ids=["middle", "last"])
 @pytest.mark.parametrize("prefetch", [0, 8])
 def test_mtp_serialization_failure_preserves_prefix(
-    bad_index: int, prefetch: int
+    bad_index: int, prefetch: int, decode: bool
 ) -> None:
     expected = [batch.records[0].payload["ids"][0] for batch in _token_batches(None)]
 
-    def convert(batch: SampleBatch) -> int | _UnpicklableResult:
+    def convert(batch: SampleBatch) -> int | _UnpicklableResult | _UndecodableResult:
         value = batch.records[0].payload["ids"][0]
-        return _UnpicklableResult() if value == expected[bad_index] else value
+        if value != expected[bad_index]:
+            return value
+        return _UndecodableResult() if decode else _UnpicklableResult()
 
     failing = (
         _token_batches("spawn")
@@ -598,7 +612,12 @@ def test_mtp_serialization_failure_preserves_prefix(
     iterator = iter(failing)
     try:
         assert [next(iterator) for _ in range(bad_index)] == expected[:bad_index]
-        with pytest.raises(RuntimeError, match="cannot serialize model inputs"):
+        message = (
+            f"missing sequence {bad_index}"
+            if decode
+            else "cannot serialize model inputs"
+        )
+        with pytest.raises(RuntimeError, match=message):
             next(iterator)
         checkpoint = failing.checkpoint()
     finally:

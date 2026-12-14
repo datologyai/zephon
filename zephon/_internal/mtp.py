@@ -147,10 +147,11 @@ _LOCAL_CHECKPOINT = 5
 # ---------------------------------------------------------------------------
 
 
+@dataclass(slots=True)
 class _StopSentinel:
-    """Normal end-of-iteration marker."""
+    """The next expected sequence at normal end of iteration."""
 
-    __slots__ = ()
+    seq: int
 
 
 @dataclass(slots=True)
@@ -424,7 +425,7 @@ def _mtp_worker(
             data_q.put(_CatalogPins.from_engine(engine, pin_ids))
         # Use timeout+drain like the item put loop: the main process may
         # not have consumed all items yet, so the queue could be full.
-        terminal = failure if failure is not None else _StopSentinel()
+        terminal = failure if failure is not None else _StopSentinel(seq)
         while True:
             try:
                 data_q.put(terminal, timeout=0.05)
@@ -809,6 +810,7 @@ class MTPPipeline(Generic[_T]):
         ACKs are sent here — not in the prefetch thread — so an item is
         marked consumed only when the training loop actually receives it.
         """
+        expected_seq = 0
         while True:
             # Poll with timeout so we can detect a dead subprocess
             # instead of blocking forever.
@@ -837,20 +839,30 @@ class MTPPipeline(Generic[_T]):
                         f"(pid {self._process.pid}, exit code {self._process.exitcode})"
                     ) from exc
 
-            if isinstance(msg, tuple):
-                value, seq = msg
-                self._main_conn.send((_ACK, seq))
-                yield value
-            elif isinstance(msg, int):
-                # Control record: acknowledge its sequence without yielding a value.
-                self._main_conn.send((_ACK, msg))
-            elif isinstance(msg, _CatalogPins):
+            if isinstance(msg, _CatalogPins):
                 self._adopt_catalog_pins(msg)
-            else:
+                continue
+            if isinstance(msg, _ErrorSentinel):
                 self._exhausted = True
-                if isinstance(msg, _ErrorSentinel):
-                    raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
+                raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
+
+            # A result's unpickler can raise queue.Empty, indistinguishable
+            # from a poll timeout. Never ACK past a gap or accept a short stream.
+            if isinstance(msg, _StopSentinel):
+                seq = msg.seq
+            else:
+                seq = msg[1] if isinstance(msg, tuple) else msg
+            if seq != expected_seq:
+                raise RuntimeError(
+                    f"MTP pipeline missing sequence {expected_seq}, received {seq}"
+                )
+            if isinstance(msg, _StopSentinel):
+                self._exhausted = True
                 return
+            self._main_conn.send((_ACK, seq))
+            expected_seq += 1
+            if isinstance(msg, tuple):
+                yield msg[0]
 
     def queue_stats(self) -> MTPQueueStats:
         """Sample the hand-off queue occupancy."""

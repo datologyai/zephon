@@ -358,7 +358,7 @@ class TestCaptureFinalStateErrors:
         sp._closed = False
         prior_state = sp._last_state = {"prior": True}
         sp._process = mock.Mock(**{"is_alive.return_value": True})
-        sp._prefetch = mock.Mock(**{"get.return_value": _StopSentinel()})
+        sp._prefetch = mock.Mock(**{"get.return_value": _StopSentinel(0)})
         sp._main_conn = mock.Mock()
         sp._main_conn.poll.side_effect = [False, True] if drain_sentinel else [True]
         sp._main_conn.recv.side_effect = error("child exited")
@@ -449,7 +449,7 @@ class TestPrefetcher:
         try:
             for k in range(6):
                 q.put((f"item-{k}", k))
-            q.put(_StopSentinel())
+            q.put(_StopSentinel(6))
             p = _Prefetcher(q, capacity=3)
             got = [p.get(timeout=5.0) for _ in range(6)]
             assert got == [(f"item-{k}", k) for k in range(6)]
