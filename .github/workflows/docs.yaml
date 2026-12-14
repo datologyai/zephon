@@ -114,7 +114,7 @@ jobs:
       with:
         name: docs-html
         path: docs/build/html
-        retention-days: 1
+        retention-days: 7
 
   # Writing gh-pages and deploying it are one job in one queue, so deployments
   # happen in the order the site was written and no publish is ever dropped.
@@ -124,7 +124,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      actions: read
       contents: write
       pages: write
       id-token: write
@@ -135,7 +134,7 @@ jobs:
       queue: max
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy_first.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
     # The publish script comes from main even when the build is an older tag.
     - uses: actions/checkout@v4
@@ -201,39 +200,29 @@ jobs:
           git push origin gh-pages
         fi
     - name: Upload site
-      id: upload
       if: steps.current.outputs.stale == 'false'
       uses: actions/upload-pages-artifact@v3
       with:
         name: github-pages-${{ github.run_attempt }}
         path: site
     # upload-pages-artifact and deploy-pages run back-to-back in this job, so
-    # deploy-pages can query the Artifacts API before the just-finalized
-    # artifact is indexed. Scoping the name by run_attempt also keeps "Re-run
-    # failed jobs" from colliding with a previous attempt's artifact.
-    - name: Wait for Pages artifact to be indexed
-      if: steps.current.outputs.stale == 'false'
-      env:
-        GH_TOKEN: ${{ github.token }}
-        ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
-        ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
-      run: |
-        for i in $(seq 1 15); do
-          if [ -n "$ARTIFACT_ID" ]; then
-            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq ".artifacts | any(.id == $ARTIFACT_ID)" 2>/dev/null || echo false)
-          else
-            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq '.total_count >= 1' 2>/dev/null || echo false)
-          fi
-          if [ "$found" = true ]; then
-            exit 0
-          fi
-          echo "Attempt $i: $ARTIFACT_NAME ($ARTIFACT_ID) not indexed yet; retrying..."
-          sleep 2
-        done
-        echo "::warning::Timed out waiting for $ARTIFACT_NAME ($ARTIFACT_ID) to appear in API; proceeding anyway"
+    # deploy-pages's Twirp ListArtifacts lookup can occasionally race ahead of
+    # the just-finalized artifact. Retry once after a short backoff if it fails.
+    # Scoping the artifact name by run_attempt also keeps "Re-run failed jobs"
+    # from colliding with a previous attempt's artifact.
     - name: Deploy to GitHub Pages
       if: steps.current.outputs.stale == 'false'
-      id: deployment
+      id: deploy_first
+      continue-on-error: true
+      uses: actions/deploy-pages@v4
+      with:
+        artifact_name: github-pages-${{ github.run_attempt }}
+    - name: Wait before retrying the deploy
+      if: steps.deploy_first.outcome == 'failure'
+      run: sleep 15
+    - name: Retry deploy to GitHub Pages
+      if: steps.deploy_first.outcome == 'failure'
+      id: deploy_retry
       uses: actions/deploy-pages@v4
       with:
         artifact_name: github-pages-${{ github.run_attempt }}
