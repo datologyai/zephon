@@ -27,6 +27,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      artifact_name: github-pages-${{ github.run_attempt }}
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
@@ -49,6 +51,7 @@ jobs:
     - name: Upload artifact
       uses: actions/upload-pages-artifact@v3
       with:
+        name: github-pages-${{ github.run_attempt }}
         path: docs/build/html
 
   deploy:
@@ -61,6 +64,8 @@ jobs:
     - name: Deploy to GitHub Pages
       id: deployment
       uses: actions/deploy-pages@v4
+      with:
+        artifact_name: ${{ needs.build.outputs.artifact_name }}
 
   summary:
     needs: deploy
