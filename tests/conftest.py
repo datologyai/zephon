@@ -92,6 +92,44 @@ def repro_iters(pytestconfig: pytest.Config) -> int:
         return 4
 
 
+@pytest.fixture(scope="session")
+def ray_init():
+    """Initialize Ray once for the whole test session.
+
+    Ray's testing-tips doc recommends reusing a single cluster across
+    tests: each init/teardown is ~4–5 s and is another chance to hit
+    known worker-startup SIGSEGVs in Ray's glog wrapper.
+    """
+    ray = pytest.importorskip("ray")
+
+    # Disable ray's runtime env hook for uv run
+    from ray._private import ray_constants
+
+    ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = False
+    if not ray.is_initialized():
+        ray.init(
+            ignore_reinit_error=True,
+            num_cpus=2,
+            object_store_memory=512_000_000,
+            include_dashboard=False,
+        )
+    yield
+    if ray.is_initialized():
+        ray.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _ray_for_requires_ray(request: pytest.FixtureRequest) -> None:
+    """Start Ray for a test marked ``requires_ray``.
+
+    A ``pytest.param`` cannot add ``usefixtures``, so this lets a test take
+    Ray as one case of a parameter: ``pytest.param("remote",
+    marks=pytest.mark.requires_ray)``.
+    """
+    if request.node.get_closest_marker("requires_ray") is not None:
+        request.getfixturevalue("ray_init")
+
+
 @pytest.fixture(autouse=True)
 def _isolated_shard_catalogs(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch

@@ -1,10 +1,11 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end runs of ``Pipeline.branch()`` on each runner that supports it.
+"""End-to-end runs of ``Pipeline.branch()`` on each runner.
 
-A runner joins ``RUNNERS`` in the change that gives it branch support, when it
-joins ``SUPPORTED_RUNNERS``. Ray runs branches in ``test_ray_integration.py``.
+Ray (``runner="remote"``) starts actors for every run, which takes seconds, so
+it runs a few cases of each test, marked ``requires_ray``: CI runs them in its
+Ray job, not in the integration shards.
 
 The rows mix texts, chats and images. Texts go through a map that drops some
 of them. Chats go through a map that counts answers, or through
@@ -14,6 +15,7 @@ branch, which has no op.
 """
 
 import json
+import sys
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
@@ -21,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import cloudpickle
 import pytest
 
 from zephon import Pipeline
@@ -31,7 +34,12 @@ from zephon.work.static_mixture import StaticMixtureWorkSource
 
 pytestmark = pytest.mark.integration
 
+# Ray's workers cannot import this module, which pytest loads from its own
+# directory, so the ops defined here travel to them by value.
+cloudpickle.register_pickle_by_value(sys.modules[__name__])
+
 RUNNERS = ["inline", "threads", "process"]
+WITH_RAY = [*RUNNERS, pytest.param("remote", marks=pytest.mark.requires_ray)]
 
 _ROWS = 96
 _SHARDS = 4
@@ -396,6 +404,38 @@ def test_branches_match_one_if_else_map(
     after: str,
     tmp_path: Path,
 ) -> None:
+    _check_like_one_if_else_map(runner, u, lanes, prefetch, after, tmp_path)
+
+
+@pytest.mark.requires_ray
+@pytest.mark.parametrize(
+    ("u", "after"),
+    [
+        # U runs in the branch ops' stage.
+        ("map-joins-branches", "shuffle"),
+        # U ends an earlier stage, whose tags the next one routes on, and the
+        # stage after the merge is Ray's too.
+        ("map-then-new-stage", "batch"),
+    ],
+)
+def test_branches_on_ray_match_one_if_else_map(
+    u: str, after: str, tmp_path: Path
+) -> None:
+    _check_like_one_if_else_map(
+        "remote", u, 4, _PREFETCHES["prefetch"], after, tmp_path
+    )
+
+
+def _check_like_one_if_else_map(
+    runner: str,
+    u: str,
+    lanes: int,
+    prefetch: tuple[int, int],
+    after: str,
+    tmp_path: Path,
+) -> None:
+    """Check that the branches give what one map doing their work gives."""
+
     def build(with_branches: bool, *, use_runner: str = runner) -> Pipeline:
         pipe = _pipeline(use_runner, tmp_path, u=u, lanes=lanes, prefetch=prefetch)
         if with_branches:
@@ -453,6 +493,24 @@ def test_branches_resume_from_a_checkpoint(
     prefetch: tuple[int, int],
     tmp_path: Path,
 ) -> None:
+    _check_resume(runner, after, fraction, ahead, prefetch, tmp_path)
+
+
+@pytest.mark.requires_ray
+def test_branches_on_ray_resume_from_a_checkpoint(tmp_path: Path) -> None:
+    _check_resume("remote", "shuffle", 0.25, 0, _PREFETCHES["prefetch"], tmp_path)
+
+
+def _check_resume(
+    runner: str,
+    after: str,
+    fraction: float,
+    ahead: int,
+    prefetch: tuple[int, int],
+    tmp_path: Path,
+) -> None:
+    """Check that a run restored from a checkpoint gives the rest of the run."""
+
     def build() -> Pipeline:
         pipe = _pipeline(runner, tmp_path, prefetch=prefetch)
         return _finish(_expanded(pipe), after)
@@ -548,7 +606,7 @@ def test_branches_pass_on_that_a_source_ran_out(
     assert _summary(_identities(pipe)) == _expected(short + long)
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("runner", WITH_RAY)
 @_PREFETCH
 @pytest.mark.timeout(60)
 def test_a_failing_branch_op_ends_the_run(
@@ -574,9 +632,11 @@ def test_a_failing_branch_op_ends_the_run(
     assert delivered == expected[: len(delivered)]
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("runner", WITH_RAY)
 @_PREFETCH
-@pytest.mark.timeout(60)
+# Ray starts thirteen actors for each of the two runs, two at a time on the
+# test cluster: half a minute.
+@pytest.mark.timeout(120)
 def test_closing_a_branched_run_early_stops_it(
     runner: str, prefetch: tuple[int, int], tmp_path: Path
 ) -> None:
@@ -594,7 +654,7 @@ def test_closing_a_branched_run_early_stops_it(
         assert [_identity(next(again)) for _ in range(3)] == first
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("runner", WITH_RAY)
 def test_branches_without_determinism_give_every_record_once(
     runner: str, tmp_path: Path
 ) -> None:
@@ -604,7 +664,7 @@ def test_branches_without_determinism_give_every_record_once(
     assert _summary(_identities(pipe)) == _expected(_prepared_rows())
 
 
-@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("runner", WITH_RAY)
 @pytest.mark.timeout(60)
 def test_a_slow_rare_branch_holds_up_nothing_with_queues_of_one(
     runner: str, tmp_path: Path

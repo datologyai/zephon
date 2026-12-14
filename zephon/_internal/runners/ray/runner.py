@@ -142,6 +142,15 @@ class _RayOperatorState(ConcurrentOperatorState):
     # deadlock the base class documents for _local_results.
     _local_results: list[RunnerResult] = field(init=False, default_factory=list)
 
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        # One queue for every run, as in the thread and process runners:
+        # start_run() empties it. A merge takes J's queue before _before_run(),
+        # so a queue made there would never reach J.
+        self.input_queue = queue.Queue[Sequence[RunnerStreamIn] | StopToken](
+            maxsize=self.queue_capacity
+        )
+
 
 # ---------------------------------------------------------------------------
 # Runner
@@ -386,11 +395,21 @@ class RemoteStageRunner(ConcurrentStageRunner["_RayOperatorState"]):
         context: ConcurrentRunContext,
         timeout: float,
     ) -> None:
-        """Block up to ``timeout`` for at least one pending ref to complete."""
+        """Block up to ``timeout`` for at least one pending ref to complete.
+
+        The pump calls this while it waits for ``inflight`` to reach zero.
+        Once the run has failed, results parked behind a missing seq are let
+        go first: that seq never comes, and this runner counts them in
+        ``inflight`` until they are acked, so the pump would never stop.
+        """
+        if context.error is not None and state.pending_results:
+            for pending in list(state.pending_results.values()):
+                self._ack_result(state, pending, context)
+            state.pending_results.clear()
         self._sweep_ready_refs(state, next_queue, context, block=True, timeout=timeout)
 
     def _before_run(self, context: ConcurrentRunContext) -> None:
-        """Initialize actor groups and per-operator input queues."""
+        """Start each op's actor group."""
         actor_ctx = self._build_actor_ctx()
         cluster_node_ids = _available_ray_node_ids()
 
@@ -408,6 +427,7 @@ class RemoteStageRunner(ConcurrentStageRunner["_RayOperatorState"]):
                 collect_stats=self._tracking_mode.collects_nodes,
                 measure_bytes=self._measure_bytes,
                 ctx_services=actor_ctx,
+                route=state.route,
             )
             group.init(
                 self._num_cpus_per_actor,
@@ -419,8 +439,6 @@ class RemoteStageRunner(ConcurrentStageRunner["_RayOperatorState"]):
             state.pending_refs.init(num_actors)
             state.dead_actors.clear()
             state._local_results.clear()
-
-            state.input_queue = queue.Queue(maxsize=self._queue_capacity)
 
     def _after_run(self, context: ConcurrentRunContext) -> None:
         """Shutdown actor groups."""

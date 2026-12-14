@@ -49,29 +49,3 @@ def _warm_forkserver():
     proc = ctx.Process(target=_noop, daemon=True)
     proc.start()
     proc.join(timeout=60)
-
-
-@pytest.fixture(scope="session")
-def ray_init():
-    """Initialize Ray once for the whole test session.
-
-    Ray's testing-tips doc recommends reusing a single cluster across
-    tests: each init/teardown is ~4–5 s and is another chance to hit
-    known worker-startup SIGSEGVs in Ray's glog wrapper.
-    """
-    ray = pytest.importorskip("ray")
-
-    # Disable ray's runtime env hook for uv run
-    from ray._private import ray_constants
-
-    ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = False
-    if not ray.is_initialized():
-        ray.init(
-            ignore_reinit_error=True,
-            num_cpus=2,
-            object_store_memory=512_000_000,
-            include_dashboard=False,
-        )
-    yield
-    if ray.is_initialized():
-        ray.shutdown()
