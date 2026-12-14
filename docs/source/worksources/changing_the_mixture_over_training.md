@@ -190,7 +190,9 @@ would end, or the schedule would finish, with such a dataset still holding recor
 raises instead of skipping them by default: keep a small positive weight until it runs dry.
 Pass `leftover_policy="drop"` to stop without those records once the schedule has reached
 its final mixture; the source then logs how many records each dataset leaves unread.
-Running dry earlier still raises, since it would skip the rest of the schedule.
+Running dry earlier still raises, since it would skip the rest of the schedule. When every
+dataset redistributes, the source checks all of this before its first chunk (see
+[A shuffled control](#a-shuffled-control)), so it raises before training starts, not hours in.
 Redistribution works with both chunk-round and token-positioned schedules. A dataset that
 runs dry can end its chunk early, which would move every later optimizer step of a step plan.
 
@@ -265,17 +267,19 @@ records in no particular order. Build the control with the curriculum's argument
 `order="shuffled"`:
 
 ```python
-def work_source(order):
-    return ScheduledMixtureWorkSource(
+def pipeline(order):
+    work_source = ScheduledMixtureWorkSource(
         datasets,
         schedule,
         exhausted_policy="redistribute",
         token_estimation=TokenEstimation(),
         order=order,
     )
+    return build(work_source).options(canonical_replicas=64)
 
-curriculum = build(work_source("schedule"))
-control = build(work_source("shuffled"))
+curriculum = pipeline("schedule")
+control = pipeline("shuffled")
+assert curriculum.planned_reads() == control.planned_reads()
 ```
 
 The control reads exactly the records the curriculum reads, each once, whether the
@@ -286,19 +290,35 @@ dataset: estimated tokens with `token_estimation`, records without. Only the ord
 Each dataset's order is fixed by the seed and the shuffle settings, whatever the mixture,
 so the curriculum reads a prefix of every dataset. The control runs the schedule's
 allocator over the whole run without reading any data, takes each prefix's length, and
-reads those prefixes. If the curriculum would raise, the control raises the same error.
-Each process plans once, before its first chunk. Planning takes about a second per ten
-million records, or seven seconds with `token_estimation`, which allocates record by record.
+reads those prefixes. The curriculum plans the same way, so both fail before their first
+chunk if the schedule would fail, with the same error, and both log the same line:
+
+```text
+The schedule reads, with canonical_replicas=64: grade_1 9120 of 9120, grade_2 8840 of 9310, ...
+```
+
+`Pipeline.planned_reads()` returns those counts without training, so you can compare the
+two arms before you launch. Each process plans once, before its first chunk. Planning takes
+about a second per ten million records, or seven seconds with `token_estimation`, which
+allocates record by record.
 
 Keep everything except `order` the same: datasets, seed, shuffle settings, schedule,
-`chunk_size`, tokenizer, and `canonical_replicas`, which decides where the schedule's
-rounds fall. Ranks, workers, and runners can differ. Every dataset needs
-`exhausted_policy="redistribute"`. The two runs see the same documents but not the same
-batches: packing groups them differently, so step counts can differ slightly.
+`chunk_size`, tokenizer, and `canonical_replicas`. Where the schedule's rounds fall
+depends on `canonical_replicas`, and so do the records it reads. It defaults to the
+data-parallel degree, so the control requires it to be set explicitly: set it to the same
+value in both runs. Ranks, workers, and runners can then differ. Every dataset needs
+`exhausted_policy="redistribute"`.
 
-A control's checkpoint stores the records it reads, so a resume keeps them even if the
-estimates would change. Resuming a curriculum's checkpoint as a control, or the reverse,
-is rejected.
+Train both runs until the source ends. The two runs see the same documents but not the
+same batches: packing groups them differently, so step counts can differ slightly. A run
+that stops at a fixed step count cuts a different tail in each arm: the curriculum loses
+the end of its last phase, the control an even slice of everything. If a step budget is
+unavoidable, compare the runs by documents or tokens consumed rather than steps, and report
+how much each one left unread.
+
+A control's checkpoint always stores the records it reads, so a resume never plans again
+and keeps them even if the estimates, the `chunk_size` or the `leftover_policy` would
+change. Resuming a curriculum's checkpoint as a control, or the reverse, is rejected.
 
 ## Resuming, repetition, and stopping
 

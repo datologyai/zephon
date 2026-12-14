@@ -60,7 +60,10 @@ def test_independent_step_plans_bind_concurrently(
     with ThreadPoolExecutor(max_workers=2) as threads:
         bindings = [
             threads.submit(
-                source._bind_execution_layout, canonical_replicas=1, global_batch_size=1
+                source._bind_execution_layout,
+                canonical_replicas=1,
+                canonical_replicas_set=True,
+                global_batch_size=1,
             )
             for source in sources
         ]
@@ -121,7 +124,6 @@ def test_drop_leftovers_still_raises_when_data_runs_out_mid_schedule() -> None:
         exhausted_policy="redistribute",
         leftover_policy="drop",
     ).clone_for_lane(0, 1)
-    assert [_counts(work.next_chunk()) for _ in range(2)] == [{"alpha": 10}] * 2
     with pytest.raises(
         ValueError, match="only drops records left once the schedule reached its final"
     ):
@@ -436,6 +438,7 @@ def _reads(
         {},
         {"seed": 11, "shuffle_within_shard": True},
         {"seed": 3, "shuffle_block_size": 7},
+        {"seed": 5, "shuffle_block_size": "global"},
         {"lane_assignment": "modulo"},
     ],
 )
@@ -455,7 +458,11 @@ def test_shuffled_order_reads_exactly_what_the_schedule_reads(
 
 
 @pytest.mark.parametrize("curriculum", ["rounds", "tokens"])
-def test_shuffled_order_mixes_evenly_over_the_whole_run(curriculum: str) -> None:
+# A block shuffle spreads what is read over shards of different costs.
+@pytest.mark.parametrize("block", [None, 7, "global"])
+def test_shuffled_order_mixes_evenly_over_the_whole_run(
+    curriculum: str, block: int | str | None
+) -> None:
     # Weights are records in a sample schedule and tokens in a token one;
     # primer=1.0 makes a record cost its length.
     def size(name: str, sample_id: SampleId) -> int:
@@ -468,11 +475,12 @@ def test_shuffled_order_mixes_evenly_over_the_whole_run(curriculum: str) -> None
                 drawn[name] += sum(size(name, i) for i in ids)
         return {name: n / drawn.total() for name, n in drawn.items()}
 
-    chunks = _drain(_build(curriculum, "shuffled").clone_for_lane(0, 1))
+    work = _build(curriculum, "shuffled", seed=5, shuffle_block_size=block)
+    chunks = _drain(work.clone_for_lane(0, 1))
     tenth = len(chunks) // 10
     overall = shares(chunks)
-    for window in (chunks[:tenth], chunks[4 * tenth : 5 * tenth], chunks[-tenth:]):
-        assert shares(window) == pytest.approx(overall, abs=0.06)
+    for start in range(0, 10 * tenth, tenth):
+        assert shares(chunks[start : start + tenth]) == pytest.approx(overall, abs=0.06)
 
 
 @pytest.mark.parametrize(
@@ -533,39 +541,104 @@ def test_resume_rejects_the_other_order(
         resumed.load_state_dict(lane.state_dict())
 
 
-def test_shuffled_checkpoint_before_the_first_chunk_plans_on_resume() -> None:
-    state = _build("rounds", "shuffled").clone_for_lane(0, 1).state_dict()
-    assert state["schedule_state"] == {"reads": None}
-    resumed = _build("rounds", "shuffled").clone_for_lane(0, 1)
-    resumed.load_state_dict(state)
-    drawn = Counter(_drawn(_drain(resumed)))
-    assert drawn == Counter(
-        _drawn(_drain(_build("rounds", "schedule").clone_for_lane(0, 1)))
-    )
-
-
-def test_shuffled_resume_rejects_invalid_reads() -> None:
-    lane = _build("rounds", "shuffled").clone_for_lane(0, 1)
-    lane.next_chunk()
-    state = lane.state_dict()
-    state["schedule_state"] = {"reads": {"a": -1, "b": 0, "c": 0}}
-    with pytest.raises(RuntimeError, match="invalid checkpoint shuffled reads"):
-        _build("rounds", "shuffled").clone_for_lane(0, 1).load_state_dict(state)
-
-
-def test_shuffled_order_fails_when_its_schedule_would() -> None:
-    # Under the default leftover_policy="error", a stranded dataset fails the
-    # curriculum, so it fails its control too.
-    schedule, _ = _curriculum("rounds", 1)
-    work = ScheduledMixtureWorkSource(
+@pytest.mark.parametrize("curriculum", ["rounds", "tokens"])
+def test_shuffled_checkpoint_before_the_first_chunk_carries_the_plan(
+    curriculum: str,
+) -> None:
+    work = _build(curriculum, "shuffled")
+    state = work.clone_for_lane(0, 1).state_dict()
+    assert state["schedule_state"]["reads"] == work.planned_reads(1)
+    # A restore primes nothing and plans nothing: the checkpoint carries both.
+    schedule, options = _curriculum(curriculum, 1)
+    unprimed = ScheduledMixtureWorkSource(
         _grades(),
         schedule,
         chunk_size=8,
         exhausted_policy="redistribute",
         order="shuffled",
+        **options,
     )
-    lane = work.clone_for_lane(0, 1)
-    with pytest.raises(
-        ValueError, match="the schedule fails: .*at weight 0 with records left"
-    ):
-        lane.next_chunk()
+    resumed = unprimed.clone_for_lane(0, 1)
+    resumed.load_state_dict(state)
+    assert Counter(_drawn(_drain(resumed))) == Counter(
+        _drawn(_drain(_build(curriculum, "schedule").clone_for_lane(0, 1)))
+    )
+
+
+@pytest.mark.parametrize(
+    ("shuffled_state", "match"),
+    [
+        ({"reads": None, "tokens": None}, "invalid checkpoint shuffled reads"),
+        (
+            {"reads": {"a": -1, "b": 0, "c": 0}, "tokens": None},
+            "invalid checkpoint shuffled reads",
+        ),
+        (
+            {"reads": {"a": 1, "b": 0, "c": 0}, "tokens": {"a": 1.0}},
+            "invalid checkpoint shuffled tokens",
+        ),
+    ],
+)
+def test_shuffled_resume_rejects_invalid_plans(
+    shuffled_state: dict[str, Any], match: str
+) -> None:
+    lane = _build("rounds", "shuffled").clone_for_lane(0, 1)
+    lane.next_chunk()
+    state = lane.state_dict()
+    state["schedule_state"] = shuffled_state
+    with pytest.raises(RuntimeError, match=match):
+        _build("rounds", "shuffled").clone_for_lane(0, 1).load_state_dict(state)
+
+
+@pytest.mark.parametrize("curriculum", _CURRICULA)
+@pytest.mark.parametrize("lanes", [1, 4, 8])
+def test_planned_reads_counts_what_the_curriculum_reads(
+    curriculum: str, lanes: int
+) -> None:
+    work = _build(curriculum, "schedule", lanes)
+    assert work.planned_reads(lanes) == Counter(
+        name for name, _ in _reads(work, lanes).elements()
+    )
+
+
+def test_both_orders_log_the_same_plan(caplog: pytest.LogCaptureFixture) -> None:
+    def logged(order: Literal["schedule", "shuffled"]) -> list[str]:
+        caplog.clear()
+        with caplog.at_level("INFO", logger="zephon.work.scheduled_mixture"):
+            _build("tokens", order, 2).clone_for_lane(1, 2).next_chunk()
+        return [
+            r.getMessage() for r in caplog.records if "schedule reads" in r.getMessage()
+        ]
+
+    plan = logged("schedule")
+    assert len(plan) == 1 and "canonical_replicas=2" in plan[0]
+    assert logged("shuffled") == plan
+
+
+def test_planned_reads_needs_a_source_that_runs_out() -> None:
+    work = ScheduledMixtureWorkSource(
+        _grades(), _curriculum("rounds", 1)[0], chunk_size=8, exhausted_policy="stop"
+    )
+    with pytest.raises(ValueError, match="exhausted_policy='redistribute'"):
+        work.planned_reads(1)
+
+
+def test_both_orders_fail_before_reading_when_the_schedule_would() -> None:
+    # Under the default leftover_policy="error", a stranded dataset fails the
+    # curriculum, so it fails its control too, both before their first chunk.
+    def failure(order: Literal["schedule", "shuffled"]) -> str:
+        work = ScheduledMixtureWorkSource(
+            _grades(),
+            _curriculum("rounds", 1)[0],
+            chunk_size=8,
+            exhausted_policy="redistribute",
+            order=order,
+        )
+        with pytest.raises(ValueError) as raised:
+            work.clone_for_lane(0, 1).next_chunk()
+        return str(raised.value)
+
+    message = failure("schedule")
+    assert "fails before reading any data" in message
+    assert "at weight 0 with records left" in message
+    assert failure("shuffled") == message

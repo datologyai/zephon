@@ -142,6 +142,8 @@ def test_all_graph_mutating_methods_invalidate_plan() -> None:
             "start",
             # Primes the work source (as iteration does) and reads its estimate.
             "estimated_tokens",
+            # Primes the work source and plans what its schedule reads.
+            "planned_reads",
             # Runtime cleanup leaves the graph and compiled plan intact.
             "close",
             # Adapters — return a wrapper object, do not mutate the graph

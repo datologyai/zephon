@@ -1358,6 +1358,30 @@ class Pipeline(_RecordOps):
         self._prime_worksource(entry="estimate")
         return estimate()
 
+    def planned_reads(self) -> dict[str, int]:
+        """Records a curriculum reads from each dataset over the whole run.
+
+        Primes the work source like :meth:`estimated_tokens` and returns its
+        ``planned_reads()`` for this pipeline's ``canonical_replicas``, which
+        must be set explicitly. Build the pipeline for a curriculum and for its
+        ``order="shuffled"`` control and compare the two before training: equal
+        counts mean both read the same records.
+        """
+        plan = getattr(self.ws, "planned_reads", None)
+        if plan is None:
+            raise TypeError(
+                f"{type(self.ws).__name__} does not plan its reads; use a "
+                "ScheduledMixtureWorkSource"
+            )
+        replicas = self._options.canonical_replicas
+        if replicas is None:
+            raise ValueError(
+                "What a schedule reads depends on canonical_replicas; set "
+                "Pipeline.options(canonical_replicas=...) to the value you train with"
+            )
+        self._prime_worksource(entry="estimate")
+        return plan(replicas)
+
     def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")

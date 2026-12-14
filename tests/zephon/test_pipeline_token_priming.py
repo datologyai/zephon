@@ -3,6 +3,8 @@
 
 """Pipeline wiring for token-aware mixture priming."""
 
+from collections import Counter
+from pathlib import Path
 from typing import Any, Literal
 
 import pytest
@@ -14,7 +16,11 @@ from zephon._internal.token_counting import TextTokenCountingSpec
 from zephon.io import Dataset, InMemoryShard
 from zephon.ops import BaseOp, OpTraits
 from zephon.types import SampleRecord
-from zephon.work import StaticMixtureWorkSource
+from zephon.work import (
+    MixtureSchedule,
+    ScheduledMixtureWorkSource,
+    StaticMixtureWorkSource,
+)
 from zephon.work.token_estimation import (
     TokenEstimation,
     _PreTokenizeReplay,
@@ -400,3 +406,118 @@ def test_estimated_tokens_primes_through_the_tokenize_op() -> None:
     delivered = sum(len(record.payload["input_ids"]) for record in pipe)
     assert sum(estimated.values()) == pytest.approx(delivered, rel=1e-9)
     assert estimated["long"] > 3 * estimated["short"]
+
+
+def _control_datasets() -> list[Dataset]:
+    # Uneven documents, so token phases and token shares differ from records.
+    return [
+        Dataset.from_dict(
+            name,
+            {
+                shard: InMemoryShard(
+                    [
+                        {"text": " ".join([f"{name}{shard}d{i}"] * words)}
+                        for i in range(60)
+                    ]
+                )
+                for shard, words in enumerate(lengths)
+            },
+        )
+        for name, lengths in {"a": (3, 30), "b": (12, 8), "c": (20, 5)}.items()
+    ]
+
+
+def _control_pipeline(
+    order: Literal["schedule", "shuffled"],
+    *,
+    chunk_size: int = 16,
+    leftover_policy: Literal["error", "drop"] | None = "drop",
+    **options: Any,
+) -> PublicPipeline:
+    one_hot = [{n: float(n == lead) for n in "abc"} for lead in "abc"]
+    schedule = MixtureSchedule(phases=list(zip([0, 900, 1800], one_hot)), unit="token")
+    ws = ScheduledMixtureWorkSource(
+        _control_datasets(),
+        schedule,
+        chunk_size=chunk_size,
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(),
+        leftover_policy=leftover_policy,
+        order=order,
+    )
+    return (
+        PublicPipeline(ws)
+        .tokenize(tokenizer_id="__fallback__", field="text", special_tokens="none")
+        .options(
+            deterministic=True,
+            max_workers=1,
+            default_stage_prefetch=0,
+            **{"canonical_replicas": 2, **options},
+        )
+    )
+
+
+def _documents(records: Any) -> Counter[tuple[int, ...]]:
+    # Every document's text, and so its tokens, is unique.
+    return Counter(tuple(record.payload["input_ids"]) for record in records)
+
+
+def test_shuffled_control_needs_an_explicit_canonical_replicas() -> None:
+    pipe = _control_pipeline("shuffled", canonical_replicas=None)
+    with pytest.raises(ValueError, match=r"Set Pipeline.options\(canonical_replicas"):
+        list(pipe)
+
+
+def test_shuffled_control_reads_the_same_documents_on_any_world_size(
+    tmp_path: Path,
+) -> None:
+    whole = _documents(_control_pipeline("shuffled"))
+    split = sum(
+        (
+            _documents(
+                _control_pipeline(
+                    "shuffled",
+                    world_size=2,
+                    global_rank=rank,
+                    aggregate_dir=str(tmp_path),
+                )
+            )
+            for rank in range(2)
+        ),
+        Counter(),
+    )
+    assert split == whole
+
+
+def test_shuffled_control_reads_the_curriculum_documents() -> None:
+    curriculum = _control_pipeline("schedule")
+    control = _control_pipeline("shuffled")
+    assert curriculum.planned_reads() == control.planned_reads()
+    documents = _documents(curriculum)
+    held = sum(int(ds.counts().sum()) for ds in _control_datasets())
+    # The comparison is only meaningful if the schedule leaves records unread.
+    assert 0 < documents.total() < held
+    assert _documents(control) == documents
+    assert documents.total() == sum(curriculum.planned_reads().values())
+
+
+@pytest.mark.parametrize(
+    "restored_with",
+    [
+        {},
+        # The checkpoint's policy applies; the run already planned with it.
+        {"leftover_policy": None},
+        # The checkpoint fixes the records; a new chunk size only regroups them.
+        {"chunk_size": 32},
+    ],
+)
+def test_shuffled_control_checkpointed_before_its_first_record_resumes(
+    restored_with: dict[str, Any],
+) -> None:
+    written = _control_pipeline("shuffled")
+    ckpt = written.checkpoint()
+    if written._engine is not None:
+        written._engine.close()
+    restored = _control_pipeline("shuffled", **restored_with)
+    restored.restore(ckpt)
+    assert _documents(restored) == _documents(_control_pipeline("shuffled"))

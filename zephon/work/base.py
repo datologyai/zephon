@@ -501,13 +501,19 @@ class WorkSource(ABC):
         del records_changed_by, records_undeclared_by
 
     def _bind_execution_layout(
-        self, *, canonical_replicas: int, global_batch_size: int | None
+        self,
+        *,
+        canonical_replicas: int,
+        canonical_replicas_set: bool,
+        global_batch_size: int | None,
     ) -> None:
         """Bind configuration that depends on the resolved execution topology.
 
-        The engine calls this after validation and before it creates lane clones.
+        The engine calls this after validation and before it creates lane
+        clones. ``canonical_replicas_set`` is False when ``canonical_replicas``
+        defaulted to the data-parallel degree.
         """
-        del canonical_replicas, global_batch_size
+        del canonical_replicas, canonical_replicas_set, global_batch_size
 
     @property
     def _has_schedule(self) -> bool:

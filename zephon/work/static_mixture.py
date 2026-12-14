@@ -7,7 +7,7 @@ import math
 import random
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, ClassVar, Literal, cast
@@ -670,20 +670,6 @@ class _DatasetCursor:
             )
         self._limit = records
         self.remaining = self._end - self._position
-
-    def _prefix_shard_rows(self, records: int) -> Iterator[tuple[int, int]]:
-        """Rows each shard contributes to the first ``records`` of this epoch.
-
-        Block shuffles are ignored, so the last block's shards are approximate.
-        """
-        left = records
-        for shard_id, size in zip(
-            self._shard_order.tolist(), self._shard_sizes.tolist()
-        ):
-            if left <= 0:
-                return
-            yield shard_id, min(left, size)
-            left -= size
 
     def reset(self, *, reshuffle: bool) -> None:
         """Reset the cursor to position 0, starting a new epoch.
@@ -3012,9 +2998,9 @@ class _MixtureWorkSource(WorkSource):
         ``MixtureSchedule(unit="token")`` count, summed over every record, so
         phases placed at their running totals end close to where each dataset
         runs dry. A boundary is planned from the mean record cost, so a phase
-        can end a little before or after its dataset does. Needs ``token_estimation`` and primed ratios:
-        ``Pipeline.estimated_tokens()`` primes through the pipeline's tokenize
-        op first.
+        can end a little before or after its dataset does. Needs
+        ``token_estimation`` and primed ratios: ``Pipeline.estimated_tokens()``
+        primes through the pipeline's tokenize op first.
         """
         strategy = self._strategy
         if not isinstance(strategy, TokenAwareStrategy):
