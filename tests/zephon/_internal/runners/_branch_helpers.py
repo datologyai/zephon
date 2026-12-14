@@ -28,9 +28,10 @@ from zephon.types import SampleMeta, SampleRecord
 _VIA = {"text": ("u", "text", "j"), "chat": ("u", "chat", "j"), "image": ("u", "j")}
 
 
-def _branch_rec(offset: int, kind: str) -> SampleRecord:
+def _branch_rec(offset: int, kind: str, *, lane: int = 0) -> SampleRecord:
+    """A record of ``kind`` from ``lane``, in chunk ``lane``."""
     meta = SampleMeta(
-        sample_id=(0, 0, offset), lane_id=0, chunk_id=0, chunk_offset=offset
+        sample_id=(0, 0, offset), lane_id=lane, chunk_id=lane, chunk_offset=offset
     )
     return SampleRecord(meta=meta, payload={"kind": kind, "id": offset, "path": ()})
 

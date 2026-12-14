@@ -326,6 +326,44 @@ def test_inline_runs_each_record_through_only_its_branch_in_input_order() -> Non
     assert all(BRANCH_TAG not in record.meta.tags for record in out)
 
 
+def _texts_from(lanes: list[int]) -> list[SampleRecord]:
+    return [_branch_rec(i, "text", lane=lane) for i, lane in enumerate(lanes)]
+
+
+def test_inline_routes_each_result_of_u_as_its_own_group() -> None:
+    # U gives a result per record, and this microbatch holds two lanes. As
+    # one group, the text op, which batches by lane, would return record 2
+    # before record 1. A timed flush can make U give such results too.
+    stage = _branched_stage(
+        {"text": _mark("text"), "chat": None}, u=_mark("u", max_batch=1)
+    )
+
+    out = list(_inline(stage).run(iter([_texts_from([0, 1, 0])])))
+
+    assert _paths(out) == [(i, ("u", "text")) for i in range(3)]
+
+
+def test_inline_sends_each_result_of_u_on_as_its_own_microbatch() -> None:
+    # U ends the first stage and takes two records of a lane at a time, so
+    # its results here are records 0 and 2, 1 and 3, then 4 and 5. The
+    # second stage routes each microbatch as one group.
+    first, second = _split_stages(j=False)
+    tagged = list(
+        _inline(first, stage_output_mode="microbatches").run(
+            iter([_texts_from([0, 1, 0, 1, 0, 0])])
+        )
+    )
+
+    out = list(_inline(second).run(iter(tagged)))
+
+    assert [[r.meta.chunk_offset for r in batch] for batch in tagged] == [
+        [0, 2],
+        [1, 3],
+        [4, 5],
+    ]
+    assert _paths(out) == [(i, ("u", "text")) for i in (0, 2, 1, 3, 4, 5)]
+
+
 def test_inline_keeps_drops_and_children_of_a_branch_in_input_order() -> None:
     stage = _branched_stage({"text": _mark("text", drop=2), "chat": _Twice()})
 

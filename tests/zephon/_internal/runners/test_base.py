@@ -688,9 +688,9 @@ def test_stalled_batch_sentinel_arrives_after_cross_epoch_output() -> None:
         [_rec(0, chunk_id=1), _rec(1, chunk_id=1), _flush_sentinel(boundary_cid=2)],
         force=False,
     )
-    assert outputs == []
+    assert outputs == [[]]
 
-    outputs = runner._process_pipeline([_rec(2, chunk_id=2)], force=False)
+    (outputs,) = runner._process_pipeline([_rec(2, chunk_id=2)], force=False)
     # Flatten: outputs may contain SampleBatch or SampleRecord or sentinels.
     flat: list[SampleRecord] = []
     for item in outputs:
