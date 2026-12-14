@@ -1353,8 +1353,6 @@ class Pipeline(_RecordOps):
                 f"{type(self.ws).__name__} does not estimate tokens; use a "
                 "mixture work source with token_estimation"
             )
-        # Sizing launches neither stage workers nor MTP; calibration guards its
-        # own fork if it measures.
         self._prime_worksource(entry="estimate")
         return estimate()
 

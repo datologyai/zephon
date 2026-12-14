@@ -468,11 +468,17 @@ def test_shuffled_control_needs_an_explicit_canonical_replicas() -> None:
         list(pipe)
 
 
-def test_shuffled_control_reads_the_same_documents_on_any_world_size(
+def test_shuffled_control_reads_the_curriculum_documents_on_any_world_size(
     tmp_path: Path,
 ) -> None:
-    whole = _documents(_control_pipeline("shuffled"))
-    split = sum(
+    curriculum = _control_pipeline("schedule")
+    planned = curriculum.planned_reads()
+    assert _control_pipeline("shuffled").planned_reads() == planned
+    documents = _documents(curriculum)
+    held = sum(int(ds.counts().sum()) for ds in _control_datasets())
+    # The comparison is only meaningful if the schedule leaves records unread.
+    assert documents.total() == sum(planned.values()) < held
+    control = sum(
         (
             _documents(
                 _control_pipeline(
@@ -486,19 +492,7 @@ def test_shuffled_control_reads_the_same_documents_on_any_world_size(
         ),
         Counter(),
     )
-    assert split == whole
-
-
-def test_shuffled_control_reads_the_curriculum_documents() -> None:
-    curriculum = _control_pipeline("schedule")
-    control = _control_pipeline("shuffled")
-    assert curriculum.planned_reads() == control.planned_reads()
-    documents = _documents(curriculum)
-    held = sum(int(ds.counts().sum()) for ds in _control_datasets())
-    # The comparison is only meaningful if the schedule leaves records unread.
-    assert 0 < documents.total() < held
-    assert _documents(control) == documents
-    assert documents.total() == sum(curriculum.planned_reads().values())
+    assert control == documents
 
 
 @pytest.mark.parametrize(

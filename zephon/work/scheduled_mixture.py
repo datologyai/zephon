@@ -88,8 +88,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     round expected to cross the next breakpoint gives every lane a shorter
     chunk, sized from the current mixture's mean record cost. If redistribution
     cuts that chunk short on any lane, the next round replans from the tokens
-    drawn so far. A step plan
-    supports neither ``token_estimation`` nor
+    drawn so far. A step plan supports neither ``token_estimation`` nor
     ``exhausted_policy="redistribute"``.
 
     With ``"redistribute"``, a dataset that runs dry leaves the mix and its
@@ -103,23 +102,22 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     that a token-positioned phase hands over to the next phase. Checkpoints
     store the policy.
 
-    When every dataset redistributes, each process runs the schedule's
-    allocator over the whole run before its first chunk, without reading data
-    (see :meth:`planned_reads`): about a second per ten million records, seven
-    with ``token_estimation``. A schedule that would fail then fails before
-    training starts.
+    Each dataset's order is fixed by the seed and shuffle settings, whatever
+    the mixture, so the schedule reads a prefix of each dataset. When every
+    dataset redistributes, each process finds those prefixes before its first
+    chunk (:meth:`planned_reads`), at about a second per ten million records,
+    seven with ``token_estimation``, so a schedule that would fail fails
+    before training starts.
 
     ``order="shuffled"`` builds the control for a curriculum experiment: it
-    reads exactly the records the schedule reads, but mixed evenly over the
-    whole run, in proportion to what the schedule reads from each dataset.
-    Build it with the same arguments as the curriculum, changing only
-    ``order``. Where the schedule's rounds fall depends on
-    ``canonical_replicas``, so the control requires it to be set explicitly,
-    to the same value as the curriculum's. It needs
-    ``exhausted_policy="redistribute"`` for every dataset, so each record is
-    read at most once. Its checkpoints store what it reads. The schedule
-    determines the length, so ``len()`` is undefined. ``total_samples`` returns infinity for an
-    unbounded source and is otherwise unavailable.
+    reads exactly those prefixes, mixed evenly over the whole run. Build it
+    with the curriculum's arguments, changing only ``order``, and set
+    ``canonical_replicas`` explicitly to the curriculum's value: it decides
+    where the schedule's rounds fall. Its checkpoints store what it reads.
+
+    The schedule determines the length, so ``len()`` is undefined.
+    ``total_samples`` returns infinity for an unbounded source and is
+    otherwise unavailable.
 
     Checkpoints store the schedule's configuration (for a step plan, also the
     layout it was compiled for); restoring one requires a work source built
@@ -147,14 +145,12 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         if order not in ("schedule", "shuffled"):
             raise ValueError(f"order must be 'schedule' or 'shuffled', got {order!r}")
         self._order = order
-        # What a shuffled lane reads; checkpoints always carry it.
+        # A shuffled lane's plan; checkpoints always carry it.
         self._plan: _Plan | None = None
-        # Set on a fresh lane that plans at its first chunk; the source it was
-        # cloned from plans once for all of its lanes.
+        # On a fresh lane: the source it was cloned from, which plans once, per
+        # canonical_replicas, for all of its lanes.
         self._template: ScheduledMixtureWorkSource | None = None
-        # Plans per canonical_replicas, on the source lanes are cloned from.
         self._planned: dict[int, _Plan] = {}
-        # Per-chunk estimated tokens of each dataset, kept while planning.
         self._plan_tokens: dict[str, list[float]] | None = None
         if leftover_policy not in (None, "error", "drop"):
             raise ValueError(
@@ -908,17 +904,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         return clone
 
     def planned_reads(self, canonical_replicas: int) -> dict[str, int]:
-        """Records the schedule reads from each dataset over the whole run.
+        """Records the schedule reads from each dataset with this ``canonical_replicas``.
 
-        Each dataset's order is fixed by the seed and shuffle settings, whatever
-        the mixture, so the schedule reads a prefix of each dataset; this runs
-        the allocator over the whole run, without reading data, to find each
-        prefix's length. Where the schedule's rounds fall depends on
-        ``canonical_replicas``, so the result does too. A curriculum and its
-        ``order="shuffled"`` control return the same counts, and every fresh
-        run logs them at startup.
-
-        Needs a ``MixtureSchedule`` with ``exhausted_policy="redistribute"``
+        Runs the allocator over the whole run without reading data. A curriculum
+        and its ``order="shuffled"`` control return the same counts. Needs a
+        ``MixtureSchedule`` with ``exhausted_policy="redistribute"``
         for every dataset, and primed ratios with ``token_estimation``
         (``Pipeline.planned_reads()`` primes first). Raises ``ValueError`` if
         the schedule would fail partway through the run.

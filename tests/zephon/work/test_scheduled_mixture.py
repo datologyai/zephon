@@ -255,24 +255,6 @@ def test_estimate_sized_phases_hand_over_early_when_their_data_runs_out(
     assert all(held[name] - drawn[name] <= 0.02 * held[name] for name in names)
 
 
-def test_token_phase_starts_early_when_its_datasets_run_dry() -> None:
-    datasets = [_uneven("short", [20, 20], 100), _uneven("long", [100, 100], 100)]
-    work = ScheduledMixtureWorkSource(
-        datasets,
-        MixtureSchedule(
-            # 1% past where short runs dry: nothing has a positive weight there.
-            phases=[(0, {"short": 1, "long": 0}), (4_040, {"short": 0, "long": 1})],
-            unit="token",
-        ),
-        chunk_size=10,
-        exhausted_policy="redistribute",
-        token_estimation=TokenEstimation(primer=1.0),
-    )
-    work.prime()
-    drawn = _drawn(_drain(work.clone_for_lane(0, 1)))
-    assert drawn == ["short"] * 200 + ["long"] * 200
-
-
 def test_resume_reproduces_a_phase_that_starts_early_mid_round() -> None:
     def build() -> ScheduledMixtureWorkSource:
         work = ScheduledMixtureWorkSource(
