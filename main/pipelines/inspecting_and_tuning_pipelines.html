@@ -532,6 +532,24 @@ produces batches more slowly than the model can consume them.</p>
 at a time and compare the throughput and resource usage over a representative run. Keep
 the sample preparation, shuffle, mixture, and packing settings identical while you are
 doing this, since those settings impact the training data itself.</p>
+<section id="pinned-memory-for-cuda-transfers">
+<h2>Pinned memory for CUDA transfers<a class="headerlink" href="#pinned-memory-for-cuda-transfers" title="Link to this heading">¶</a></h2>
+<p>If host-to-GPU copies are slowing training, try enabling pinned memory. Select
+the rank’s CUDA device before calling <code class="docutils literal notranslate"><span class="pre">pipeline.start()</span></code> or beginning iteration,
+whichever comes first. The default MTP prefetch depth works.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">torch</span><span class="o">.</span><span class="n">cuda</span><span class="o">.</span><span class="n">set_device</span><span class="p">(</span><span class="n">local_rank</span><span class="p">)</span>
+<span class="n">pipeline</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="n">mtp_mode</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">pin_memory</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>The trainer’s MTP prefetch thread copies CPU tensors into page-locked host
+memory ahead of the training loop. This can speed up even a blocking transfer.
+With <code class="docutils literal notranslate"><span class="pre">tensor.to(device,</span> <span class="pre">non_blocking=True)</span></code>, the training thread can also
+continue after enqueueing the copy.</p>
+<p>Compare training step time with pinning on and off. Pinning adds a host copy,
+and deeper prefetch queues can hold more page-locked RAM per rank. For custom
+batch types and shared-memory inputs, see
+<a class="reference internal" href="../api/runtime.html#zephon.options.RuntimeOptions.pin_memory" title="zephon.options.RuntimeOptions.pin_memory"><code class="xref py py-attr docutils literal notranslate"><span class="pre">pin_memory</span></code></a>.</p>
+</section>
 <section id="process-payload-memory">
 <h2>Process payload memory<a class="headerlink" href="#process-payload-memory" title="Link to this heading">¶</a></h2>
 <p>Operators running on a process runner send supported CPU output payloads (Torch tensors, NumPy arrays,
@@ -666,6 +684,7 @@ exit before training, call <code class="docutils literal notranslate"><span clas
           <div class="toc-tree">
             <ul>
 <li><a class="reference internal" href="#">Inspecting and tuning pipelines</a><ul>
+<li><a class="reference internal" href="#pinned-memory-for-cuda-transfers">Pinned memory for CUDA transfers</a></li>
 <li><a class="reference internal" href="#process-payload-memory">Process payload memory</a><ul>
 <li><a class="reference internal" href="#overlapping-model-construction-and-pipeline-setup">Overlapping model construction and pipeline setup</a></li>
 </ul>

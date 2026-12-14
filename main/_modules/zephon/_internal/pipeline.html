@@ -350,6 +350,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_importlib_util</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">multiprocessing</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">mp</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
@@ -1719,6 +1720,7 @@
 <div class="viewcode-block" id="Pipeline.to_torch_dataset">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.to_torch_dataset">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">to_torch_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchIterableDatasetType</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">_importlib_util</span><span class="o">.</span><span class="n">find_spec</span><span class="p">(</span><span class="s2">"torch.utils.data"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"to_torch_dataset requires 'torch' to be installed."</span><span class="p">)</span>
         <span class="c1"># Restores are applied in workers, so the driver cannot know one is</span>
@@ -1731,6 +1733,7 @@
 <div class="viewcode-block" id="Pipeline.to_indexable_torch_dataset">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.to_indexable_torch_dataset">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">to_indexable_torch_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchDatasetType</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">(</span><span class="n">indexable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_indexable</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"Pipeline is not indexable; cannot build a Map-style Dataset."</span>
@@ -1748,6 +1751,7 @@
                 <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">pipeline</span><span class="o">.</span><span class="n">ws</span><span class="p">)</span>
 
             <span class="k">def</span><span class="w"> </span><span class="fm">__getitem__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">index</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
+                <span class="n">pipeline</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">(</span><span class="n">indexable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
                 <span class="n">sample_id</span> <span class="o">=</span> <span class="n">pipeline</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">sample_id_at</span><span class="p">(</span><span class="n">index</span><span class="p">)</span>
                 <span class="k">return</span> <span class="n">pipeline</span><span class="o">.</span><span class="n">_eval_one</span><span class="p">(</span><span class="n">sample_id</span><span class="p">)</span>
 
@@ -1861,6 +1865,24 @@
             <span class="k">raise</span> <span class="n">_ValidationError</span><span class="p">(</span><span class="n">report</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_validated</span> <span class="o">=</span> <span class="kc">True</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">_validate_pin_memory_options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">indexable</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">opts</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">opts</span><span class="o">.</span><span class="n">pin_memory</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">indexable</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"pin_memory=True requires the MTP prefetch thread. "</span>
+                <span class="s2">"Use an iterable pipeline for Zephon pinning."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">opts</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"pin_memory=True requires mtp_mode=True in a non-daemon process"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">opts</span><span class="o">.</span><span class="n">mtp_prefetch</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">opts</span><span class="o">.</span><span class="n">mtp_prefetch</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"pin_memory=True requires mtp_prefetch &gt;= 1 (or None for auto)"</span>
+            <span class="p">)</span>
+
 <div class="viewcode-block" id="Pipeline.start">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.start">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">start</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -1875,6 +1897,7 @@
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">return</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
                 <span class="s2">"Pipeline.start() requires mtp_mode=True in a non-daemon process."</span>
@@ -1897,6 +1920,7 @@
         <span class="c1"># Validation runs eagerly so the failure surfaces at iter() time, not</span>
         <span class="c1"># after the first next().</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
         <span class="n">iterator</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_body</span><span class="p">()</span>
@@ -1948,6 +1972,8 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_iterator_available</span><span class="p">()</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="c1"># options() can change the configuration between iter() and first next().</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span><span class="p">:</span>
                 <span class="k">if</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
                     <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
@@ -2066,7 +2092,17 @@
                         <span class="c1"># TODO: To handle the stuck-in-next(iterator) case, we'd</span>
                         <span class="c1"># need a background thread in the subprocess listening on</span>
                         <span class="c1"># ctrl_conn, or a signal-based interrupt mechanism.</span>
-                        <span class="n">sp</span><span class="o">.</span><span class="n">capture_final_state</span><span class="p">(</span><span class="n">local</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+                        <span class="n">primary</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">exception</span><span class="p">()</span>
+                        <span class="k">try</span><span class="p">:</span>
+                            <span class="n">sp</span><span class="o">.</span><span class="n">capture_final_state</span><span class="p">(</span><span class="n">local</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+                        <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">secondary</span><span class="p">:</span>
+                            <span class="c1"># A later payload can fail to unpickle during the</span>
+                            <span class="c1"># drain. Preserve the first failure in stream order.</span>
+                            <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">primary</span><span class="p">,</span> <span class="ne">Exception</span><span class="p">):</span>
+                                <span class="k">raise</span>
+                            <span class="n">primary</span><span class="o">.</span><span class="n">add_note</span><span class="p">(</span>
+                                <span class="sa">f</span><span class="s2">"MTP final-state capture also failed: </span><span class="si">{</span><span class="n">secondary</span><span class="si">!r}</span><span class="s2">"</span>
+                            <span class="p">)</span>
                         <span class="k">if</span> <span class="n">sp</span><span class="o">.</span><span class="n">_last_state_is_local</span><span class="p">:</span>
                             <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">_last_state</span>
                         <span class="k">else</span><span class="p">:</span>

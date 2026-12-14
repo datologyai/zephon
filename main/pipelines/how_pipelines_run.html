@@ -494,6 +494,8 @@ lock. Using <code class="docutils literal notranslate"><span class="pre">Pipelin
 instead, such that only finished training-ready batches are handed back to the main
 training process. Both of our <a class="reference internal" href="../training_integrations.html"><span class="std std-doc">Training integrations</span></a> enable
 this mode for their pipelines, and we generally recommend it for production runs.</p>
+<p>If copying batches to a CUDA GPU is slowing training, you can
+<a class="reference internal" href="inspecting_and_tuning_pipelines.html#pinned-memory-for-cuda-transfers"><span class="std std-ref">try pinned memory</span></a>.</p>
 <p>Finally, keep in mind that in a distributed training run, every rank that loads data will
 run its own <code class="docutils literal notranslate"><span class="pre">Pipeline</span></code> instance. The <a class="reference internal" href="distributed_training.html"><span class="std std-doc">Distributed training</span></a> page
 covers how these <code class="docutils literal notranslate"><span class="pre">Pipeline</span></code> instances can be configured to divide up the training

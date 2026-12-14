@@ -576,7 +576,25 @@
     <span class="c1"># Per-node produced/consumed payload bytes under NODES tracking. None lets</span>
     <span class="c1"># each runner decide: on for runners that ship payloads across process or</span>
     <span class="c1"># host boundaries (process, remote), off for in-process runners.</span>
-    <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
+    <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="c1">#: Pin CPU tensors in each record's payload in the trainer's MTP prefetch</span>
+    <span class="c1">#: thread. Requires CUDA, MTP in a non-daemon process, and a positive or</span>
+    <span class="c1">#: automatic MTP prefetch depth. Select the rank's CUDA device before</span>
+    <span class="c1">#: calling ``start()`` or beginning iteration, whichever comes first.</span>
+    <span class="c1">#:</span>
+    <span class="c1">#: Zephon traverses dicts, lists, tuples, named tuples, other built-in</span>
+    <span class="c1">#: optree nodes, and fields on dataclasses, attrs classes and Pydantic v2</span>
+    <span class="c1">#: models. A custom batch can override traversal with ``pin_memory()`` and</span>
+    <span class="c1">#: return its pinned form. Use this hook for optree nodes registered in a</span>
+    <span class="c1">#: custom namespace, cyclic references or private model state.</span>
+    <span class="c1">#: Repeated references to a tensor or hook share its result</span>
+    <span class="c1">#: within one delivered item. NumPy arrays and bytes pass through unchanged.</span>
+    <span class="c1">#:</span>
+    <span class="c1">#: A pageable tensor received through shared memory gets a separate pinned</span>
+    <span class="c1">#: copy. The original storage stays shared while references to it exist.</span>
+    <span class="c1">#: Expanded or widely strided views get compact storage. Stacking or</span>
+    <span class="c1">#: casting pinned tensors later can allocate pageable memory.</span>
+    <span class="n">pin_memory</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span></div>
 
 
 
