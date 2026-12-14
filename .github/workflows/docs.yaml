@@ -205,30 +205,35 @@ jobs:
       if: steps.current.outputs.stale == 'false'
       uses: actions/upload-pages-artifact@v3
       with:
+        name: github-pages-${{ github.run_attempt }}
         path: site
     # upload-pages-artifact and deploy-pages run back-to-back in this job, so
     # deploy-pages can query the Artifacts API before the just-finalized
-    # github-pages artifact is indexed. Wait until the API sees it.
+    # artifact is indexed. Scoping the name by run_attempt also keeps "Re-run
+    # failed jobs" from colliding with a previous attempt's artifact.
     - name: Wait for Pages artifact to be indexed
       if: steps.current.outputs.stale == 'false'
       env:
         GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
       run: |
         for i in $(seq 1 15); do
           if [ -n "$ARTIFACT_ID" ]; then
-            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq ".artifacts | any(.id == $ARTIFACT_ID)" 2>/dev/null || echo false)
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq ".artifacts | any(.id == $ARTIFACT_ID)" 2>/dev/null || echo false)
           else
-            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages" --jq '.total_count >= 1' 2>/dev/null || echo false)
+            found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" --jq '.total_count >= 1' 2>/dev/null || echo false)
           fi
           if [ "$found" = true ]; then
             exit 0
           fi
-          echo "Attempt $i: github-pages artifact ($ARTIFACT_ID) not indexed yet; retrying..."
+          echo "Attempt $i: $ARTIFACT_NAME ($ARTIFACT_ID) not indexed yet; retrying..."
           sleep 2
         done
-        echo "::warning::Timed out waiting for github-pages artifact ($ARTIFACT_ID) to appear in API; proceeding anyway"
+        echo "::warning::Timed out waiting for $ARTIFACT_NAME ($ARTIFACT_ID) to appear in API; proceeding anyway"
     - name: Deploy to GitHub Pages
       if: steps.current.outputs.stale == 'false'
       id: deployment
       uses: actions/deploy-pages@v4
+      with:
+        artifact_name: github-pages-${{ github.run_attempt }}
