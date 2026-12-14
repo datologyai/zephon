@@ -4,6 +4,7 @@ import gc
 import inspect
 import multiprocessing
 import pickle
+import threading
 from collections.abc import Generator, Iterator
 from functools import wraps
 from typing import Any
@@ -17,7 +18,7 @@ from zephon._internal import pipeline as pipeline_module
 from zephon._internal.graph import Merge, Plan, Split
 from zephon._internal.pipeline import Pipeline
 from zephon._internal.record_ops import Branch
-from zephon.types import SampleBatch, SampleMeta, SampleRecord
+from zephon.types import SampleBatch, SampleMeta, SampleRecord, StreamItem
 
 
 def test_checkpoint_encoding_wraps_the_collected_state() -> None:
@@ -291,6 +292,51 @@ def test_controls_do_not_notify_delivery_or_escape_the_tail(use_monotone: bool) 
     finally:
         # Leave end-of-stream cleanup to integration tests.
         iterator.close()
+
+
+@pytest.mark.parametrize("upstream_error", [False, True])
+def test_inline_collation_failure_closes_prefetch_with_live_traceback(
+    monkeypatch: pytest.MonkeyPatch, upstream_error: bool
+) -> None:
+    data = make_inmem_dataset("tiny", [{"x": i} for i in range(5)])
+    pipe = (
+        Pipeline(FakeIndexableWorkSource(data))
+        .batch(1)
+        .options(
+            runner="inline", mtp_mode=False, prefetch_batches=1, canonical_replicas=1
+        )
+    )
+    build = pipeline_module.Engine.build_iter
+    full = threading.Event()
+    producer: threading.Thread | None = None
+
+    def batches(engine: pipeline_module.Engine) -> Iterator[StreamItem]:
+        nonlocal producer
+        producer = threading.current_thread()
+        for index, batch in enumerate(build(engine)):
+            if index == 2:
+                # The consumer has batch one and the only queue slot holds batch two.
+                full.set()
+                if upstream_error:
+                    raise RuntimeError("later producer failure")
+            yield batch
+
+    def fail(batch: SampleBatch) -> None:
+        assert full.wait(timeout=5)
+        raise ValueError("bad training batch")
+
+    monkeypatch.setattr(pipeline_module.Engine, "build_iter", batches)
+    try:
+        with pytest.raises(ValueError, match="bad training batch") as error:
+            next(iter(pipe.collate(fail)))
+    finally:
+        pipe.close()
+    assert producer is not None
+    producer.join(timeout=2)
+    assert not producer.is_alive()
+    assert error.value.__traceback__ is not None
+    if upstream_error:
+        assert "later producer failure" in error.value.__notes__[0]
 
 
 @pytest.fixture

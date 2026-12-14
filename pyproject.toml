@@ -34,6 +34,7 @@ dependencies = [
     "numpy>=1.23.2",  # Python 3.11 wheels; older floors fail to build.
     "optree>=0.12.0",
     "tenacity>=8.0.0",
+    "typing-extensions>=4.12",  # Type parameter defaults on Python 3.11 and 3.12.
     "wrapt>=1.14.1",  # Python 3.11 support (inspect.formatargspec removed in 3.11) & wheels.
 ]
 

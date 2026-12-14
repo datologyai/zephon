@@ -6243,6 +6243,7 @@ dependencies = [
     { name = "numpy" },
     { name = "optree" },
     { name = "tenacity" },
+    { name = "typing-extensions" },
     { name = "wrapt" },
 ]
 
@@ -6361,6 +6362,7 @@ requires-dist = [
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=7.0.0" },
     { name = "sphinx-copybutton", marker = "extra == 'docs'", specifier = ">=0.5.0" },
     { name = "tenacity", specifier = ">=8.0.0" },
+    { name = "typing-extensions", specifier = ">=4.12" },
     { name = "urllib3", marker = "extra == 'hf'", specifier = ">=1.26.0" },
     { name = "vortex-data", marker = "extra == 'vortex'", specifier = ">=0.90.0" },
     { name = "wrapt", specifier = ">=1.14.1" },

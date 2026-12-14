@@ -22,12 +22,14 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Self,
     TypeAlias,
-    TypeVar,
     Union,
     cast,
     overload,
 )
+
+from typing_extensions import TypeVar
 
 from zephon._internal import mtp
 from zephon._internal.branching import Router
@@ -93,6 +95,7 @@ _S = TypeVar("_S")
 _OpT = TypeVar("_OpT")
 _T = TypeVar("_T")
 _T_co = TypeVar("_T_co", covariant=True)
+_Item_co = TypeVar("_Item_co", bound=StreamItem, default=StreamItem, covariant=True)
 
 
 def _raw_item(item: StreamItem) -> StreamItem:
@@ -209,8 +212,13 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase[_T]):
 _StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
 
 
-class Pipeline(_RecordOps):
-    """Fluent builder that compiles user ops into an executable pipeline."""
+class Pipeline(_RecordOps, Generic[_Item_co]):
+    """Fluent builder that compiles user ops into an executable pipeline.
+
+    The item type describes visible outputs. Keep the return value of
+    ``batch()`` for a ``Pipeline[SampleBatch]``. Existing references to the
+    same builder retain the more general ``StreamItem`` type.
+    """
 
     def __init__(self, work_source: WorkSource) -> None:
         self.ws = work_source
@@ -254,7 +262,7 @@ class Pipeline(_RecordOps):
     @_mutates_graph
     def fetch_parallelism(
         self, parallelism: int | None, max_batch: int | None = None
-    ) -> "Pipeline":
+    ) -> Self:
         """Override the implicit FetchOp parallelism and batch size.
 
         Args:
@@ -276,7 +284,7 @@ class Pipeline(_RecordOps):
 
     def fetch(
         self, parallelism: int | None = None, max_batch: int | None = None
-    ) -> "Pipeline":
+    ) -> Self:
         """Configure fetch operator parallelism and batch size.
 
         Args:
@@ -292,7 +300,7 @@ class Pipeline(_RecordOps):
         parallelism: int | None = None,
         *,
         placement: str = "local",
-    ) -> "Pipeline":
+    ) -> Self:
         """Add a prefetch operator to warm the cache before fetching.
 
         The prefetch operator looks ahead in the sample stream and downloads
@@ -477,7 +485,7 @@ class Pipeline(_RecordOps):
         preserves_records: bool | None = None,
         placement: str = "auto",
         parallelism: Optional[int] = None,
-    ) -> "Pipeline":
+    ) -> "Pipeline[SampleBatch]":
         """Add a batch-level map transformation operator.
 
         Applies a user-provided transformation function to each ``SampleBatch``.
@@ -512,7 +520,7 @@ class Pipeline(_RecordOps):
             placement=placement,
             parallelism=parallelism,
         )
-        return self
+        return cast("Pipeline[SampleBatch]", self)
 
     @_mutates_graph
     def stateful_transform(
@@ -817,7 +825,7 @@ class Pipeline(_RecordOps):
     @_mutates_graph
     def materialize(
         self, placement: str = "auto", parallelism: Optional[int] = None
-    ) -> "Pipeline":
+    ) -> Self:
         self._attach(
             "materialize",
             Materialize(),
@@ -833,10 +841,10 @@ class Pipeline(_RecordOps):
         *,
         drop_last: bool = True,
         placement: str = "auto",
-    ) -> "Pipeline":
+    ) -> "Pipeline[SampleBatch]":
         op = Batch(microbatch_size, drop_last=drop_last)
         self._attach("batch", op, placement=placement, parallelism=None)
-        return self
+        return cast("Pipeline[SampleBatch]", self)
 
     @overload
     def collate(self, **kwargs: object) -> "CollatedPipeline[dict[str, Any]]": ...
@@ -1134,7 +1142,7 @@ class Pipeline(_RecordOps):
         *,
         sink: MetricsSinkConfig | None = None,
         measure_bytes: bool | None = None,
-    ) -> "Pipeline":
+    ) -> Self:
         """Enable runtime metrics collection for the compiled pipeline.
 
         Args:
@@ -1179,7 +1187,7 @@ class Pipeline(_RecordOps):
         )
         return self
 
-    def options(self, **hints: Any) -> "Pipeline":
+    def options(self, **hints: Any) -> Self:
         # TODO(MaxiBoether): Support in addition to dict options just typed options using dataclasses.
         self._check_configurable()
         for old, new in (
@@ -1390,7 +1398,9 @@ class Pipeline(_RecordOps):
             mp_context=self._options.mp_context,
         )
 
-    def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType[Any]:
+    def to_torch_dataset(
+        self, stateful: bool = True
+    ) -> _TorchIterableDatasetType[_Item_co]:
         return self._torch_dataset(self, stateful)
 
     def _torch_dataset(
@@ -1558,8 +1568,10 @@ class Pipeline(_RecordOps):
                 "Close the existing iterator before starting a new one."
             )
 
-    def __iter__(self) -> Iterator[StreamItem]:
-        return self._iterate(_raw_item)
+    def __iter__(self) -> Iterator[_Item_co]:
+        # Both delivery paths hide control records, including tombstones
+        # interleaved with the batches produced by batch() and map_batch().
+        return cast(Iterator[_Item_co], self._iterate(_raw_item))
 
     def _iterate(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         self._check_iterator_available()
@@ -1671,6 +1683,18 @@ class Pipeline(_RecordOps):
             engine, iterator, _ = self._build_raw_iter(restore_ckpt=ckpt)
             try:
                 yield from self._yield_while_notifying(iterator, convert)
+            except BaseException as error:
+                # The traceback can keep the suspended raw iterator alive. Close
+                # it now so a producer waiting on a full queue can shut down.
+                try:
+                    if close := getattr(iterator, "close", None):
+                        close()
+                except Exception as cleanup_error:
+                    # Prefetch can already have failed on a later batch.
+                    error.add_note(
+                        f"Closing the raw iterator also failed: {cleanup_error!r}"
+                    )
+                raise
             finally:
                 engine.close()
         finally:
