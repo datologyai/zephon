@@ -1390,6 +1390,74 @@ def test_next_one_matches_reference(
 
 
 @pytest.mark.parametrize("shuffle_shards,shuffle_within,block_size", _NEXT_ONE_MATRIX)
+@pytest.mark.parametrize("limit", [0, 1, 7, 1_000])
+def test_limited_cursor_hands_out_a_prefix_of_its_order(
+    shuffle_shards: bool, shuffle_within: bool, block_size: int | None, limit: int
+) -> None:
+    knobs = _DatasetKnobs(
+        seed=5,
+        shuffle_shards=shuffle_shards,
+        shuffle_within_shard=shuffle_within,
+        shuffle_block_size=block_size,
+    )
+    ref = _DatasetCursor._build_order_reference(0, _EQUIV_IDS, _EQUIV_SIZES, knobs)
+    expected = [tuple(row) for row in ref.tolist()][:limit]
+
+    cursor = _DatasetCursor(0, _EQUIV_IDS, _EQUIV_SIZES, knobs)
+    cursor.limit_to(limit)
+    assert cursor.remaining == len(expected)
+    actual: list[SampleId] = []
+    while True:
+        # Alternate both draw paths across the limit.
+        drawn = cursor.next_many(3)
+        one = cursor.next_one()
+        actual += drawn + ([one] if one is not None else [])
+        if not drawn and one is None:
+            break
+    assert actual == expected
+    assert cursor.remaining == 0
+
+
+@pytest.mark.parametrize("block_size", [None, 3])
+def test_limited_cursor_keeps_its_limit_when_cloned_or_seeked(
+    block_size: int | None,
+) -> None:
+    knobs = _DatasetKnobs(
+        seed=5,
+        shuffle_shards=True,
+        shuffle_within_shard=True,
+        shuffle_block_size=block_size,
+    )
+    expected = [
+        tuple(row)
+        for row in _DatasetCursor._build_order_reference(
+            0, _EQUIV_IDS, _EQUIV_SIZES, knobs
+        ).tolist()
+    ][:9]
+    cursor = _DatasetCursor(0, _EQUIV_IDS, _EQUIV_SIZES, knobs)
+    cursor.limit_to(9)
+    head = cursor.next_many(4)
+    clone = cursor._clone()
+    assert head + clone.next_many(100) == expected
+    cursor._seek_to_position(4)
+    assert cursor.remaining == 5
+    assert head + cursor.next_many(100) == expected
+
+
+def test_cursor_cannot_be_limited_below_its_position() -> None:
+    knobs = _DatasetKnobs(
+        seed=0,
+        shuffle_shards=False,
+        shuffle_within_shard=False,
+        shuffle_block_size=None,
+    )
+    cursor = _DatasetCursor(0, _EQUIV_IDS, _EQUIV_SIZES, knobs)
+    cursor.next_many(5)
+    with pytest.raises(ValueError, match="at position 5 to 4 records"):
+        cursor.limit_to(4)
+
+
+@pytest.mark.parametrize("shuffle_shards,shuffle_within,block_size", _NEXT_ONE_MATRIX)
 def test_next_one_interleaves_with_next_many(
     shuffle_shards: bool, shuffle_within: bool, block_size: int | None
 ) -> None:

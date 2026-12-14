@@ -88,10 +88,24 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     scheduled share goes to the datasets that still have records, so every
     record is read once. A redistributing dataset the schedule holds at
     weight 0 is never read while it is there. ``leftover_policy`` decides what
-    happens if the schedule finishes, or every dataset with a positive weight
-    runs dry, while such a dataset still holds records: ``"error"`` (default)
-    raises rather than stop with records unread, ``"drop"`` logs how many
-    records each dataset leaves unread and stops. The schedule determines the
+    happens if the schedule finishes while such a dataset still holds records:
+    ``"error"`` (default) raises rather than stop with records unread,
+    ``"drop"`` logs how many records each dataset leaves unread and stops.
+    Running dry before the final mixture raises under either policy, except
+    that a token-positioned phase hands over to the next phase. Checkpoints
+    store the policy.
+
+    ``order="shuffled"`` builds the control for a curriculum experiment: it
+    reads exactly the records the schedule reads, but mixed evenly over the
+    whole run, in proportion to what the schedule reads from each dataset.
+    Build it with the same arguments as the curriculum, changing only
+    ``order``, and train it with the same ``canonical_replicas``, which
+    decides how the schedule's rounds fall. It needs
+    ``exhausted_policy="redistribute"`` for every dataset, so each record is
+    read at most once. Before its first chunk, each process runs the
+    schedule's allocator over the whole run without reading data, about a
+    second per ten million records (seven with ``token_estimation``), and
+    fails if the schedule would. The schedule determines the
     length, so ``len()`` is undefined. ``total_samples`` returns infinity for an
     unbounded source and is otherwise unavailable.
 
@@ -115,13 +129,23 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         stop_after_passes: int | None | _Sentinel = _STOP_AFTER_PASSES_UNSET,
         lane_assignment: Literal["modulo", "permute"] = "permute",
         token_estimation: TokenEstimation | None = None,
-        leftover_policy: Literal["error", "drop"] = "error",
+        leftover_policy: Literal["error", "drop"] | None = None,
+        order: Literal["schedule", "shuffled"] = "schedule",
     ) -> None:
-        if leftover_policy not in ("error", "drop"):
+        if order not in ("schedule", "shuffled"):
+            raise ValueError(f"order must be 'schedule' or 'shuffled', got {order!r}")
+        self._order = order
+        # Records the schedule reads from each dataset, set on a shuffled lane.
+        self._reads: dict[str, int] | None = None
+        # The source lanes were cloned from, which plans once for all of them.
+        self._template: ScheduledMixtureWorkSource | None = None
+        # Planned reads per canonical_replicas, on the source lanes are cloned from.
+        self._planned: dict[int, dict[str, int]] = {}
+        if leftover_policy not in (None, "error", "drop"):
             raise ValueError(
                 f"leftover_policy must be 'error' or 'drop', got {leftover_policy!r}"
             )
-        self._leftover_policy = leftover_policy
+        self._leftover_policy = leftover_policy or "error"
         names = tuple(ds.name for ds in datasets)
         # Exact types: a subclass could train on weights other than the ones the
         # repeat guard checked and the checkpoint stored.
@@ -193,11 +217,26 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             token_estimation=token_estimation,
             supports_redistribution=isinstance(schedule, MixtureSchedule),
         )
-        if leftover_policy != "error" and not self._alloc_config.redistributing:
+        if self._leftover_policy != "error" and not self._alloc_config.redistributing:
             raise ValueError(
                 "leftover_policy only applies to datasets with "
                 "exhausted_policy='redistribute'"
             )
+        if leftover_policy is not None:
+            # A resume restores the checkpoint's policy and rejects an explicit
+            # constructor value that contradicts it.
+            self._explicit_policy_fields |= {"leftover_policy"}
+        if order == "shuffled":
+            if not isinstance(schedule, MixtureSchedule):
+                raise ValueError("order='shuffled' needs a MixtureSchedule")
+            cfg = self._alloc_config
+            others = [n for n in cfg.component_order if n not in cfg.redistributing]
+            if others:
+                raise ValueError(
+                    "order='shuffled' reads each record at most once, so every "
+                    "dataset needs exhausted_policy='redistribute'; "
+                    f"{others} use another policy"
+                )
 
     @property
     def _has_schedule(self) -> bool:
@@ -274,7 +313,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         return peak
 
     def _produce_chunk(self) -> dict[str, list[SampleId]] | None:
-        if not self._token_positions:
+        if not self._token_positions or self._order == "shuffled":
             return self._strategy.produce(self._cursors)
         strategy = self._strategy
         assert isinstance(strategy, TokenAwareStrategy)
@@ -311,6 +350,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         chunk_size = self._alloc_config.chunk_size
         split_boundary = None
         breakpoints = schedule._curriculum.token_boundaries
+        position = self._skip_dry_phases(position)
         for i in range(bisect_right(breakpoints, position), len(breakpoints)):
             boundary = breakpoints[i]
             per_record = self._tokens_per_record(schedule.weights_at(position))
@@ -332,6 +372,41 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             chunk_round, position, chunk_size, split_boundary
         )
         return position, chunk_size
+
+    def _skip_dry_phases(self, position: int) -> int:
+        """First breakpoint from ``position`` on whose mixture still has records.
+
+        A phase whose datasets all ran dry before its boundary leaves its share
+        nowhere to go, so the next phase starts early. The clock keeps the
+        tokens actually drawn, so later phases still end at their own
+        boundaries.
+        """
+        schedule = self._curriculum
+        assert isinstance(schedule, MixtureSchedule)
+        breakpoints = schedule._curriculum.token_boundaries
+        while self._tokens_per_record(schedule.weights_at(position)) is None:
+            later = bisect_right(breakpoints, position)
+            if later == len(breakpoints):
+                break
+            position = breakpoints[later]
+        return position
+
+    def _restart_dry_round(self) -> bool:
+        # The phase's datasets ran dry inside a round. Every lane walks the same
+        # global stream and reaches this point at the same chunk, so the rest
+        # of the round moving to the next phase stays deterministic; the
+        # checkpointed round records the move.
+        decided = self._token_round
+        if not self._token_positions or self._order == "shuffled" or decided is None:
+            return False
+        position = self._skip_dry_phases(decided.position)
+        if position == decided.position:
+            return False
+        self._token_round = _TokenRound(
+            decided.chunk_round, position, self._alloc_config.chunk_size, None
+        )
+        self._last_scheduled_round = -1
+        return True
 
     def _tokens_per_record(self, weights: Mapping[str, float]) -> float | None:
         """Mean estimated record cost under ``weights``, over datasets that draw."""
@@ -355,12 +430,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     def next_chunk(self) -> WorkChunk | None:
         chunk = super().next_chunk()
-        if chunk is None:
+        if chunk is None and self._order == "schedule":
             self._check_no_stranded_records()
         return chunk
 
     def _check_no_stranded_records(self) -> None:
-        """Raise if the source ran out while the schedule hid redistributing data."""
+        """Handle redistributing data the schedule held at weight 0 when the source ran out.
+
+        Raises under ``leftover_policy="error"``. ``"drop"`` only covers the
+        final mixture: running out earlier would skip the rest of the schedule.
+        """
         cfg = self._alloc_config
         if self._strategy._active_weights(self._cursors):
             # A stop policy or pass limit ended the source, not the schedule.
@@ -373,9 +452,18 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         ]
         if not stranded:
             return
-        if self._leftover_policy == "drop":
+        if self._leftover_policy == "drop" and self._final_mixture_checked:
             self._log_dropped(stranded)
             return
+        if self._leftover_policy == "drop":
+            raise ValueError(
+                f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
+                "dataset with a positive weight has run dry before the schedule "
+                f"reached its final mixture, which would skip {sorted(stranded)} and "
+                "every later phase. leftover_policy='drop' only drops records left "
+                "at the end; keep a positive weight on a dataset that lasts until "
+                "the next phase."
+            )
         raise ValueError(
             f"At chunk round {self._chunk_round(self._global_chunk_index)}, every "
             f"dataset with a positive weight has run dry, but the schedule "
@@ -385,14 +473,14 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         )
 
     def _log_dropped(self, names: list[str]) -> None:
+        # Every lane walks the whole global stream, so the counts are global
+        # and one lane reports them.
+        if self._lane is not None and self._lane % (self._canon or 1) != 0:
+            return
         unread = ", ".join(
             f"{name}: {self._cursors[name].remaining}" for name in sorted(names)
         )
-        _logger.warning(
-            "Lane %s: leftover_policy='drop' leaves records unread (%s).",
-            self._lane,
-            unread,
-        )
+        _logger.warning("leftover_policy='drop' leaves records unread (%s).", unread)
 
     def _validate_execution(
         self,
@@ -491,6 +579,16 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     def _apply_round_weights(self, chunk_round: int) -> None:
         if chunk_round == self._last_scheduled_round:
+            return
+        if self._order == "shuffled":
+            # The weights never change; -1 marks a fresh or restored lane.
+            if self._last_scheduled_round == -1:
+                if self._reads is None:
+                    template = self._template
+                    assert template is not None and self._canon is not None
+                    self._limit_reads(template._planned_reads(self._canon))
+                self._apply_shuffled_weights()
+            self._last_scheduled_round = chunk_round
             return
         rounds = self._rounds
         assert rounds is not None, "lanes are cloned after compiling"
@@ -627,6 +725,8 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
 
     @property
     def _schedule_state(self) -> dict[str, Any] | None:
+        if self._order == "shuffled":
+            return {"reads": None if self._reads is None else dict(self._reads)}
         if not self._token_positions:
             return None
         return {
@@ -635,6 +735,9 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         }
 
     def _load_schedule_state(self, state: dict[str, Any] | None) -> None:
+        if self._order == "shuffled":
+            self._load_reads(state)
+            return
         if not self._token_positions:
             if state is not None:
                 raise RuntimeError(
@@ -718,7 +821,19 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         )
 
     def clone_for_lane(self, lane_id: int, canonical_replicas: int) -> WorkSource:
-        """Lane clone that shares the schedule and installs its round on first use."""
+        """Lane clone that shares the schedule and installs its round on first use.
+
+        A fresh shuffled lane plans the schedule's reads at its first chunk,
+        once the source is primed; a restored one takes them from the checkpoint.
+        """
+        clone = self._clone_lane(lane_id, canonical_replicas)
+        if self._order == "shuffled":
+            clone._template = self
+        return clone
+
+    def _clone_lane(
+        self, lane_id: int, canonical_replicas: int
+    ) -> "ScheduledMixtureWorkSource":
         if self._rounds is None:
             raise RuntimeError(
                 "StepMixturePlan must be prepared by the engine before cloning lanes"
@@ -732,10 +847,105 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
         clone._tokens_drawn = self._tokens_drawn
         clone._token_round = self._token_round
         clone._leftover_policy = self._leftover_policy
+        clone._order = self._order
+        clone._reads = None
+        clone._template = None
+        clone._planned = {}
         # The clone's strategy starts at the full chunk size.
         clone._last_scheduled_round = -1
         clone._final_mixture_checked = self._final_mixture_checked
         return clone
+
+    def _planned_reads(self, canonical_replicas: int) -> dict[str, int]:
+        """Records the schedule reads from each dataset with this lane count.
+
+        Each dataset's order is fixed by the seed, whatever the mixture, so
+        the schedule reads a prefix of it; running the allocator over the
+        whole global stream yields each prefix's length without reading data.
+        """
+        self._ensure_cursors()
+        with self._init_lock:
+            planned = self._planned.get(canonical_replicas)
+            if planned is not None:
+                return planned
+            if self._global_chunk_index:
+                raise RuntimeError(
+                    "order='shuffled' plans from the start of the schedule; clone "
+                    "lanes from a work source that has not produced chunks"
+                )
+            planner = self._clone_lane(0, canonical_replicas)
+            planner._order = "schedule"
+            try:
+                while planner.next_chunk() is not None:
+                    pass
+            except ValueError as exc:
+                raise ValueError(
+                    f"order='shuffled' reads the records the schedule reads, but "
+                    f"the schedule fails: {exc}"
+                ) from exc
+            planned = {
+                name: cursor._position for name, cursor in planner._cursors.items()
+            }
+            self._planned[canonical_replicas] = planned
+        _logger.info(
+            "order='shuffled' reads what the schedule reads with "
+            "canonical_replicas=%d: %s.",
+            canonical_replicas,
+            ", ".join(
+                f"{name} {planned[name]} of {self._cursors[name].remaining}"
+                for name in self._alloc_config.component_order
+            ),
+        )
+        return planned
+
+    def _limit_reads(self, reads: dict[str, int]) -> None:
+        for name, records in reads.items():
+            self._cursors[name].limit_to(records)
+        self._reads = dict(reads)
+
+    def _apply_shuffled_weights(self) -> None:
+        """Mix every dataset in proportion to what the schedule reads from it.
+
+        Every dataset then runs dry close to the end, and redistribution reads
+        the rest whatever the proportions, so they only shape the order.
+        """
+        reads = self._reads
+        assert reads is not None, "a shuffled lane plans before its first chunk"
+        strategy = self._strategy
+        assert isinstance(strategy, _ReweightableStrategy)
+        weights: dict[str, float] = {name: float(n) for name, n in reads.items()}
+        if isinstance(strategy, TokenAwareStrategy):
+            # Token shares: weight each dataset by the estimated tokens of what
+            # it reads, charged per shard as the allocator charges each draw.
+            costs = strategy._ensure_cost_table()
+            weights = {
+                name: math.fsum(
+                    rows * costs.cost(name, (0, shard_id, 0))
+                    for shard_id, rows in self._cursors[name]._prefix_shard_rows(n)
+                )
+                for name, n in reads.items()
+            }
+        total = math.fsum(weights.values())
+        strategy.set_weights({name: w / total for name, w in weights.items()})
+        strategy.set_chunk_size(self._alloc_config.chunk_size)
+
+    def _load_reads(self, state: dict[str, Any] | None) -> None:
+        if not isinstance(state, dict) or "reads" not in state:
+            raise RuntimeError(f"invalid checkpoint shuffled state {state!r}")
+        reads = state["reads"]
+        if reads is None and self._global_chunk_index == 0:
+            # Checkpointed before the first chunk: plan like a fresh lane.
+            self._reads = None
+            return
+        names = set(self._alloc_config.component_order)
+        if (
+            not isinstance(reads, dict)
+            or set(reads) != names
+            or any(type(n) is not int or n < 0 for n in reads.values())
+        ):
+            raise RuntimeError(f"invalid checkpoint shuffled reads {reads!r}")
+        # The run's records were fixed when it started, like its policies.
+        self._limit_reads(reads)
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         """Restore a checkpoint written with the same schedule."""

@@ -188,8 +188,9 @@ token budget when you select its records; Zephon then reads each record once.
 A dataset that the schedule holds at weight 0 is not read while it is there. If the source
 would end, or the schedule would finish, with such a dataset still holding records, Zephon
 raises instead of skipping them by default: keep a small positive weight until it runs dry.
-Pass `leftover_policy="drop"` to stop without those records instead. The source then logs
-how many records each dataset leaves unread.
+Pass `leftover_policy="drop"` to stop without those records once the schedule has reached
+its final mixture; the source then logs how many records each dataset leaves unread.
+Running dry earlier still raises, since it would skip the rest of the schedule.
 Redistribution works with both chunk-round and token-positioned schedules. A dataset that
 runs dry can end its chunk early, which would move every later optimizer step of a step plan.
 
@@ -219,8 +220,8 @@ work_source = ScheduledMixtureWorkSource(
 To size each phase to the dataset it leads, ask the pipeline for its estimates first.
 `Pipeline.estimated_tokens()` primes the work source through the pipeline's tokenize op,
 as iteration would, and returns the estimated tokens each dataset holds. These are the
-counts the schedule's positions use, so phases placed at their running totals end where
-each dataset would be read in full:
+counts the schedule's positions use, so phases placed at their running totals end close
+to where each dataset runs dry:
 
 ```python
 def build(work_source):
@@ -243,12 +244,61 @@ pipeline = build(
 Priming is cached, so the second pipeline reuses the first one's measurement as long as
 the datasets, seed and tokenizer match.
 
+The boundaries are approximate: a switch is planned from the mean estimated record cost, so
+a phase can end a little before or after its dataset runs dry. If every dataset with a
+positive weight runs dry before the next boundary, the next phase starts early. If a phase
+ends with records left, they are read later only if the dataset keeps a positive weight,
+like the trickle of 1 in `lead()`. With weight 0 instead, those records are leftovers:
+pass `leftover_policy="drop"` to stop without them at the end of the schedule.
+
 Near a boundary, the current mixture's mean estimated record cost determines how many
 records each lane should draw. A boundary exactly one round away uses a full chunk.
 If every lane draws its planned number of records, the next round switches
 even when their estimated costs differ from the mean. If redistribution cuts any lane
 short, the next round uses the tokens actually drawn to decide when to switch. Repeated
 breakpoints within a constant normalized mixture keep the usual chunk size.
+
+### A shuffled control
+
+To measure what a curriculum's order is worth, compare it with a run that reads the same
+records in no particular order. Build the control with the curriculum's arguments and
+`order="shuffled"`:
+
+```python
+def work_source(order):
+    return ScheduledMixtureWorkSource(
+        datasets,
+        schedule,
+        exhausted_policy="redistribute",
+        token_estimation=TokenEstimation(),
+        order=order,
+    )
+
+curriculum = build(work_source("schedule"))
+control = build(work_source("shuffled"))
+```
+
+The control reads exactly the records the curriculum reads, each once, whether the
+curriculum reads every record or leaves some unread under `leftover_policy="drop"`. It
+mixes them evenly over the whole run, in proportion to what the curriculum reads from each
+dataset: estimated tokens with `token_estimation`, records without. Only the order differs.
+
+Each dataset's order is fixed by the seed and the shuffle settings, whatever the mixture,
+so the curriculum reads a prefix of every dataset. The control runs the schedule's
+allocator over the whole run without reading any data, takes each prefix's length, and
+reads those prefixes. If the curriculum would raise, the control raises the same error.
+Each process plans once, before its first chunk. Planning takes about a second per ten
+million records, or seven seconds with `token_estimation`, which allocates record by record.
+
+Keep everything except `order` the same: datasets, seed, shuffle settings, schedule,
+`chunk_size`, tokenizer, and `canonical_replicas`, which decides where the schedule's
+rounds fall. Ranks, workers, and runners can differ. Every dataset needs
+`exhausted_policy="redistribute"`. The two runs see the same documents but not the same
+batches: packing groups them differently, so step counts can differ slightly.
+
+A control's checkpoint stores the records it reads, so a resume keeps them even if the
+estimates would change. Resuming a curriculum's checkpoint as a control, or the reverse,
+is rejected.
 
 ## Resuming, repetition, and stopping
 

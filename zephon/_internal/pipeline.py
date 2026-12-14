@@ -184,7 +184,7 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
         self._pending_ckpt = sd.get("engine")
 
 
-_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
+_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset", "estimate"]
 
 
 class Pipeline(_RecordOps):
@@ -1270,11 +1270,18 @@ class Pipeline(_RecordOps):
         if mp.current_process().daemon:
             return
         opts = self._options
-        mtp_forks = launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        # Estimating tokens only primes: it launches neither MTP nor an engine.
+        sizing = entry == "estimate"
+        mtp_forks = (
+            launch_mtp
+            and not sizing
+            and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        )
         fork_workers = uses_fork(opts.mp_context)
         # A fresh checkpoint builds an engine here even when iteration will launch MTP.
         engine_uses_fork = (
             fork_workers
+            and not sizing
             and (entry == "checkpoint" or not launch_mtp)
             and self._compile().uses_process_runner
         )
@@ -1346,7 +1353,9 @@ class Pipeline(_RecordOps):
                 f"{type(self.ws).__name__} does not estimate tokens; use a "
                 "mixture work source with token_estimation"
             )
-        self._prime_worksource()
+        # Sizing launches neither stage workers nor MTP; calibration guards its
+        # own fork if it measures.
+        self._prime_worksource(entry="estimate")
         return estimate()
 
     def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:

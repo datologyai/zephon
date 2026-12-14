@@ -7,7 +7,7 @@ import math
 import random
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, ClassVar, Literal, cast
@@ -595,6 +595,9 @@ class _DatasetCursor:
         self._pre_fill_block_count: int = 0
         self._position: int = 0
         self.remaining: int = 0
+        # Records this cursor may hand out: a prefix of its order, the same
+        # prefix whatever the limit, since the order never depends on it.
+        self._limit: int | None = None
         self._init_cursor_state(knobs)
 
     def _init_cursor_state(self, knobs: _DatasetKnobs) -> None:
@@ -635,7 +638,7 @@ class _DatasetCursor:
 
         # Public cursor state.
         self._position = 0
-        self.remaining = self._total_samples
+        self.remaining = self._end
 
     def _seek_epoch(self, epoch: int, *, reshuffle: bool) -> None:
         """Jump directly to the given epoch, rebuilding cursor state."""
@@ -651,6 +654,36 @@ class _DatasetCursor:
         else:
             knobs = base
         self._init_cursor_state(knobs)
+
+    @property
+    def _end(self) -> int:
+        """Position after the last record this cursor hands out."""
+        if self._limit is None:
+            return self._total_samples
+        return min(self._limit, self._total_samples)
+
+    def limit_to(self, records: int) -> None:
+        """Hand out only the first ``records`` records of this cursor's order."""
+        if records < self._position:
+            raise ValueError(
+                f"cannot limit a cursor at position {self._position} to {records} records"
+            )
+        self._limit = records
+        self.remaining = self._end - self._position
+
+    def _prefix_shard_rows(self, records: int) -> Iterator[tuple[int, int]]:
+        """Rows each shard contributes to the first ``records`` of this epoch.
+
+        Block shuffles are ignored, so the last block's shards are approximate.
+        """
+        left = records
+        for shard_id, size in zip(
+            self._shard_order.tolist(), self._shard_sizes.tolist()
+        ):
+            if left <= 0:
+                return
+            yield shard_id, min(left, size)
+            left -= size
 
     def reset(self, *, reshuffle: bool) -> None:
         """Reset the cursor to position 0, starting a new epoch.
@@ -791,7 +824,7 @@ class _DatasetCursor:
     # ------------------------------------------------------------------
 
     def next_many(self, limit: int) -> list[SampleId]:
-        if limit <= 0 or self._position >= self._total_samples:
+        if limit <= 0 or self._position >= self._end:
             return []
         if self._has_block_shuffle:
             return self._next_many_block_shuffle(limit)
@@ -799,7 +832,7 @@ class _DatasetCursor:
 
     def next_one(self) -> SampleId | None:
         """Consume one sample without the ``next_many(1)`` numpy/list overhead."""
-        if self._position >= self._total_samples:
+        if self._position >= self._end:
             return None
         if self._has_block_shuffle:
             if self._block_buffer is not None and self._block_buffer_pos < len(
@@ -839,14 +872,14 @@ class _DatasetCursor:
         return (self._dataset_id, shard_id, offset)
 
     def _next_many_sequential(self, limit: int) -> list[SampleId]:
-        actual = min(limit, self._total_samples - self._position)
+        actual = min(limit, self._end - self._position)
         arr = self._pull_from_shards_array(actual)
         self._position += len(arr)
         self.remaining -= len(arr)
         return [tuple(row) for row in arr.tolist()]
 
     def _next_many_block_shuffle(self, limit: int) -> list[SampleId]:
-        actual = min(limit, self._total_samples - self._position)
+        actual = min(limit, self._end - self._position)
         segments: list[np.ndarray] = []
         collected = 0
         left = actual
@@ -914,7 +947,7 @@ class _DatasetCursor:
         """
         p = max(0, min(p, self._total_samples))
         self._position = p
-        self.remaining = self._total_samples - p
+        self.remaining = max(0, self._end - p)
 
         if not self._has_block_shuffle:
             self._seek_shard_cursor(p)
@@ -999,6 +1032,7 @@ class _DatasetCursor:
         c._shard_cumsum = self._shard_cumsum
         c._total_samples = self._total_samples
         c._has_block_shuffle = self._has_block_shuffle
+        c._limit = self._limit
         # Mutable scalar state (copy by value).
         c._epoch = self._epoch
         c._position = self._position
@@ -2487,6 +2521,11 @@ class _MixtureWorkSource(WorkSource):
     weights from a schedule. The allocator and cursors carry across changes.
     """
 
+    # Only a scheduled source can leave redistributing records at weight 0,
+    # or read its schedule's records shuffled.
+    _leftover_policy: Literal["error", "drop"] = "error"
+    _order: Literal["schedule", "shuffled"] = "schedule"
+
     def __init__(
         self,
         datasets: list[Dataset],
@@ -2971,8 +3010,9 @@ class _MixtureWorkSource(WorkSource):
 
         These are the per-record estimates that token-aware allocation and a
         ``MixtureSchedule(unit="token")`` count, summed over every record, so
-        phases placed at their running totals end where each dataset would be
-        read in full. Needs ``token_estimation`` and primed ratios:
+        phases placed at their running totals end close to where each dataset
+        runs dry. A boundary is planned from the mean record cost, so a phase
+        can end a little before or after its dataset does. Needs ``token_estimation`` and primed ratios:
         ``Pipeline.estimated_tokens()`` primes through the pipeline's tokenize
         op first.
         """
@@ -3016,6 +3056,8 @@ class _MixtureWorkSource(WorkSource):
             # Capture it before produce() advances the cursors.
             target_mixture = self._chunk_target_mixture() if owned else None
             components = self._produce_chunk()
+            if not components and self._restart_dry_round():
+                continue
             if not components:
                 # Count global chunks, not this lane's output: a valid source
                 # can finish before assigning any chunks to this lane.
@@ -3038,6 +3080,10 @@ class _MixtureWorkSource(WorkSource):
                 target_mixture=target_mixture,
                 source_exhausted=self._source_exhausted_components(),
             )
+
+    def _restart_dry_round(self) -> bool:
+        """Re-plan a round whose mixture ran dry; True if chunks can follow."""
+        return False
 
     def _lane_for_chunk(self, g: int) -> int:
         """Map global chunk index ``g`` to a canonical lane.
@@ -3182,6 +3228,8 @@ class _MixtureWorkSource(WorkSource):
             schedule=self._schedule_config,
             schedule_state=self._schedule_state,
             _legacy_retirement_rounding=cfg._legacy_retirement_rounding,
+            leftover_policy=self._leftover_policy,
+            order=self._order,
         )
         return state.to_dict()
 
@@ -3203,6 +3251,7 @@ class _MixtureWorkSource(WorkSource):
             ),
             ("max_repeats", seeded.max_repeats, ckpt.max_repeats),
             ("stop_after_passes", seeded.stop_after_passes, ckpt.stop_after_passes),
+            ("leftover_policy", self._leftover_policy, ckpt.leftover_policy),
         )
         conflicts = [
             f"{name}: constructor={got!r} != checkpoint={want!r}"
@@ -3236,6 +3285,12 @@ class _MixtureWorkSource(WorkSource):
         mismatch = _schedule_mismatch(self._schedule_config, ckpt.schedule)
         if mismatch is not None:
             raise RuntimeError(mismatch)
+        if ckpt.order != self._order:
+            raise RuntimeError(
+                f"Checkpoint was written with order={ckpt.order!r}, but this work "
+                f"source reads with order={self._order!r}. Resume each run with "
+                "the order it started with."
+            )
         if strategy_cls.mixture_unit != self._strategy.mixture_unit:
             raise RuntimeError(
                 f"Checkpoint allocation_mode={ckpt.allocation_mode!r} "
@@ -3280,6 +3335,11 @@ class _MixtureWorkSource(WorkSource):
         # an explicit arg that contradicts the checkpoint is rejected rather
         # than silently dropped.
         self._reject_policy_override(ckpt)
+        if ckpt.leftover_policy not in ("error", "drop"):
+            raise RuntimeError(
+                f"invalid checkpoint leftover_policy {ckpt.leftover_policy!r}"
+            )
+        self._leftover_policy = ckpt.leftover_policy
 
         # Rebuild cursors deterministically and set positions
         self._cursors.clear()

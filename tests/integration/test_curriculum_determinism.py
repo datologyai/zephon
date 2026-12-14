@@ -18,7 +18,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -1076,3 +1076,132 @@ def test_torch_dataloader_workers_keep_the_stream(api: str) -> None:
             break
     del loader
     assert records[:limit] == _reference(api)[:limit]
+
+
+# -- shuffled control -------------------------------------------------------
+
+CONTROL_UNITS = ("chunk_round", "token")
+
+
+def _leftover_schedule(unit: str) -> MixtureSchedule:
+    # Each phase reads only its lead dataset, and alpha's and beta's phases end
+    # before they run dry, so leftover_policy="drop" leaves records unread.
+    def lead(name: str) -> dict[str, float]:
+        return {other: float(other == name) for other in NAMES}
+
+    # Rounds of 32 records; alpha, beta and gamma records cost 8, 24 and 64.
+    beta, gamma = (3, 6) if unit == "chunk_round" else (800, 3_000)
+    return MixtureSchedule(
+        phases=[(0, lead("alpha")), (beta, lead("beta")), (gamma, lead("gamma"))],
+        unit=unit,
+    )
+
+
+def _build_control(
+    unit: str,
+    order: Literal["schedule", "shuffled"],
+    options: dict[str, Any] | None = None,
+    ops: Callable[[Pipeline], Pipeline] = _racy_map,
+    batch: int | None = 1,
+) -> Pipeline:
+    work_source = ScheduledMixtureWorkSource(
+        _single_pass_datasets(),
+        _leftover_schedule(unit),
+        chunk_size=CHUNK_SIZE,
+        seed=7,
+        shuffle_within_shard=True,
+        exhausted_policy="redistribute",
+        leftover_policy="drop",
+        token_estimation=TokenEstimation(primer=1.0) if unit == "token" else None,
+        order=order,
+    )
+    pipe = ops(Pipeline(work_source))
+    if batch is not None:
+        pipe = pipe.batch(batch)
+    return pipe.options(
+        **{
+            "deterministic": True,
+            "canonical_replicas": CANONICAL_REPLICAS,
+            "default_stage_prefetch": 0,
+            "prefetch_batches": 0,
+            "max_workers": 1,
+            "mtp_mode": False,
+            **(options or {}),
+        }
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _control_reference(
+    unit: str, order: Literal["schedule", "shuffled"]
+) -> tuple[RecordKey, ...]:
+    return tuple(_consume(_build_control(unit, order), None)[0])
+
+
+def _texts(records: Any) -> Counter[str]:
+    return Counter(record[-1] for record in records)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [INLINE, THREADS_RACY, PROCESS, MTP],
+    ids=["inline", "threads", "process", "mtp"],
+)
+@pytest.mark.parametrize("unit", CONTROL_UNITS)
+def test_shuffled_control_reads_the_curriculum_documents(
+    unit: str, options: dict[str, Any]
+) -> None:
+    curriculum = _control_reference(unit, "schedule")
+    control, _ = _consume(_build_control(unit, "shuffled", options), None)
+    assert _texts(control) == _texts(curriculum)
+    assert max(_texts(control).values()) == 1
+    # Records are left unread, and the control reads them in another order.
+    assert len(control) < len(NAMES) * SINGLE_PASS_RECORDS
+    assert [r[-1] for r in control] != [r[-1] for r in curriculum]
+    assert control == list(_control_reference(unit, "shuffled"))
+
+
+@pytest.mark.parametrize("unit", CONTROL_UNITS)
+def test_shuffled_control_survives_dp_and_an_elastic_chain(
+    unit: str, tmp_path: Path
+) -> None:
+    reference = list(_control_reference(unit, "shuffled"))
+    outputs = _consume_ranks(
+        [
+            lambda rank=rank: _build_control(
+                unit,
+                "shuffled",
+                {**THREADS_RACY, **_rank_options(2, rank, tmp_path / "dp2")},
+            )
+            for rank in range(2)
+        ],
+        None,
+    )
+    merged: dict[int, list[RecordKey]] = {}
+    for records, _ in outputs:
+        for lane, lane_records in _by_lane(records).items():
+            assert lane not in merged
+            merged[lane] = lane_records
+    assert merged == _by_lane(reference)
+
+    collected: dict[int, list[RecordKey]] = defaultdict(list)
+    segments = [(1, 41), (2, 23), (4, 11), (1, 1_000)]
+    for rank_streams in _elastic_chain(
+        lambda options: _build_control(unit, "shuffled", options),
+        segments,
+        tmp_path / "elastic",
+    ):
+        for records in rank_streams:
+            for lane, lane_records in _by_lane(records).items():
+                collected[lane].extend(lane_records)
+    assert dict(collected) == _by_lane(reference)
+
+
+@pytest.mark.parametrize("unit", CONTROL_UNITS)
+def test_shuffled_control_packs_the_curriculum_documents(unit: str) -> None:
+    def packed(order: Literal["schedule", "shuffled"]) -> list[str]:
+        return _packed_documents(
+            _build_control(unit, order, ops=_pack_documents, batch=None)
+        )
+
+    assert Counter(packed("shuffled")) == Counter(packed("schedule"))

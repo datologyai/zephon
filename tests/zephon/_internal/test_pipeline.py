@@ -727,6 +727,8 @@ def test_cloud_preparation_precedes_token_calibration(
         ("process", True, "spawn", "iteration", None),
         ("inline", True, None, "iteration", True),
         ("process", True, "spawn", "checkpoint", False),
+        ("process", False, None, "estimate", None),
+        ("inline", True, "fork", "estimate", None),
     ],
 )
 def test_cloud_preparation_for_pinned_mixture(
@@ -789,6 +791,33 @@ def test_torch_wrapper_does_not_commit_the_trainer_to_a_fork(
     )
     pipe.to_torch_dataset()
     prepare.assert_called_once_with({}, pipe._options.io_options, fork_required=False)
+    work.prime.assert_called_once()
+
+
+@pytest.mark.parametrize("calibrates", [True, False])
+def test_estimated_tokens_does_not_commit_to_a_worker_fork(
+    monkeypatch: pytest.MonkeyPatch, calibrates: bool
+) -> None:
+    work = Mock(
+        requires_token_priming=True,
+        _priming_may_start_workers=calibrates,
+        datasets_by_id={},
+    )
+    work.estimated_tokens.return_value = {"a": 10.0}
+    pipe = Pipeline(work).options(runner="process", mtp_mode=True, mp_context="fork")
+    monkeypatch.setattr(pipe, "_validate_token_mixture_graph", Mock(return_value=None))
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    assert pipe.estimated_tokens() == {"a": 10.0}
+    # Only calibration's own fork is guarded, and it guards itself.
+    if calibrates:
+        prepare.assert_called_once_with(
+            {}, pipe._options.io_options, fork_required=False
+        )
+    else:
+        prepare.assert_not_called()
     work.prime.assert_called_once()
 
 
