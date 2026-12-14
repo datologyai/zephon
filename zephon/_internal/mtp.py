@@ -811,6 +811,18 @@ class MTPPipeline(Generic[_T]):
         marked consumed only when the training loop actually receives it.
         """
         expected_seq = 0
+
+        def acknowledge(seq: int) -> None:
+            nonlocal expected_seq
+            # An unpickler may raise queue.Empty after consuming the item.
+            # Never advance the checkpoint past a skipped message.
+            if seq != expected_seq:
+                raise RuntimeError(
+                    f"MTP pipeline missing sequence {expected_seq}, received {seq}"
+                )
+            self._main_conn.send((_ACK, seq))
+            expected_seq += 1
+
         while True:
             # Poll with timeout so we can detect a dead subprocess
             # instead of blocking forever.
@@ -839,30 +851,27 @@ class MTPPipeline(Generic[_T]):
                         f"(pid {self._process.pid}, exit code {self._process.exitcode})"
                     ) from exc
 
-            if isinstance(msg, _CatalogPins):
+            if isinstance(msg, tuple):
+                # Data arrives as (value, seq). Storing the value separately
+                # would keep the batch alive across control records.
+                acknowledge(msg[1])
+                yield msg[0]
+            elif isinstance(msg, _CatalogPins):
                 self._adopt_catalog_pins(msg)
-                continue
-            if isinstance(msg, _ErrorSentinel):
+            elif isinstance(msg, _ErrorSentinel):
                 self._exhausted = True
                 raise RuntimeError(f"MTP pipeline failed:\n{msg.tb}")
-
-            # A result's unpickler can raise queue.Empty, indistinguishable
-            # from a poll timeout. Never ACK past a gap or accept a short stream.
-            if isinstance(msg, _StopSentinel):
-                seq = msg.seq
-            else:
-                seq = msg[1] if isinstance(msg, tuple) else msg
-            if seq != expected_seq:
-                raise RuntimeError(
-                    f"MTP pipeline missing sequence {expected_seq}, received {seq}"
-                )
-            if isinstance(msg, _StopSentinel):
+            elif isinstance(msg, _StopSentinel):
+                # Only the final count can reveal a missing last batch.
+                if msg.seq != expected_seq:
+                    raise RuntimeError(
+                        f"MTP pipeline missing sequence {expected_seq}, received {msg.seq}"
+                    )
                 self._exhausted = True
                 return
-            self._main_conn.send((_ACK, seq))
-            expected_seq += 1
-            if isinstance(msg, tuple):
-                yield msg[0]
+            else:
+                # A control record carries only its sequence number.
+                acknowledge(msg)
 
     def queue_stats(self) -> MTPQueueStats:
         """Sample the hand-off queue occupancy."""
