@@ -7,6 +7,7 @@ import importlib.util as _importlib_util
 import inspect
 import multiprocessing as mp
 import os
+import sys
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
@@ -1406,6 +1407,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
     def _torch_dataset(
         self, source: Iterable[_T], stateful: bool
     ) -> _TorchIterableDatasetType[_T]:
+        self._validate_pin_memory_options()
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")
         # Restores are applied in workers, so the driver cannot know one is
@@ -1415,6 +1417,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         return _TorchPipelineIterableDataset(self, source, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
+        self._validate_pin_memory_options(indexable=True)
         if not self.is_indexable:
             raise RuntimeError(
                 "Pipeline is not indexable; cannot build a Map-style Dataset."
@@ -1432,6 +1435,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
                 return len(pipeline.ws)
 
             def __getitem__(self, index: int) -> Any:
+                pipeline._validate_pin_memory_options(indexable=True)
                 sample_id = pipeline.ws.sample_id_at(index)
                 return pipeline._eval_one(sample_id)
 
@@ -1538,6 +1542,24 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
             raise _ValidationError(report)
         self._validated = True
 
+    def _validate_pin_memory_options(self, *, indexable: bool = False) -> None:
+        opts = self._options
+        if not opts.pin_memory:
+            return
+        if indexable:
+            raise ValueError(
+                "pin_memory=True requires the MTP prefetch thread. "
+                "Use an iterable pipeline for Zephon pinning."
+            )
+        if not opts.mtp_mode or mp.current_process().daemon:
+            raise ValueError(
+                "pin_memory=True requires mtp_mode=True in a non-daemon process"
+            )
+        if opts.mtp_prefetch is not None and opts.mtp_prefetch <= 0:
+            raise ValueError(
+                "pin_memory=True requires mtp_prefetch >= 1 (or None for auto)"
+            )
+
     def start(self) -> None:
         """Start MTP and prefetch the first batches while the caller does other work.
 
@@ -1552,6 +1574,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
 
     def _start(self, convert: Callable[[StreamItem], _T]) -> mtp.MTPPipeline[_T]:
         if self._sp is None:
+            self._validate_pin_memory_options()
             if not self._options.mtp_mode or mp.current_process().daemon:
                 raise RuntimeError(
                     "Pipeline.start() requires mtp_mode=True in a non-daemon process."
@@ -1578,6 +1601,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         # Validation runs eagerly so the failure surfaces at iter() time, not
         # after the first next().
         if self._sp is None:
+            self._validate_pin_memory_options()
             self._run_auto_validation()
             self._prime_worksource()
         iterator = self._iter_body(convert)
@@ -1628,6 +1652,8 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         self._check_iterator_available()
         try:
             self._iterating = True
+            # options() can change the configuration between iter() and first next().
+            self._validate_pin_memory_options()
             if self._options.mtp_mode:
                 if mp.current_process().daemon:
                     warnings.warn(
@@ -1771,7 +1797,17 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
                         # TODO: To handle the stuck-in-next(iterator) case, we'd
                         # need a background thread in the subprocess listening on
                         # ctrl_conn, or a signal-based interrupt mechanism.
-                        sp.capture_final_state(local=True)
+                        primary = sys.exception()
+                        try:
+                            sp.capture_final_state(local=True)
+                        except Exception as secondary:
+                            # A later payload can fail to unpickle during the
+                            # drain. Preserve the first failure in stream order.
+                            if not isinstance(primary, Exception):
+                                raise
+                            primary.add_note(
+                                f"MTP final-state capture also failed: {secondary!r}"
+                            )
                         if sp._last_state_is_local:
                             self._last_local_state = sp._last_state
                         else:

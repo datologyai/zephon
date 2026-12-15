@@ -131,7 +131,10 @@ def test_pack_sequences_reproducibility(runner_kind: str) -> None:
         )
 
     def _run_pack_sequences(
-        shuffle: bool, seed: int | None = None
+        shuffle: bool,
+        seed: int | None = None,
+        *,
+        use_runner: str = runner_kind,
     ) -> list[tuple[int, int, int]]:
         """Run PackSequences and return list of (chunk_id, chunk_offset, num_sequences)."""
         work = _make_work_source()
@@ -148,7 +151,7 @@ def test_pack_sequences_reproducibility(runner_kind: str) -> None:
             deterministic=True,
             max_workers=1,
             default_stage_prefetch=16,
-            runner=runner_kind,
+            runner=use_runner,
         )
 
         results: list[tuple[int, int, int]] = []
@@ -167,30 +170,23 @@ def test_pack_sequences_reproducibility(runner_kind: str) -> None:
         # build_iter handles closing automatically
         return results
 
-    # Test 1: Without shuffling (length-based sorting) - should be deterministic
+    # Test 1: Without shuffling (length-based sorting) - should match inline reference
+    ref_no_shuffle = _run_pack_sequences(shuffle=False, use_runner="inline")
     run1_no_shuffle = _run_pack_sequences(shuffle=False)
-    run2_no_shuffle = _run_pack_sequences(shuffle=False)
-    assert run1_no_shuffle == run2_no_shuffle, (
+    assert run1_no_shuffle == ref_no_shuffle, (
         "PackSequences without shuffling should produce deterministic output"
     )
 
-    # Test 2: With shuffling and same seed - should be deterministic
+    # Test 2: With shuffling and same seed - should be deterministic across runs
     run1_shuffle = _run_pack_sequences(shuffle=True, seed=42)
     run2_shuffle = _run_pack_sequences(shuffle=True, seed=42)
     assert run1_shuffle == run2_shuffle, (
         "PackSequences with shuffling should produce deterministic output with same seed"
     )
 
-    # Test 3: With shuffling and different seed - may produce different output
+    # Test 3: With shuffling and different seed - still produces output
     run3_shuffle = _run_pack_sequences(shuffle=True, seed=99)
     assert len(run3_shuffle) > 0, "Should produce some output even with different seed"
-
-    # Test 4: Verify reproducibility across multiple runs
-    # This ensures determinism is maintained (important if we remove requires_serial_state)
-    run4_shuffle = _run_pack_sequences(shuffle=True, seed=42)
-    assert run1_shuffle == run4_shuffle, (
-        "Should be reproducible across multiple runs with same seed"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -261,8 +257,8 @@ def test_pack_sequences_chunk_eviction_after_checkpoint(runner_kind: str) -> Non
     #  - the resume run has to process both replayed and new chunks
     ds = mk_dataset("ckpt", {0: 20})
 
-    # -- baseline: full run without checkpoint, verify eviction works ----------
-    baseline_pipe = _make_pack_pipeline(ds, runner=runner_kind)
+    # -- baseline: full run without checkpoint (inline reference) --------------
+    baseline_pipe = _make_pack_pipeline(ds, runner="inline")
     baseline_records: list[SampleRecord] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
@@ -353,8 +349,8 @@ def test_pack_sequences_cross_chunk_data_correctness_after_checkpoint(
     """
     ds = mk_dataset("xchunk", {0: 12})
 
-    # -- baseline: full run without checkpoint ---------------------------------
-    baseline_pipe = _make_pack_pipeline(ds, runner=runner_kind)
+    # -- baseline: full run without checkpoint (inline reference) --------------
+    baseline_pipe = _make_pack_pipeline(ds, runner="inline")
     baseline_texts: list[list[str]] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
@@ -479,22 +475,19 @@ def test_pack_sequences_varlen_cross_chunk_data_correctness_after_checkpoint(
     lengths = [5, 5, 5, 5, 1, 1, 1, 1, 5, 5, 5, 5]
     ds = _mk_varlen_dataset("vlxc", lengths)
 
-    # -- baseline: full run without checkpoint ---------------------------------
-    baseline_pipe = _make_varlen_pack_pipeline(ds, runner=runner_kind)
+    # -- baseline: full run without checkpoint (inline reference) --------------
+    baseline_pipe = _make_varlen_pack_pipeline(ds, runner="inline")
     baseline_texts: list[list[str]] = []
+    cursor_cids: list[int] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
         baseline_texts.append([s["text"] for s in rec.payload["packed_samples"]])
+        cursor_cids.append(rec.meta.cursor.chunk_id)
 
     n_baseline = len(baseline_texts)
     assert n_baseline > 0, "Baseline must produce records"
 
     # Verify non-monotonic cursors (the key precondition for this bug)
-    baseline_pipe2 = _make_varlen_pack_pipeline(ds, runner=runner_kind)
-    cursor_cids = []
-    for rec in baseline_pipe2:
-        assert isinstance(rec, SampleRecord)
-        cursor_cids.append(rec.meta.cursor.chunk_id)
     is_monotone = all(
         cursor_cids[i] <= cursor_cids[i + 1] for i in range(len(cursor_cids) - 1)
     )
@@ -599,9 +592,9 @@ def test_pack_sequences_varlen_mid_stream_eviction_after_checkpoint(
     total_chunks = len(lengths) // chunk_size  # 8
     ds = _mk_varlen_dataset("vlms", lengths)
 
-    # -- baseline: full run without checkpoint ---------------------------------
+    # -- baseline: full run without checkpoint (inline reference) --------------
     baseline_pipe = _make_varlen_pack_pipeline(
-        ds, runner=runner_kind, flush_every_k_chunks=2
+        ds, runner="inline", flush_every_k_chunks=2
     )
     baseline_texts: list[list[str]] = []
     for rec in baseline_pipe:

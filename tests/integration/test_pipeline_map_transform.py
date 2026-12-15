@@ -492,6 +492,29 @@ def test_training_collation_matches_manual_conversion(context: str | None) -> No
     assert list(_token_batches(context).collate(**options)) == expected
 
 
+def test_mtp_pins_collated_tensors(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    pinned: list["Tensor"] = []
+
+    def pin(tensor: "Tensor") -> "Tensor":
+        pinned.append(tensor.clone())
+        return pinned[-1]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: None)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", pin)
+    ready = _token_batches("spawn").collate().options(pin_memory=True)
+    ready.start()
+    try:
+        batches = list(ready)
+    finally:
+        ready.close()
+    assert len(batches) == len(pinned) == 5
+    for batch, tensor in zip(batches, pinned, strict=True):
+        assert batch["input_ids"] is tensor
+
+
 def test_mtp_warmup_keeps_the_selected_output_view() -> None:
     raw = _token_batches("spawn")
     sizes = raw.collate(lambda batch: len(batch.records))
@@ -532,8 +555,9 @@ def test_collation_keeps_raw_iterator_and_shares_runtime(context: str | None) ->
 
 
 @pytest.mark.parametrize("context", [None, *multiprocessing.get_all_start_methods()])
+@pytest.mark.parametrize("prior_checkpoint", [False, True])
 def test_collation_failure_preserves_delivered_prefix(
-    context: str | None, tmp_path: Path
+    context: str | None, tmp_path: Path, prior_checkpoint: bool
 ) -> None:
     attempts = tmp_path / "collation-attempts.txt"
 
@@ -557,7 +581,8 @@ def test_collation_failure_preserves_delivered_prefix(
         assert first == batches[0]
         # A checkpoint must still work while failure on the next batch may
         # already be queued in the engine.
-        failing.checkpoint()
+        if prior_checkpoint:
+            failing.checkpoint()
         if context is None:
             with pytest.raises(ValueError, match="^bad training batch$"):
                 next(iterator)

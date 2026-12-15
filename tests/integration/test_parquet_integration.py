@@ -120,11 +120,11 @@ def _run_pipeline(
 
     pipe = PublicPipeline(work)
     pipe = pipe.decode_text()
-    pipe = pipe._delay(max_delay_ms=2.0, parallelism=8)
+    pipe = pipe._delay(max_delay_ms=2.0, parallelism=workers)
     pipe = pipe.tokenize(
         tokenizer_id="__fallback__",
         field="text",
-        parallelism=8,
+        parallelism=workers,
         preserve_upstream_payload=True,
     )
     pipe = pipe.options(
@@ -155,6 +155,7 @@ def _build_repro_param_cases() -> list[pytest.ParameterSet]:
         cache_options: Iterable[bool],
         stage_prefetch_values: Iterable[int],
         final_prefetch_values: Iterable[int],
+        workers_list: Iterable[int] = worker_counts,
     ) -> None:
         for (
             chunk_size,
@@ -165,7 +166,7 @@ def _build_repro_param_cases() -> list[pytest.ParameterSet]:
             final_prefetch,
         ) in product(
             chunk_sizes,
-            worker_counts,
+            workers_list,
             modes,
             cache_options,
             stage_prefetch_values,
@@ -208,6 +209,10 @@ def _build_repro_param_cases() -> list[pytest.ParameterSet]:
         [True],
         [0],
         [0],
+        # Op parallelism follows `workers` (2 here, doubling to 4 in the second
+        # loop), avoiding 8/16 worker processes per stage on small CI runners
+        # while still testing worker-count changes.
+        workers_list=[2],
     )
     return cases
 
@@ -335,7 +340,7 @@ def test_parquet_runner_threads_parity(tmp_path: Path, runner_kind: str) -> None
     datasets = _prepare_datasets(tmp_path, total=120, files=4)
     common_kwargs = dict(
         deterministic=True,
-        workers=4,
+        workers=2,
         chunk_size=32,
         mode=MixtureReadMode.WEIGHTED_ROUND_ROBIN,
         cache_enabled=False,

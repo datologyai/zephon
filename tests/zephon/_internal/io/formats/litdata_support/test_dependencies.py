@@ -1,5 +1,6 @@
 """Unit tests for optional LitData dependencies and serializer access."""
 
+import inspect
 import subprocess
 import sys
 import threading
@@ -97,7 +98,6 @@ def test_litdata_serializers_roundtrip_basic_types():
         "float": 3.14159,
         "bytes": b"\x00\x01payload",
         "numpy": np.arange(5, dtype=np.float32),
-        "pickle": {"alpha": 1, "beta": [1, 2, 3]},
     }
 
     for key, value in samples.items():
@@ -109,6 +109,22 @@ def test_litdata_serializers_roundtrip_basic_types():
             assert np.array_equal(restored, value)
         else:
             assert restored == value
+
+    pickle_serializer = serializers["pickle"]
+    pickle_value = {"alpha": 1, "beta": [1, 2, 3]}
+    pickle_payload, _ = pickle_serializer.serialize(pickle_value)
+    if "allow_pickle" in inspect.signature(type(pickle_serializer)).parameters:
+        with pytest.raises(ValueError, match="allow_pickle=True"):
+            pickle_serializer.deserialize(pickle_payload)
+        from litdata.streaming.serializers import PickleSerializer
+
+        assert isinstance(pickle_serializer, PickleSerializer)
+        assert (
+            PickleSerializer(allow_pickle=True).deserialize(pickle_payload)
+            == pickle_value
+        )
+    else:
+        assert pickle_serializer.deserialize(pickle_payload) == pickle_value
 
 
 def test_litdata_serializers_can_be_overridden():
