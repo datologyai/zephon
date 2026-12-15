@@ -518,8 +518,12 @@
 </li>
         <li><a href="api/operators.html#zephon.ops.ChatSpecialTokensMode">ChatSpecialTokensMode (in module zephon.ops)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.checkpoint">checkpoint() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.checkpoint">checkpoint() (CollatedPipeline method)</a>
+
+        <ul>
+          <li><a href="api/pipeline.html#zephon.Pipeline.checkpoint">(Pipeline method)</a>
 </li>
+        </ul></li>
         <li><a href="api/records.html#zephon.types.SampleCursor.child">child() (SampleCursor method)</a>
 
         <ul>
@@ -568,9 +572,11 @@
           <li><a href="api/worksources.html#zephon.work.WorkSource.clone_for_lane">(WorkSource method)</a>
 </li>
         </ul></li>
-        <li><a href="api/datasets.html#zephon.debug.DatasetInspector.close">close() (DatasetInspector method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.close">close() (CollatedPipeline method)</a>
 
         <ul>
+          <li><a href="api/datasets.html#zephon.debug.DatasetInspector.close">(DatasetInspector method)</a>
+</li>
           <li><a href="api/datasets.html#zephon.io.InMemoryShard.close">(InMemoryShard method)</a>
 </li>
           <li><a href="api/pipeline.html#zephon.Pipeline.close">(Pipeline method)</a>
@@ -585,6 +591,10 @@
     </ul></td>
     <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.validation.Issue.code">code (Issue attribute)</a>
+</li>
+        <li><a href="api/pipeline.html#zephon.Pipeline.collate">collate() (Pipeline method)</a>
+</li>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline">CollatedPipeline (class in zephon.pipeline)</a>
 </li>
         <li><a href="api/operators.html#zephon.ops.StageInfo.collect_stats">collect_stats (StageInfo attribute)</a>
 </li>
@@ -1301,10 +1311,10 @@
         </ul></li>
         <li><a href="api/runtime.html#zephon.validation.Issue.op_name">op_name (Issue attribute)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.op_queue_capacity">op_queue_capacity (RuntimeOptions attribute)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/operators.html#zephon.ops.OpContext">OpContext (class in zephon.ops)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.open_ns">open_ns (FetchTimingDelta attribute)</a>
@@ -1319,8 +1329,12 @@
 </li>
         <li><a href="api/datasets.html#zephon.io.CacheOptions.open_retry_max_backoff">open_retry_max_backoff (CacheOptions attribute)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.options">options() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.options">options() (CollatedPipeline method)</a>
+
+        <ul>
+          <li><a href="api/pipeline.html#zephon.Pipeline.options">(Pipeline method)</a>
 </li>
+        </ul></li>
         <li><a href="api/operators.html#zephon.ops.OpTraits">OpTraits (class in zephon.ops)</a>
 </li>
     </ul></td>
@@ -1525,8 +1539,12 @@
         </ul></li>
         <li><a href="api/datasets.html#zephon.io.StoreOptions.resolved_parquet_rg_cache">resolved_parquet_rg_cache() (StoreOptions method)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.restore">restore() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.restore">restore() (CollatedPipeline method)</a>
+
+        <ul>
+          <li><a href="api/pipeline.html#zephon.Pipeline.restore">(Pipeline method)</a>
 </li>
+        </ul></li>
         <li><a href="api/operators.html#zephon.ops.OpTraits.retains_inputs">retains_inputs (OpTraits attribute)</a>
 </li>
         <li><a href="api/runtime.html#zephon.observability.FetchTimingDelta.retries">retries (FetchTimingDelta attribute)</a>
@@ -1653,10 +1671,10 @@
 </li>
         <li><a href="api/runtime.html#zephon.options.RuntimeOptions.shm_min_new_allocation_bytes">shm_min_new_allocation_bytes (RuntimeOptions attribute)</a>
 </li>
-    </ul></td>
-    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.should_emit_statsd">should_emit_statsd() (MetricsSinkConfig method)</a>
 </li>
+    </ul></td>
+    <td style="width: 33%; vertical-align: top;"><ul>
         <li><a href="api/runtime.html#zephon.observability.MetricsSinkConfig.should_log">should_log() (MetricsSinkConfig method)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.ComponentOrder.SHUFFLE">SHUFFLE (ComponentOrder attribute)</a>
@@ -1713,8 +1731,12 @@
         </ul></li>
         <li><a href="api/runtime.html#zephon.observability.stats.StageSummary">StageSummary (class in zephon.observability.stats)</a>
 </li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.start">start() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.start">start() (CollatedPipeline method)</a>
+
+        <ul>
+          <li><a href="api/pipeline.html#zephon.Pipeline.start">(Pipeline method)</a>
 </li>
+        </ul></li>
         <li><a href="api/worksources.html#zephon.work.ScheduledMixtureWorkSource.state_dict">state_dict() (ScheduledMixtureWorkSource method)</a>
 
         <ul>
@@ -1791,8 +1813,12 @@
           <li><a href="api/runtime.html#zephon.observability.PipelineSummary.to_records">(PipelineSummary method)</a>
 </li>
         </ul></li>
-        <li><a href="api/pipeline.html#zephon.Pipeline.to_torch_dataset">to_torch_dataset() (Pipeline method)</a>
+        <li><a href="api/pipeline.html#zephon.pipeline.CollatedPipeline.to_torch_dataset">to_torch_dataset() (CollatedPipeline method)</a>
+
+        <ul>
+          <li><a href="api/pipeline.html#zephon.Pipeline.to_torch_dataset">(Pipeline method)</a>
 </li>
+        </ul></li>
         <li><a href="api/records.html#zephon.types.SampleBatch.to_training">to_training() (SampleBatch method)</a>
 </li>
         <li><a href="api/worksources.html#zephon.work.TokenEstimation">TokenEstimation (class in zephon.work)</a>

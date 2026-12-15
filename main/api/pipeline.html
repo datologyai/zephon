@@ -89,9 +89,9 @@
 </style>
 <title>Pipeline | Zephon Docs</title>
 <link rel="canonical" href="https://docs.zephon.io/main/api/pipeline.html">
-<meta name="description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches.">
+<meta name="description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches. Raw iteration yields…">
 <meta property="og:title" content="Pipeline | Zephon Docs">
-<meta property="og:description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches.">
+<meta property="og:description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches. Raw iteration yields…">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Zephon Docs">
 <meta property="og:url" content="https://docs.zephon.io/main/api/pipeline.html">
@@ -102,7 +102,7 @@
 <meta property="og:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Pipeline | Zephon Docs">
-<meta name="twitter:description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches.">
+<meta name="twitter:description" content="The operator chain that turns a curriculum into training batches. The guide covers it in Pipelines: from a curriculum to training batches. Raw iteration yields…">
 <meta name="twitter:image" content="https://docs.zephon.io/_static/og-image.jpg">
 <meta name="twitter:image:alt" content="Zephon, open-source data loader. Same batches. Any GPU count.">
 <script data-zephon-versions="1" defer src="../../_versions/switcher.js" data-version="main" data-page="api/pipeline.html"></script>
@@ -370,11 +370,17 @@
           <section id="pipeline">
 <h1>Pipeline<a class="headerlink" href="#pipeline" title="Link to this heading">¶</a></h1>
 <p>The operator chain that turns a curriculum into training batches. The guide
-covers it in <a class="reference internal" href="../pipelines/index.html"><span class="doc">Pipelines: from a curriculum to training batches</span></a>.</p>
+covers it in <a class="reference internal" href="../pipelines/index.html"><span class="doc">Pipelines: from a curriculum to training batches</span></a>. Raw iteration yields a
+<code class="xref py py-class docutils literal notranslate"><span class="pre">SampleRecord</span></code> or <code class="xref py py-class docutils literal notranslate"><span class="pre">SampleBatch</span></code>. Iterating
+the handle returned by <a class="reference internal" href="#zephon.Pipeline.collate" title="zephon.Pipeline.collate"><code class="xref py py-meth docutils literal notranslate"><span class="pre">collate()</span></code></a> yields the
+collator’s return type.</p>
 <dl class="py class">
 <dt class="sig sig-object py" id="zephon.Pipeline">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">Pipeline</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">work_source</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#zephon.Pipeline" title="Link to this definition">¶</a></dt>
 <dd><p>Fluent builder that compiles user ops into an executable pipeline.</p>
+<p>The item type describes visible outputs. Keep the return value of
+<code class="docutils literal notranslate"><span class="pre">batch()</span></code> for a <code class="docutils literal notranslate"><span class="pre">Pipeline[SampleBatch]</span></code>. Existing references to the
+same builder retain the more general <code class="docutils literal notranslate"><span class="pre">StreamItem</span></code> type.</p>
 <dl class="field-list simple">
 </dl>
 <dl class="py method">
@@ -539,7 +545,7 @@ pipelines whose ops all declare True. Default None (unknown).</p></li>
 <span class="sig-name descname"><span class="pre">batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">microbatch_size</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">drop_last</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.batch"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.batch" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a>[<a class="reference internal" href="records.html#zephon.types.SampleBatch" title="zephon.types.SampleBatch"><em>SampleBatch</em></a>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -646,6 +652,40 @@ Save and restore a checkpoint before resuming a closed stream.</p>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="zephon.Pipeline.collate">
+<span class="sig-name descname"><span class="pre">collate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><span class="pre">object</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#zephon.pipeline.CollatedPipeline" title="zephon.pipeline.CollatedPipeline"><span class="pre">CollatedPipeline</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><span class="pre">dict</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.collate"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.collate" title="Link to this definition">¶</a></dt>
+<dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">collate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">fn</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Callable" title="(in Python v3.15)"><span class="pre">Callable</span></a><span class="p"><span class="pre">[</span></span><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Concatenate" title="(in Python v3.15)"><span class="pre">Concatenate</span></a><span class="p"><span class="pre">[</span></span><a class="reference internal" href="records.html#zephon.types.SampleBatch" title="zephon.types.SampleBatch"><span class="pre">SampleBatch</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">_T</span><span class="p"><span class="pre">]</span></span></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><span class="pre">object</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#zephon.pipeline.CollatedPipeline" title="zephon.pipeline.CollatedPipeline"><span class="pre">CollatedPipeline</span></a><span class="p"><span class="pre">[</span></span><span class="pre">_T</span><span class="p"><span class="pre">]</span></span></span></span></dt>
+<dd><p>Yield one consumer value per batch, in stream order.</p>
+<p>Call after batching and any batch transforms. By
+default, keyword arguments go directly to SampleBatch.to_training().
+Iterate the returned handle for converted values. The original pipeline
+still yields raw items. Views share the graph, options and checkpoint state.
+A custom callable receives the original SampleBatch and those keywords.
+It must be deterministic for replay and leave the source records intact.</p>
+<p>With MTP the engine process collates before transport, so the callable
+must serialize with the pipeline and its CPU results must support IPC.
+The consumer may retain returned storage, including tensor views. Leave
+that storage untouched after returning. If you reuse a scratch buffer,
+return a clone of the result.
+Inline iteration calls it in the consumer. Prefetched batches can be
+collated again after restore; keep external side effects out of fn.
+Inline conversion raises the original exception. MTP reports the remote
+traceback in a RuntimeError when iteration reaches the failing batch.</p>
+<div class="admonition-example admonition">
+<p class="admonition-title">Example</p>
+<div class="doctest highlight-default notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">pipeline</span><span class="o">.</span><span class="n">batch</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span><span class="o">.</span><span class="n">collate</span><span class="p">(</span><span class="n">return_labels</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.pipeline.CollatedPipeline" title="zephon.pipeline.CollatedPipeline"><em>CollatedPipeline</em></a>[<em>_T</em> | <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>[<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>, <a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a>]]</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="zephon.Pipeline.decode_text">
 <span class="sig-name descname"><span class="pre">decode_text</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#zephon.Pipeline.decode_text" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
@@ -673,7 +713,7 @@ stages) measure.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -838,7 +878,7 @@ resume is unsupported and is not detected.</p>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -855,7 +895,7 @@ resume is unsupported and is not detected.</p>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -918,7 +958,7 @@ preserve records. Default None (unknown).</p></li>
 <dd class="field-even"><p>Self for method chaining.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a>[<a class="reference internal" href="records.html#zephon.types.SampleBatch" title="zephon.types.SampleBatch"><em>SampleBatch</em></a>]</p>
 </dd>
 </dl>
 <div class="admonition-example admonition">
@@ -967,7 +1007,7 @@ Supports lambdas, closures, and nested functions.</p></li>
 <span class="sig-name descname"><span class="pre">materialize</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">placement</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'auto'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">parallelism</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.materialize"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.materialize" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1002,7 +1042,7 @@ chose inline mode.  Cheap to call once per training step.</p>
 <span class="sig-name descname"><span class="pre">options</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">hints</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.options"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.options" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1168,7 +1208,7 @@ Higher values increase download parallelism.</p></li>
 <dd class="field-even"><p>Self for method chaining.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="#zephon.Pipeline" title="zephon.pipeline.Pipeline"><em>Pipeline</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Self" title="(in Python v3.15)"><em>Self</em></a></p>
 </dd>
 </dl>
 <div class="admonition-example admonition">
@@ -1403,7 +1443,7 @@ the engine uses for the entire plan.</p></li>
 <span class="sig-name descname"><span class="pre">to_torch_dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stateful</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#Pipeline.to_torch_dataset"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.Pipeline.to_torch_dataset" title="Link to this definition">¶</a></dt>
 <dd><dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><em>_IterableDatasetProto</em></p>
+<dd class="field-odd"><p><em>_IterableDatasetProto</em>[<em>_Item_co</em>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1500,6 +1540,78 @@ is found.  Default False — caller inspects <code class="docutils literal notra
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="runtime.html#zephon.validation.ValidationReport" title="zephon.validation.ValidationReport"><em>ValidationReport</em></a></p>
+</dd>
+</dl>
+</dd></dl>
+
+</dd></dl>
+
+<dl class="py class">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">CollatedPipeline</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pipeline</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">fn</span></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#zephon.pipeline.CollatedPipeline" title="Link to this definition">¶</a></dt>
+<dd><p>Terminal view of a batched pipeline yielding the collator’s return type.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">pipeline</span></code> to inspect the shared graph, metrics and queue statistics.
+Only one iterator can run on that pipeline at a time.</p>
+<dl class="field-list simple">
+</dl>
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.checkpoint">
+<span class="sig-name descname"><span class="pre">checkpoint</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">as_bytes</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="k"><span class="pre">False</span></span><span class="p"><span class="pre">]</span></span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><span class="pre">dict</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><span class="pre">Any</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.checkpoint"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.checkpoint" title="Link to this definition">¶</a></dt>
+<dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">checkpoint</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">as_bytes</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="k"><span class="pre">True</span></span><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><span class="pre">bytes</span></a></span></span></dt>
+<dd><p>Capture the underlying pipeline’s delivered progress.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>[<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>, <a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a>] | <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#bytes" title="(in Python v3.15)"><em>bytes</em></a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.close">
+<span class="sig-name descname"><span class="pre">close</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.close"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.close" title="Link to this definition">¶</a></dt>
+<dd><p>Close the underlying pipeline’s active iterator and runtime.</p>
+<dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.options">
+<span class="sig-name descname"><span class="pre">options</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">hints</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.options"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.options" title="Link to this definition">¶</a></dt>
+<dd><p>Configure the underlying pipeline and keep iterating collated values.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference internal" href="#zephon.pipeline.CollatedPipeline" title="zephon.pipeline.CollatedPipeline"><em>CollatedPipeline</em></a>[<em>_T_co</em>]</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.restore">
+<span class="sig-name descname"><span class="pre">restore</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ckpt</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.restore"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.restore" title="Link to this definition">¶</a></dt>
+<dd><p>Restore the underlying pipeline’s progress before the next iteration.</p>
+<dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.start">
+<span class="sig-name descname"><span class="pre">start</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.start"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.start" title="Link to this definition">¶</a></dt>
+<dd><p>Start MTP prefetch for this collated view. Iterate this view to consume it.</p>
+<dl class="field-list simple">
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="zephon.pipeline.CollatedPipeline.to_torch_dataset">
+<span class="sig-name descname"><span class="pre">to_torch_dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">stateful</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/zephon/_internal/pipeline.html#CollatedPipeline.to_torch_dataset"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#zephon.pipeline.CollatedPipeline.to_torch_dataset" title="Link to this definition">¶</a></dt>
+<dd><p>Expose collated values through the pipeline’s Torch dataset adapter.</p>
+<p>With spawned DataLoader workers, the callable and bound arguments
+must support standard Python pickling. Use a module-level function
+or a picklable callable instance. Zephon’s own MTP uses cloudpickle.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><em>_IterableDatasetProto</em>[<em>_T_co</em>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1887,6 +1999,7 @@ False selects <code class="docutils literal notranslate"><span class="pre">all_a
 <li><a class="reference internal" href="#zephon.Pipeline.branch"><code class="docutils literal notranslate"><span class="pre">branch()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.checkpoint"><code class="docutils literal notranslate"><span class="pre">checkpoint()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.close"><code class="docutils literal notranslate"><span class="pre">close()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.Pipeline.collate"><code class="docutils literal notranslate"><span class="pre">collate()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.decode_text"><code class="docutils literal notranslate"><span class="pre">decode_text()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.enable_observability"><code class="docutils literal notranslate"><span class="pre">enable_observability()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.ensure_mixture"><code class="docutils literal notranslate"><span class="pre">ensure_mixture()</span></code></a></li>
@@ -1917,6 +2030,15 @@ False selects <code class="docutils literal notranslate"><span class="pre">all_a
 <li><a class="reference internal" href="#zephon.Pipeline.tokenize"><code class="docutils literal notranslate"><span class="pre">tokenize()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.tokenize_chat"><code class="docutils literal notranslate"><span class="pre">tokenize_chat()</span></code></a></li>
 <li><a class="reference internal" href="#zephon.Pipeline.validate"><code class="docutils literal notranslate"><span class="pre">validate()</span></code></a></li>
+</ul>
+</li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline"><code class="docutils literal notranslate"><span class="pre">CollatedPipeline</span></code></a><ul>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.checkpoint"><code class="docutils literal notranslate"><span class="pre">checkpoint()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.close"><code class="docutils literal notranslate"><span class="pre">close()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.options"><code class="docutils literal notranslate"><span class="pre">options()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.restore"><code class="docutils literal notranslate"><span class="pre">restore()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.start"><code class="docutils literal notranslate"><span class="pre">start()</span></code></a></li>
+<li><a class="reference internal" href="#zephon.pipeline.CollatedPipeline.to_torch_dataset"><code class="docutils literal notranslate"><span class="pre">to_torch_dataset()</span></code></a></li>
 </ul>
 </li>
 <li><a class="reference internal" href="#zephon.pipeline.Branch"><code class="docutils literal notranslate"><span class="pre">Branch</span></code></a><ul>

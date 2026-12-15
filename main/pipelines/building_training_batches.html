@@ -405,6 +405,18 @@ same shape. If your training loop can handle smaller batches, you can set <code 
 in order to return incomplete batches as well. Note that in a <code class="docutils literal notranslate"><span class="pre">Pipeline</span></code> that uses flushes,
 this includes a short batch at each flush — not just at the end of the run. With the
 default <code class="docutils literal notranslate"><span class="pre">drop_last=True</span></code> setting, flushes never produce short batches.</p>
+<p id="collating-during-pipeline-execution"><strong>Collating during pipeline execution.</strong> With MTP, the engine process converts
+each batch before sending it to the training loop. Conversion can overlap training
+on the previous batch. Inline execution converts batches in the consuming process.</p>
+<p>Call <code class="docutils literal notranslate"><span class="pre">collate(**kwargs)</span></code> to use <code class="docutils literal notranslate"><span class="pre">SampleBatch.to_training()</span></code> with its usual keyword
+arguments, or <code class="docutils literal notranslate"><span class="pre">collate(fn,</span> <span class="pre">**kwargs)</span></code> to call <code class="docutils literal notranslate"><span class="pre">fn(batch,</span> <span class="pre">**kwargs)</span></code> on each
+delivered batch. Iterate the returned handle to receive the converted values.
+To prefetch during model setup with MTP, call <code class="docutils literal notranslate"><span class="pre">start()</span></code> on that handle and
+iterate the same handle when training begins.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">for</span> <span class="n">inputs</span> <span class="ow">in</span> <span class="n">pipeline</span><span class="o">.</span><span class="n">batch</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span><span class="o">.</span><span class="n">collate</span><span class="p">(</span><span class="n">return_labels</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">return_padding_mask</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="n">train_step</span><span class="p">(</span><span class="n">inputs</span><span class="p">[</span><span class="s2">"input_ids"</span><span class="p">],</span> <span class="n">inputs</span><span class="p">[</span><span class="s2">"labels"</span><span class="p">])</span>
+</pre></div>
+</div>
 <p id="from-a-packed-record-to-a-training-batch"><strong>From a packed record to a training batch.</strong> Here is what the <code class="docutils literal notranslate"><span class="pre">to_training()</span></code> method
 produces from a single packed record that contains two (extremely) short documents, <code class="docutils literal notranslate"><span class="pre">A</span></code>
 and <code class="docutils literal notranslate"><span class="pre">B</span></code>:</p>
@@ -757,6 +769,7 @@ images and class labels directly from each <code class="docutils literal notrans
             <ul>
 <li><a class="reference internal" href="#">Building training batches</a><ul>
 <li><a class="reference internal" href="#grouping-records-into-batches">Grouping records into batches</a></li>
+<li><a class="reference internal" href="#collating-during-pipeline-execution">Collating during pipeline execution</a></li>
 <li><a class="reference internal" href="#from-a-packed-record-to-a-training-batch">From a packed record to a training batch</a></li>
 <li><a class="reference internal" href="#what-the-model-reads-and-predicts">What the model reads and predicts</a></li>
 <li><a class="reference internal" href="#which-predictions-matter">Which predictions matter</a></li>

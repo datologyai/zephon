@@ -577,9 +577,10 @@
     <span class="c1"># each runner decide: on for runners that ship payloads across process or</span>
     <span class="c1"># host boundaries (process, remote), off for in-process runners.</span>
     <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="c1">#: Pin CPU tensors in each record's payload in the trainer's MTP prefetch</span>
-    <span class="c1">#: thread. Requires CUDA, MTP in a non-daemon process, and a positive or</span>
-    <span class="c1">#: automatic MTP prefetch depth. Select the rank's CUDA device before</span>
+    <span class="c1">#: Pin CPU tensors in record payloads or in the result of ``collate()`` on</span>
+    <span class="c1">#: the trainer's MTP prefetch thread. Requires CUDA, MTP in a non-daemon</span>
+    <span class="c1">#: process, and a positive or automatic MTP prefetch depth.</span>
+    <span class="c1">#: Select the rank's CUDA device before</span>
     <span class="c1">#: calling ``start()`` or beginning iteration, whichever comes first.</span>
     <span class="c1">#:</span>
     <span class="c1">#: Zephon traverses dicts, lists, tuples, named tuples, other built-in</span>

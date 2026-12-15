@@ -348,27 +348,33 @@
 <span class="sd">"""User-facing pipeline wrapper that layers ergonomics atop core planning."""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">importlib.util</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_importlib_util</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">multiprocessing</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">mp</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">weakref</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">Sequence</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">partial</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">TYPE_CHECKING</span><span class="p">,</span>
     <span class="n">Any</span><span class="p">,</span>
     <span class="n">Callable</span><span class="p">,</span>
+    <span class="n">Concatenate</span><span class="p">,</span>
     <span class="n">Generator</span><span class="p">,</span>
+    <span class="n">Generic</span><span class="p">,</span>
     <span class="n">Iterator</span><span class="p">,</span>
     <span class="n">Literal</span><span class="p">,</span>
     <span class="n">Optional</span><span class="p">,</span>
     <span class="n">Protocol</span><span class="p">,</span>
+    <span class="n">Self</span><span class="p">,</span>
     <span class="n">TypeAlias</span><span class="p">,</span>
-    <span class="n">TypeVar</span><span class="p">,</span>
     <span class="n">Union</span><span class="p">,</span>
     <span class="n">cast</span><span class="p">,</span>
     <span class="n">overload</span><span class="p">,</span>
 <span class="p">)</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing_extensions</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypeVar</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal</span><span class="w"> </span><span class="kn">import</span> <span class="n">mtp</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.branching</span><span class="w"> </span><span class="kn">import</span> <span class="n">Router</span>
@@ -382,6 +388,13 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.graph</span><span class="w"> </span><span class="kn">import</span> <span class="n">Graph</span><span class="p">,</span> <span class="n">Merge</span><span class="p">,</span> <span class="n">Node</span><span class="p">,</span> <span class="n">Plan</span><span class="p">,</span> <span class="n">Split</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.catalog</span><span class="w"> </span><span class="kn">import</span> <span class="n">set_catalog_dir</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.io.stores.multi</span><span class="w"> </span><span class="kn">import</span> <span class="n">prepare_cloud_catalogs_for_fork</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.notify</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_apply_notify_args</span><span class="p">,</span>
+    <span class="n">_extract_notify_args</span><span class="p">,</span>
+    <span class="n">_notify_item</span><span class="p">,</span>
+    <span class="n">is_sentinel</span><span class="p">,</span>
+    <span class="n">is_tombstone</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.batch</span><span class="w"> </span><span class="kn">import</span> <span class="n">Batch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.ensure_mixture</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnsureMixture</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.ops.fetch</span><span class="w"> </span><span class="kn">import</span> <span class="n">FetchOp</span>
@@ -425,11 +438,18 @@
 <span class="n">_S</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_S"</span><span class="p">)</span>
 
 <span class="n">_OpT</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_OpT"</span><span class="p">)</span>
+<span class="n">_T</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_T"</span><span class="p">)</span>
+<span class="n">_T_co</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_T_co"</span><span class="p">,</span> <span class="n">covariant</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">_Item_co</span> <span class="o">=</span> <span class="n">TypeVar</span><span class="p">(</span><span class="s2">"_Item_co"</span><span class="p">,</span> <span class="n">bound</span><span class="o">=</span><span class="n">StreamItem</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="n">StreamItem</span><span class="p">,</span> <span class="n">covariant</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_raw_item</span><span class="p">(</span><span class="n">item</span><span class="p">:</span> <span class="n">StreamItem</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">StreamItem</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">item</span>
 
 
 <span class="c1"># ---------- Private protocol fallbacks (non-public =&gt; no D101) ----------</span>
-<span class="k">class</span><span class="w"> </span><span class="nc">_IterableDatasetProto</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
-    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span> <span class="o">...</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_IterableDatasetProto</span><span class="p">(</span><span class="n">Protocol</span><span class="p">[</span><span class="n">_T_co</span><span class="p">]):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T_co</span><span class="p">]:</span> <span class="o">...</span>
 
 
 <span class="k">class</span><span class="w"> </span><span class="nc">_DatasetProto</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
@@ -442,34 +462,39 @@
     <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dataset</span> <span class="k">as</span> <span class="n">_TorchDataset</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">IterableDataset</span> <span class="k">as</span> <span class="n">_TorchIterableDataset</span>
 
-    <span class="n">_TorchIterableDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_TorchIterableDataset</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
+    <span class="n">_TorchIterableDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_TorchIterableDataset</span><span class="p">[</span><span class="n">_T</span><span class="p">]</span>
     <span class="n">_TorchDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_TorchDataset</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
 
     <span class="kn">from</span><span class="w"> </span><span class="nn">zephon.validation</span><span class="w"> </span><span class="kn">import</span> <span class="n">ValidationReport</span>
 <span class="k">else</span><span class="p">:</span>
-    <span class="n">_TorchIterableDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_IterableDatasetProto</span>
+    <span class="n">_TorchIterableDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_IterableDatasetProto</span><span class="p">[</span><span class="n">_T</span><span class="p">]</span>
     <span class="n">_TorchDatasetType</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">_DatasetProto</span>
 
 <span class="c1"># ---------- Runtime base (used for inheritance / isinstance) ----------</span>
 <span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
-    <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="n">_TorchIterableDataset</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span>
+    <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="n">_TorchIterableDataset</span>
 <span class="k">else</span><span class="p">:</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">IterableDataset</span> <span class="k">as</span> <span class="n">_RTIterableDatasetBase</span>
     <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
-        <span class="n">_RTIterableDatasetBase</span> <span class="o">=</span> <span class="nb">object</span>
+
+        <span class="k">class</span><span class="w"> </span><span class="nc">_RTIterableDatasetBase</span><span class="p">(</span><span class="n">Generic</span><span class="p">[</span><span class="n">_T</span><span class="p">]):</span>
+            <span class="k">pass</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="n">_RTIterableDatasetBase</span><span class="p">):</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="n">_RTIterableDatasetBase</span><span class="p">[</span><span class="n">_T</span><span class="p">]):</span>
 <span class="w">    </span><span class="sd">"""Adapter that just yields from the Zephon Pipeline; no sharding here."""</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">pipeline</span><span class="p">:</span> <span class="s2">"Pipeline"</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">pipeline</span><span class="p">:</span> <span class="s2">"Pipeline"</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">_T</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span> <span class="o">=</span> <span class="n">pipeline</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_source</span> <span class="o">=</span> <span class="n">source</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_stateful</span> <span class="o">=</span> <span class="n">stateful</span>
         <span class="c1"># Only used when stateful=True.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
         <span class="c1"># Defer engine construction &amp; (if stateful) applying checkpoint until we’re in the worker.</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_stateful</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_ckpt</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="c1"># restore() will internally _ensure() and apply the checkpoint.</span>
@@ -482,7 +507,7 @@
             <span class="p">)</span>
 
         <span class="c1"># Worker partitioning handled by Engine/WorkSource internally.</span>
-        <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pipeline</span>
+        <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_source</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">state_dict</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_stateful</span><span class="p">:</span>
@@ -532,8 +557,13 @@
 <span class="n">_StartupEntry</span> <span class="o">=</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"iteration"</span><span class="p">,</span> <span class="s2">"checkpoint"</span><span class="p">,</span> <span class="s2">"torch_dataset"</span><span class="p">]</span>
 
 
-<span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Fluent builder that compiles user ops into an executable pipeline."""</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Pipeline</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">,</span> <span class="n">Generic</span><span class="p">[</span><span class="n">_Item_co</span><span class="p">]):</span>
+<span class="w">    </span><span class="sd">"""Fluent builder that compiles user ops into an executable pipeline.</span>
+
+<span class="sd">    The item type describes visible outputs. Keep the return value of</span>
+<span class="sd">    ``batch()`` for a ``Pipeline[SampleBatch]``. Existing references to the</span>
+<span class="sd">    same builder retain the more general ``StreamItem`` type.</span>
+<span class="sd">    """</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">work_source</span><span class="p">:</span> <span class="n">WorkSource</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ws</span> <span class="o">=</span> <span class="n">work_source</span>
@@ -541,7 +571,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span><span class="p">:</span> <span class="n">Plan</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_runtime_spec</span><span class="p">:</span> <span class="n">RuntimeSpec</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="p">:</span> <span class="n">Engine</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">:</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="p">:</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_last_state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_last_local_state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -579,7 +609,7 @@
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">fetch_parallelism</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">max_batch</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Override the implicit FetchOp parallelism and batch size.</span>
 
 <span class="sd">        Args:</span>
@@ -604,7 +634,7 @@
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.fetch">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">fetch</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">max_batch</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Configure fetch operator parallelism and batch size.</span>
 
 <span class="sd">        Args:</span>
@@ -623,7 +653,7 @@
         <span class="n">parallelism</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"local"</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Add a prefetch operator to warm the cache before fetching.</span>
 
 <span class="sd">        The prefetch operator looks ahead in the sample stream and downloads</span>
@@ -814,7 +844,7 @@
         <span class="n">preserves_records</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline[SampleBatch]"</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Add a batch-level map transformation operator.</span>
 
 <span class="sd">        Applies a user-provided transformation function to each ``SampleBatch``.</span>
@@ -849,7 +879,7 @@
             <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span>
             <span class="n">parallelism</span><span class="o">=</span><span class="n">parallelism</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
+        <span class="k">return</span> <span class="n">cast</span><span class="p">(</span><span class="s2">"Pipeline[SampleBatch]"</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="Pipeline.stateful_transform">
@@ -1166,7 +1196,7 @@
     <span class="nd">@_mutates_graph</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">materialize</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span>
             <span class="s2">"materialize"</span><span class="p">,</span>
             <span class="n">Materialize</span><span class="p">(),</span>
@@ -1185,10 +1215,51 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">drop_last</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"auto"</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline[SampleBatch]"</span><span class="p">:</span>
         <span class="n">op</span> <span class="o">=</span> <span class="n">Batch</span><span class="p">(</span><span class="n">microbatch_size</span><span class="p">,</span> <span class="n">drop_last</span><span class="o">=</span><span class="n">drop_last</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_attach</span><span class="p">(</span><span class="s2">"batch"</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="o">=</span><span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span></div>
+        <span class="k">return</span> <span class="n">cast</span><span class="p">(</span><span class="s2">"Pipeline[SampleBatch]"</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span></div>
+
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">collate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CollatedPipeline[dict[str, Any]]"</span><span class="p">:</span> <span class="o">...</span>
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">collate</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="n">Concatenate</span><span class="p">[</span><span class="n">SampleBatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="n">_T</span><span class="p">],</span> <span class="o">/</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CollatedPipeline[_T]"</span><span class="p">:</span> <span class="o">...</span>
+
+<div class="viewcode-block" id="Pipeline.collate">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.collate">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">collate</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">_T</span> <span class="o">|</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]</span> <span class="o">=</span> <span class="n">SampleBatch</span><span class="o">.</span><span class="n">to_training</span><span class="p">,</span>
+        <span class="o">/</span><span class="p">,</span>
+        <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CollatedPipeline[_T | dict[str, Any]]"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Yield one consumer value per batch, in stream order.</span>
+
+<span class="sd">        Call after batching and any batch transforms. By</span>
+<span class="sd">        default, keyword arguments go directly to SampleBatch.to_training().</span>
+<span class="sd">        Iterate the returned handle for converted values. The original pipeline</span>
+<span class="sd">        still yields raw items. Views share the graph, options and checkpoint state.</span>
+<span class="sd">        A custom callable receives the original SampleBatch and those keywords.</span>
+<span class="sd">        It must be deterministic for replay and leave the source records intact.</span>
+
+<span class="sd">        With MTP the engine process collates before transport, so the callable</span>
+<span class="sd">        must serialize with the pipeline and its CPU results must support IPC.</span>
+<span class="sd">        The consumer may retain returned storage, including tensor views. Leave</span>
+<span class="sd">        that storage untouched after returning. If you reuse a scratch buffer,</span>
+<span class="sd">        return a clone of the result.</span>
+<span class="sd">        Inline iteration calls it in the consumer. Prefetched batches can be</span>
+<span class="sd">        collated again after restore; keep external side effects out of fn.</span>
+<span class="sd">        Inline conversion raises the original exception. MTP reports the remote</span>
+<span class="sd">        traceback in a RuntimeError when iteration reaches the failing batch.</span>
+
+<span class="sd">        Example:</span>
+<span class="sd">            &gt;&gt;&gt; pipeline.batch(8).collate(return_labels=True)</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="n">CollatedPipeline</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_pack_groups</span><span class="p">(</span>
@@ -1457,7 +1528,7 @@
         <span class="o">*</span><span class="p">,</span>
         <span class="n">sink</span><span class="p">:</span> <span class="n">MetricsSinkConfig</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">measure_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Enable runtime metrics collection for the compiled pipeline.</span>
 
 <span class="sd">        Args:</span>
@@ -1505,7 +1576,7 @@
 
 <div class="viewcode-block" id="Pipeline.options">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.options">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">hints</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Pipeline"</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">hints</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Self</span><span class="p">:</span>
         <span class="c1"># TODO(MaxiBoether): Support in addition to dict options just typed options using dataclasses.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_configurable</span><span class="p">()</span>
         <span class="k">for</span> <span class="n">old</span><span class="p">,</span> <span class="n">new</span> <span class="ow">in</span> <span class="p">(</span>
@@ -1719,7 +1790,15 @@
 
 <div class="viewcode-block" id="Pipeline.to_torch_dataset">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.to_torch_dataset">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">to_torch_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchIterableDatasetType</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">to_torch_dataset</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchIterableDatasetType</span><span class="p">[</span><span class="n">_Item_co</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_torch_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_torch_dataset</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">_T</span><span class="p">],</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchIterableDatasetType</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">_importlib_util</span><span class="o">.</span><span class="n">find_spec</span><span class="p">(</span><span class="s2">"torch.utils.data"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"to_torch_dataset requires 'torch' to be installed."</span><span class="p">)</span>
@@ -1727,8 +1806,7 @@
         <span class="c1"># coming: a resume discards these ratios, costing one wasted census</span>
         <span class="c1"># on cold nodes (warm nodes hit the prime cache).</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">(</span><span class="n">entry</span><span class="o">=</span><span class="s2">"torch_dataset"</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="o">=</span><span class="n">stateful</span><span class="p">)</span></div>
-
+        <span class="k">return</span> <span class="n">_TorchPipelineIterableDataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">source</span><span class="p">,</span> <span class="n">stateful</span><span class="o">=</span><span class="n">stateful</span><span class="p">)</span>
 
 <div class="viewcode-block" id="Pipeline.to_indexable_torch_dataset">
 <a class="viewcode-back" href="../../../api/pipeline.html#zephon.Pipeline.to_indexable_torch_dataset">[docs]</a>
@@ -1895,18 +1973,20 @@
 <span class="sd">        next() delivers the first unconsumed item. Call close() if abandoning</span>
 <span class="sd">        a started pipeline.</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
-                <span class="s2">"Pipeline.start() requires mtp_mode=True in a non-daemon process."</span>
-            <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">requires_token_priming</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_token_mixture_graph</span><span class="p">()</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">()</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_start</span><span class="p">(</span><span class="n">_raw_item</span><span class="p">)</span></div>
 
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_start</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_mode</span> <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="s2">"Pipeline.start() requires mtp_mode=True in a non-daemon process."</span>
+                <span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">ws</span><span class="o">.</span><span class="n">requires_token_priming</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_validate_token_mixture_graph</span><span class="p">()</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_check_iterator_available</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span><span class="p">:</span>
@@ -1915,7 +1995,12 @@
                 <span class="s2">"Close the existing iterator before starting a new one."</span>
             <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_Item_co</span><span class="p">]:</span>
+        <span class="c1"># Both delivery paths hide control records, including tombstones</span>
+        <span class="c1"># interleaved with the batches produced by batch() and map_batch().</span>
+        <span class="k">return</span> <span class="n">cast</span><span class="p">(</span><span class="n">Iterator</span><span class="p">[</span><span class="n">_Item_co</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterate</span><span class="p">(</span><span class="n">_raw_item</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iterate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_iterator_available</span><span class="p">()</span>
         <span class="c1"># Validation runs eagerly so the failure surfaces at iter() time, not</span>
         <span class="c1"># after the first next().</span>
@@ -1923,7 +2008,7 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_validate_pin_memory_options</span><span class="p">()</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_run_auto_validation</span><span class="p">()</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_prime_worksource</span><span class="p">()</span>
-        <span class="n">iterator</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_body</span><span class="p">()</span>
+        <span class="n">iterator</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_body</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_iterators</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">iterator</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">iterator</span>
 
@@ -1967,7 +2052,9 @@
                 <span class="p">)</span>
             <span class="n">sp</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_body</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Generator</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_body</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Generator</span><span class="p">[</span><span class="n">_T</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]:</span>
         <span class="c1"># Two generators can be acquired before either one advances.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_check_iterator_available</span><span class="p">()</span>
         <span class="k">try</span><span class="p">:</span>
@@ -1984,11 +2071,11 @@
                         <span class="ne">RuntimeWarning</span><span class="p">,</span>
                         <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
                     <span class="p">)</span>
-                    <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_inline</span><span class="p">()</span>
+                    <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_inline</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
                 <span class="k">else</span><span class="p">:</span>
-                    <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_mtp</span><span class="p">()</span>
+                    <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_mtp</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
-                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_inline</span><span class="p">()</span>
+                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iter_inline</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
         <span class="k">finally</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span> <span class="o">=</span> <span class="kc">False</span>
 
@@ -2015,7 +2102,7 @@
             <span class="n">iterator</span> <span class="o">=</span> <span class="n">buffered_iterable</span><span class="p">(</span><span class="n">iterator</span><span class="p">,</span> <span class="n">final_prefetch</span><span class="p">,</span> <span class="n">on_stop</span><span class="o">=</span><span class="n">engine</span><span class="o">.</span><span class="n">close</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">engine</span><span class="p">,</span> <span class="n">iterator</span><span class="p">,</span> <span class="n">use_monotone</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_inline</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_inline</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Run the engine in the current process."""</span>
         <span class="c1"># GC freezing affects the whole interpreter, so inline mode defaults off.</span>
         <span class="c1"># This also applies to daemon workers falling back from MTP.</span>
@@ -2028,20 +2115,45 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">False</span>
             <span class="n">engine</span><span class="p">,</span> <span class="n">iterator</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_raw_iter</span><span class="p">(</span><span class="n">restore_ckpt</span><span class="o">=</span><span class="n">ckpt</span><span class="p">)</span>
             <span class="k">try</span><span class="p">:</span>
-                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_while_notifying</span><span class="p">(</span><span class="n">iterator</span><span class="p">)</span>
+                <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_yield_while_notifying</span><span class="p">(</span><span class="n">iterator</span><span class="p">,</span> <span class="n">convert</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">BaseException</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+                <span class="c1"># The traceback can keep the suspended raw iterator alive. Close</span>
+                <span class="c1"># it now so a producer waiting on a full queue can shut down.</span>
+                <span class="k">try</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">close</span> <span class="o">:=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">iterator</span><span class="p">,</span> <span class="s2">"close"</span><span class="p">,</span> <span class="kc">None</span><span class="p">):</span>
+                        <span class="n">close</span><span class="p">()</span>
+                <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">cleanup_error</span><span class="p">:</span>
+                    <span class="c1"># Prefetch can already have failed on a later batch.</span>
+                    <span class="n">error</span><span class="o">.</span><span class="n">add_note</span><span class="p">(</span>
+                        <span class="sa">f</span><span class="s2">"Closing the raw iterator also failed: </span><span class="si">{</span><span class="n">cleanup_error</span><span class="si">!r}</span><span class="s2">"</span>
+                    <span class="p">)</span>
+                <span class="k">raise</span>
             <span class="k">finally</span><span class="p">:</span>
                 <span class="n">engine</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
         <span class="k">finally</span><span class="p">:</span>
             <span class="n">freezer</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_start_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_start_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Launch the child; leave its output and restore point unconsumed."""</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">convert</span> <span class="o">==</span> <span class="n">convert</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">checkpoint_only</span> <span class="o">=</span> <span class="kc">False</span>
+                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">checkpoint_only</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span>
+                    <span class="s2">"MTP was started for a different output. Iterate the same pipeline "</span>
+                    <span class="s2">"or collated view you started, or close it before switching views."</span>
+                <span class="p">)</span>
+            <span class="c1"># A checkpoint can start a restored rank before the caller chooses</span>
+            <span class="c1"># an output. No items were acknowledged; keep its completed round.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_close_warmed_mtp</span><span class="p">()</span>
         <span class="c1"># Quiesce a checkpoint-only parent engine before launching. Its saved</span>
         <span class="c1"># position remains available if serialization or process creation fails.</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
         <span class="n">sp</span> <span class="o">=</span> <span class="n">mtp</span><span class="o">.</span><span class="n">MTPPipeline</span><span class="p">(</span>
             <span class="bp">self</span><span class="p">,</span>
+            <span class="n">convert</span><span class="p">,</span>
             <span class="n">buffer_size</span><span class="o">=</span><span class="n">resolve_mtp_buffer</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="p">),</span>
             <span class="n">buffer_bytes</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">mtp_buffer_bytes</span><span class="p">,</span>
             <span class="n">transport</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_options</span><span class="o">.</span><span class="n">ipc_transport</span><span class="p">,</span>
@@ -2057,9 +2169,9 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_mtp_started</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="k">return</span> <span class="n">sp</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_iter_mtp</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Iterate the stream produced by the engine in the MTP child process."""</span>
-        <span class="n">sp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">()</span>
+        <span class="n">sp</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_start_mtp</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="n">completed</span> <span class="o">=</span> <span class="kc">False</span>
         <span class="k">try</span><span class="p">:</span>
@@ -2112,26 +2224,24 @@
                 <span class="n">sp</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_yield_while_notifying</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">StreamItem</span><span class="p">]</span>
-    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">StreamItem</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Wrap an iterable that yields stream elements, notifying the engine.</span>
-
-<span class="sd">        Uses the shared ``_notify_item`` helper (also called by the subprocess</span>
-<span class="sd">        ACK path) so the bookkeeping logic is never duplicated.</span>
-<span class="sd">        """</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.notify</span><span class="w"> </span><span class="kn">import</span> <span class="n">_notify_item</span><span class="p">,</span> <span class="n">is_sentinel</span><span class="p">,</span> <span class="n">is_tombstone</span>
-
+        <span class="bp">self</span><span class="p">,</span> <span class="n">source</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="n">_T</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Yield converted values and checkpoint only successful deliveries."""</span>
         <span class="n">engine</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_engine</span>
         <span class="k">assert</span> <span class="n">engine</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="k">assert</span> <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="n">use_monotone</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_plan</span><span class="o">.</span><span class="n">preserves_cursor_order</span>
         <span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">source</span><span class="p">:</span>
-            <span class="nb">sentinel</span> <span class="o">=</span> <span class="n">is_sentinel</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
-            <span class="c1"># Only data and tombstones have real offsets; flush and EOD have dummy cursors.</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">sentinel</span> <span class="ow">or</span> <span class="n">is_tombstone</span><span class="p">(</span><span class="n">item</span><span class="p">):</span>
-                <span class="n">_notify_item</span><span class="p">(</span><span class="n">engine</span><span class="p">,</span> <span class="n">item</span><span class="p">,</span> <span class="n">use_monotone</span><span class="p">)</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="nb">sentinel</span><span class="p">:</span>
-                <span class="k">yield</span> <span class="n">item</span>
+            <span class="k">if</span> <span class="n">is_sentinel</span><span class="p">(</span><span class="n">item</span><span class="p">):</span>
+                <span class="c1"># Only tombstones carry real offsets. Flush and EOD have dummy cursors.</span>
+                <span class="k">if</span> <span class="n">is_tombstone</span><span class="p">(</span><span class="n">item</span><span class="p">):</span>
+                    <span class="n">_notify_item</span><span class="p">(</span><span class="n">engine</span><span class="p">,</span> <span class="n">item</span><span class="p">,</span> <span class="n">use_monotone</span><span class="p">)</span>
+                <span class="k">continue</span>
+            <span class="c1"># Capture progress from the raw item and commit it once conversion succeeds.</span>
+            <span class="n">notify</span> <span class="o">=</span> <span class="n">_extract_notify_args</span><span class="p">(</span><span class="n">item</span><span class="p">,</span> <span class="n">use_monotone</span><span class="p">)</span>
+            <span class="n">value</span> <span class="o">=</span> <span class="n">convert</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
+            <span class="n">_apply_notify_args</span><span class="p">(</span><span class="n">engine</span><span class="p">,</span> <span class="n">notify</span><span class="p">)</span>
+            <span class="k">yield</span> <span class="n">value</span>
 
         <span class="c1"># After drain, flush cursor-pinned chunks.  During iteration,</span>
         <span class="c1"># notify() pins the record_cursor's chunk to keep it in inflight</span>
@@ -2273,13 +2383,20 @@
 <span class="sd">            The complete checkpoint dictionary, or its encoded bytes. Encoding</span>
 <span class="sd">            occurs after collection and any distributed aggregation.</span>
 <span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_checkpoint</span><span class="p">(</span><span class="n">_raw_item</span><span class="p">,</span> <span class="n">as_bytes</span><span class="o">=</span><span class="n">as_bytes</span><span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_checkpoint</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="nb">object</span><span class="p">],</span> <span class="o">*</span><span class="p">,</span> <span class="n">as_bytes</span><span class="p">:</span> <span class="nb">bool</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">:</span>
         <span class="kn">from</span><span class="w"> </span><span class="nn">zephon._internal.checkpoint</span><span class="w"> </span><span class="kn">import</span> <span class="n">encode_checkpoint</span>
 
-        <span class="n">state</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_checkpoint_state</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">encode_checkpoint</span><span class="p">(</span><span class="n">state</span><span class="p">)</span> <span class="k">if</span> <span class="n">as_bytes</span> <span class="k">else</span> <span class="n">state</span></div>
+        <span class="n">state</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_checkpoint_state</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">encode_checkpoint</span><span class="p">(</span><span class="n">state</span><span class="p">)</span> <span class="k">if</span> <span class="n">as_bytes</span> <span class="k">else</span> <span class="n">state</span>
 
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_checkpoint_state</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_checkpoint_state</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">StreamItem</span><span class="p">],</span> <span class="nb">object</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_iterating</span>
         <span class="p">):</span>
@@ -2291,7 +2408,8 @@
                 <span class="ow">or</span> <span class="n">mp</span><span class="o">.</span><span class="n">current_process</span><span class="p">()</span><span class="o">.</span><span class="n">daemon</span>
             <span class="p">):</span>
                 <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending_restore</span><span class="p">)</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">start</span><span class="p">()</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_start</span><span class="p">(</span><span class="n">convert</span><span class="p">)</span><span class="o">.</span><span class="n">checkpoint_only</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">try</span><span class="p">:</span>
                 <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_sp</span><span class="o">.</span><span class="n">checkpoint</span><span class="p">()</span>
@@ -2466,6 +2584,100 @@
         <span class="c1"># pickled state (set by __getstate__).  _pending_restore is kept.</span>
 
 
+<span class="k">class</span><span class="w"> </span><span class="nc">CollatedPipeline</span><span class="p">(</span><span class="n">Generic</span><span class="p">[</span><span class="n">_T_co</span><span class="p">]):</span>
+<span class="w">    </span><span class="sd">"""Terminal view of a batched pipeline yielding the collator's return type.</span>
+
+<span class="sd">    Use ``pipeline`` to inspect the shared graph, metrics and queue statistics.</span>
+<span class="sd">    Only one iterator can run on that pipeline at a time.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">pipeline</span><span class="p">:</span> <span class="n">Pipeline</span><span class="p">,</span>
+        <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="n">Concatenate</span><span class="p">[</span><span class="n">SampleBatch</span><span class="p">,</span> <span class="o">...</span><span class="p">],</span> <span class="n">_T_co</span><span class="p">],</span>
+        <span class="o">/</span><span class="p">,</span>
+        <span class="o">**</span><span class="n">kwargs</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">pipeline</span><span class="o">.</span><span class="n">_find_op</span><span class="p">(</span><span class="n">Batch</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"collate() requires a preceding batch() operator"</span><span class="p">)</span>
+        <span class="c1"># Catch misspelled keywords before starting workers. Some extension</span>
+        <span class="c1"># callables do not expose a signature and validate their own arguments.</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">signature</span> <span class="o">=</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span><span class="n">fn</span><span class="p">)</span>
+        <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+            <span class="k">pass</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">signature</span><span class="o">.</span><span class="n">bind</span><span class="p">(</span><span class="nb">object</span><span class="p">(),</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="p">:</span> <span class="n">Pipeline</span> <span class="o">=</span> <span class="n">pipeline</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_collator</span> <span class="o">=</span> <span class="n">partial</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_convert</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">item</span><span class="p">:</span> <span class="n">StreamItem</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_T_co</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">item</span><span class="p">,</span> <span class="n">SampleBatch</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+                <span class="s2">"collate() requires the pipeline to emit SampleBatch objects"</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_collator</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
+
+<div class="viewcode-block" id="CollatedPipeline.start">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.start">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">start</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Start MTP prefetch for this collated view. Iterate this view to consume it."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">_start</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_convert</span><span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__iter__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">_T_co</span><span class="p">]:</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">_iterate</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_convert</span><span class="p">)</span>
+
+<div class="viewcode-block" id="CollatedPipeline.options">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.options">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">options</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">hints</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"CollatedPipeline[_T_co]"</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Configure the underlying pipeline and keep iterating collated values."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="o">**</span><span class="n">hints</span><span class="p">)</span>
+        <span class="k">return</span> <span class="bp">self</span></div>
+
+
+<div class="viewcode-block" id="CollatedPipeline.to_torch_dataset">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.to_torch_dataset">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">to_torch_dataset</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">_TorchIterableDatasetType</span><span class="p">[</span><span class="n">_T_co</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Expose collated values through the pipeline's Torch dataset adapter.</span>
+
+<span class="sd">        With spawned DataLoader workers, the callable and bound arguments</span>
+<span class="sd">        must support standard Python pickling. Use a module-level function</span>
+<span class="sd">        or a picklable callable instance. Zephon's own MTP uses cloudpickle.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">_torch_dataset</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">stateful</span><span class="p">)</span></div>
+
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">as_bytes</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="kc">False</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span> <span class="o">...</span>
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">as_bytes</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="kc">True</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">bytes</span><span class="p">:</span> <span class="o">...</span>
+
+<div class="viewcode-block" id="CollatedPipeline.checkpoint">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.checkpoint">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">as_bytes</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Capture the underlying pipeline's delivered progress."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">_checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_convert</span><span class="p">,</span> <span class="n">as_bytes</span><span class="o">=</span><span class="n">as_bytes</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="CollatedPipeline.restore">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.restore">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">restore</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">ckpt</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Restore the underlying pipeline's progress before the next iteration."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">restore</span><span class="p">(</span><span class="n">ckpt</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="CollatedPipeline.close">
+<a class="viewcode-back" href="../../../api/pipeline.html#zephon.CollatedPipeline.close">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">close</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Close the underlying pipeline's active iterator and runtime."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">pipeline</span><span class="o">.</span><span class="n">close</span><span class="p">()</span></div>
+
+
+
 <span class="n">_mtp_pipelines</span><span class="p">:</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">[</span><span class="n">Pipeline</span><span class="p">]</span> <span class="o">=</span> <span class="n">weakref</span><span class="o">.</span><span class="n">WeakSet</span><span class="p">()</span>
 
 
@@ -2486,7 +2698,7 @@
     <span class="n">os</span><span class="o">.</span><span class="n">register_at_fork</span><span class="p">(</span><span class="n">after_in_child</span><span class="o">=</span><span class="n">_detach_mtp_after_fork</span><span class="p">)</span>
 
 
-<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"Pipeline"</span><span class="p">]</span>
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"CollatedPipeline"</span><span class="p">,</span> <span class="s2">"Pipeline"</span><span class="p">]</span>
 </pre></div>
         </article>
       </div>
