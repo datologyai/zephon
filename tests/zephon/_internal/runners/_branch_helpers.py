@@ -40,6 +40,11 @@ def _branch_recs(kinds: Iterable[str]) -> list[SampleRecord]:
     return [_branch_rec(i, kind) for i, kind in enumerate(kinds)]
 
 
+def _texts_from(lanes: Iterable[int]) -> list[SampleRecord]:
+    """Text records, record ``i`` from the ``i``-th lane in ``lanes``."""
+    return [_branch_rec(i, "text", lane=lane) for i, lane in enumerate(lanes)]
+
+
 def _mark(
     tag: str,
     *,
@@ -83,6 +88,20 @@ class _Twice(BaseOp):
             for record in elems
             for index in range(2)
         ]
+
+
+class _Same(BaseOp):
+    """Returns its input unchanged, on the default passthrough accumulator.
+
+    So each of its results is a whole microbatch it was given, whatever lanes
+    that holds.
+    """
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        return list(elems)
 
 
 class _Stray(BaseOp):

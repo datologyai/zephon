@@ -13,8 +13,10 @@ from tests.zephon._internal.runners._branch_helpers import (
     _mark,
     _paths,
     _records,
+    _Same,
     _shape,
     _split_stages,
+    _texts_from,
     _Twice,
 )
 from tests.zephon._internal.runners._helpers import (
@@ -326,10 +328,6 @@ def test_inline_runs_each_record_through_only_its_branch_in_input_order() -> Non
     assert all(BRANCH_TAG not in record.meta.tags for record in out)
 
 
-def _texts_from(lanes: list[int]) -> list[SampleRecord]:
-    return [_branch_rec(i, "text", lane=lane) for i, lane in enumerate(lanes)]
-
-
 def test_inline_routes_each_result_of_u_as_its_own_group() -> None:
     # U gives a result per record, and this microbatch holds two lanes. As
     # one group, the text op, which batches by lane, would return record 2
@@ -341,6 +339,17 @@ def test_inline_routes_each_result_of_u_as_its_own_group() -> None:
     out = list(_inline(stage).run(iter([_texts_from([0, 1, 0])])))
 
     assert _paths(out) == [(i, ("u", "text")) for i in range(3)]
+
+
+def test_inline_cuts_a_group_where_the_lane_changes_in_a_result_of_u() -> None:
+    # U keeps the default passthrough accumulator, so its one result is the
+    # whole microbatch, lanes 0, 1, 0. As one group, the text op would return
+    # record 2 before record 1.
+    stage = _branched_stage({"text": _mark("text"), "chat": None}, u=_Same())
+
+    out = list(_inline(stage).run(iter([_texts_from([0, 1, 0])])))
+
+    assert _paths(out) == [(i, ("text",)) for i in range(3)]
 
 
 def test_inline_sends_each_result_of_u_on_as_its_own_microbatch() -> None:
