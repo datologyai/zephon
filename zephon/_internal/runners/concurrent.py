@@ -1156,8 +1156,8 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     ) -> None:
         """Feed a stage whose U ran in an earlier stage and tagged its records.
 
-        Each upstream microbatch is one result of U, so it becomes one group,
-        as it would on U's pump.
+        Each upstream microbatch is one result of U, so the edge cuts it into
+        groups as it would on U's pump.
         """
 
         def feed() -> None:
