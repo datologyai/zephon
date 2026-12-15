@@ -872,6 +872,53 @@ def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> 
     )
 
 
+def _note_batch_size(records: list[SampleRecord]) -> list[SampleRecord]:
+    """Tag each record with the size of the batch it ran in."""
+    return [
+        SampleRecord(meta=r.meta, payload={**r.payload, "batch": len(records)})
+        for r in records
+    ]
+
+
+def _batch_size_branch(b: Branch) -> Branch:
+    return b.add_op(
+        "note_batch_size",
+        process_many=_note_batch_size,
+        preserves_cursor_order=True,
+        preserves_records=True,
+        accumulator=lambda: CountingAccumulator(max_batch=64),
+    )
+
+
+@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
+def test_branched_pipeline_gives_branch_ops_full_batches(runner: str) -> None:
+    # 256 rows, alternating text and chat, in one chunk.
+    rows = [{"text": str(i)} if i % 2 else {"messages": [str(i)]} for i in range(256)]
+
+    def run(fetch_max_batch: int | None) -> list[dict[str, Any]]:
+        pipe = PublicPipeline(
+            FakeIndexableWorkSource(make_inmem_dataset("mixed", rows), chunk_size=256)
+        ).options(deterministic=True, runner=runner)
+        if fetch_max_batch is not None:
+            pipe.fetch(max_batch=fetch_max_batch)
+        pipe.branch(
+            _route_by_shape,
+            {"text": _batch_size_branch, "chat": _batch_size_branch},
+        )
+        return [record.payload for record in pipe]
+
+    sized, kept = run(None), run(64)
+
+    # Fetch batches 128, the sum of the branch ops' max_batch, so each op runs
+    # 64 records a batch. With fetch's 64 kept, each runs 32.
+    assert {p["batch"] for p in sized} == {64}
+    assert {p["batch"] for p in kept} == {32}
+    assert [{**p, "batch": 0} for p in sized] == [{**p, "batch": 0} for p in kept]
+    assert [p.get("text") or p["messages"][0] for p in sized] == [
+        str(i) for i in range(256)
+    ]
+
+
 @pytest.mark.parametrize("runner", ["inline", "threads", "process"])
 def test_branched_pipeline_batches_the_merged_records(runner: str) -> None:
     # batch() starts a stage of its own, whose first op reads the merge.

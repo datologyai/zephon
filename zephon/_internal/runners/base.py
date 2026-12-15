@@ -51,18 +51,27 @@ def teardown_operator(instance: BaseOp) -> None:
 
 
 def build_accumulator(
-    op: BaseOp, *, deterministic: bool, ctx: dict[str, Any]
+    op: BaseOp,
+    *,
+    deterministic: bool,
+    ctx: dict[str, Any],
+    max_batch: int | None = None,
 ) -> Accumulator[Any]:
     """Build ``op``'s accumulator, enforcing count-only flushing if deterministic.
 
     Time-based flushing makes batch boundaries depend on wall-clock timing, so
     in deterministic mode the latency bound is dropped from any
-    `CountingAccumulator` the operator returns. Custom `Accumulator`
-    implementations are returned unchanged.
+    `CountingAccumulator` the operator returns. ``max_batch``, the batch size
+    the planner chose for the op (``Stage.batch_sizes``), replaces a
+    `CountingAccumulator`'s own. Custom `Accumulator` implementations are
+    returned unchanged.
     """
     acc = op.accumulator(deterministic=deterministic, ctx=ctx)
-    if deterministic and isinstance(acc, CountingAccumulator):
-        acc._disable_latency_flush()
+    if isinstance(acc, CountingAccumulator):
+        if deterministic:
+            acc._disable_latency_flush()
+        if max_batch is not None:
+            acc._set_max_batch(max_batch)
     return acc
 
 
@@ -89,6 +98,10 @@ class BaseOperatorState:
     op_index: int = 0
     collect_stats: bool = False
     instances: list[BaseOp] = field(init=False, default_factory=list)
+    # The batch size the planner chose for this op (Stage.batch_sizes), in
+    # place of its CountingAccumulator's own; None keeps the op's. The runner
+    # sets it with set_max_batch().
+    max_batch: int | None = field(init=False, default=None)
     # The split this op feeds, when it is U: its workers tag each record it
     # outputs with the record's branch. The runner sets it.
     route: Split | None = field(init=False, default=None)
@@ -166,8 +179,20 @@ class BaseOperatorState:
         ctx.setdefault("deterministic", self.deterministic)
         ctx["get_source_exhaustion"] = self._get_source_exhaustion
         self.accumulator_impl = build_accumulator(
-            self.node.op, deterministic=self.deterministic, ctx=ctx
+            self.node.op,
+            deterministic=self.deterministic,
+            ctx=ctx,
+            max_batch=self.max_batch,
         )
+
+    def set_max_batch(self, max_batch: int) -> None:
+        """Batch this op's input in ``max_batch``-record batches from now on.
+
+        Rebuilds the accumulator, so call it before any input arrives. Only a
+        ``CountingAccumulator`` takes the size; any other keeps its own.
+        """
+        self.max_batch = max_batch
+        self._create_accumulator()
 
     def _update_epoch_floor(self, elems: Sequence[RunnerStreamIn]) -> None:
         """Track the minimum chunk_id that entered this operator.
@@ -503,6 +528,8 @@ class StageRunnerBase(Generic[StateT], ABC):
                     collect_op_stats=collect_op_stats,
                 )
                 state.route = next((s for s in stage.routes if s.input is node), None)
+                if op_index in stage.batch_sizes:
+                    state.set_max_batch(stage.batch_sizes[op_index])
                 self.ops.append(state)
                 self._metrics_meta.append(
                     (self._stage_index, self._stage_name, op_index, node.name)

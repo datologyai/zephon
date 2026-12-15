@@ -71,6 +71,17 @@ class CountingAccumulator(Accumulator[T]):
         self._max_latency_ms = None
         self._first_ts_ns.clear()
 
+    def _set_max_batch(self, max_batch: int) -> None:
+        """Emit batches of ``max_batch`` elements in place of the operator's own size.
+
+        Called by the runtime, before any element is pushed, on the
+        accumulator of an operator whose batch size the planner chose (see
+        ``Planner._size_branch_batches``).
+        """
+        if max_batch <= 0:
+            raise ValueError("max_batch must be positive")
+        self._max_batch = max_batch
+
     def has_pending_data(self, lane_id: int | None = None) -> bool:
         """Return True if buffered elements remain (in ``lane_id`` if given)."""
         if lane_id is None:

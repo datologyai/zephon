@@ -11,6 +11,8 @@ interleaving order from the source stream.
 
 from __future__ import annotations
 
+import pytest
+
 from zephon.ops.accumulators.counting import CountingAccumulator
 from zephon.types import (
     ChunkId,
@@ -161,3 +163,14 @@ def test_engine_sample_keying() -> None:
     for batch, _ in batches:
         lanes = {e[1] for e in batch}
         assert len(lanes) == 1
+
+
+def test_set_max_batch_changes_the_batch_size() -> None:
+    acc = CountingAccumulator[SampleRecord](max_batch=2)
+    acc._set_max_batch(3)
+
+    ready = acc.push_many([_rec(0, i) for i in range(4)])
+
+    assert [len(batch) for batch, _ in ready] == [3]
+    with pytest.raises(ValueError, match="max_batch must be positive"):
+        acc._set_max_batch(0)

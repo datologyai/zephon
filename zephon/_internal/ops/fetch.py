@@ -20,16 +20,25 @@ from zephon.types import SampleMeta, SampleRecord
 
 
 class FetchOp(BaseOp):
-    """Load sample payloads from a `MultiDatasetShardStore`."""
+    """Load sample payloads from a `MultiDatasetShardStore`.
+
+    Without an explicit ``max_batch`` it batches 64 samples, unless the
+    planner sizes its batches for the ``branch()`` that reads it (see
+    ``Planner._size_branch_batches``).
+    """
+
+    DEFAULT_MAX_BATCH = 64
 
     def __init__(
         self,
-        max_batch: int = 64,
+        max_batch: int | None = None,
         max_latency_ms: Optional[int] = 5,
     ) -> None:
         super().__init__()
         self._store: MultiDatasetShardStore | None = None
-        self._max_batch = max_batch
+        self._max_batch = self.DEFAULT_MAX_BATCH if max_batch is None else max_batch
+        # Whether the user chose max_batch; the planner then leaves it alone.
+        self._max_batch_explicit = max_batch is not None
         self._max_latency_ms = max_latency_ms
         self._emit_fetch_metrics: Callable[[FetchTimingDelta], None] | None = None
         self._seen_shards: set[tuple[int, int]] = set()

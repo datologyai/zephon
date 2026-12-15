@@ -3,9 +3,10 @@ from typing import Any, Callable
 import pytest
 
 from tests.helpers.branching import branch_point, router
-from zephon._internal.graph import Graph, Node, Split
+from zephon._internal.graph import Graph, Node, Plan, Split, Stage
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.delay import DelayById
+from zephon._internal.ops.fetch import FetchOp
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
 from zephon._internal.ops.materialize import Materialize
 from zephon._internal.ops.replay_filter import ReplayFilter
@@ -547,3 +548,167 @@ def test_planner_rejects_branch_ops_that_land_in_different_stages() -> None:
         r"\(\[split0.a\] a in 'u\+', \[split0.b\] b in 'x\+'\)",
     ):
         Planner().make_plan(graph)
+
+
+def _same(payload: Any) -> Any:
+    return payload
+
+
+class _PassthroughOp(BaseOp):
+    """A record-local op whose accumulator passes each push on as one batch."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True)
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[Any]:
+        return PassthroughAccumulator[Any]()
+
+    def process_many(self, elems: list[Any]) -> list[Any]:
+        return list(elems)
+
+
+def _fetch_branches(
+    fetch: FetchOp, branches: dict[str, BaseOp | None]
+) -> tuple[Graph, Stage]:
+    """Plan fetch, then a branch point with ``branches``, then one op."""
+    graph = Graph()
+    _, merge = branch_point(graph, graph.add("fetch", fetch), branches)
+    graph.add("j", DelayById(), merge)
+    (stage,) = Planner().make_plan(graph).stages
+    return graph, stage
+
+
+def _batch_sizes(stage: Stage) -> dict[str, int]:
+    return {stage.nodes[i].name: size for i, size in stage.batch_sizes.items()}
+
+
+def test_planner_sizes_fetch_batches_for_its_branch_ops() -> None:
+    # Two branch ops of 64: fetch batches 128, so each gets about 64 from each
+    # fetch batch, and each runs its slice whole.
+    graph, stage = _fetch_branches(
+        FetchOp(), {"text": MapTransform(_same), "chat": MapTransform(_same)}
+    )
+
+    assert _batch_sizes(stage) == {"fetch": 128, "text": 128, "chat": 128}
+    assert _ops(Planner().make_plan(graph).explain).startswith(
+        str(
+            [
+                "fetch@p4 max_batch=128",
+                "split0(text, chat)",
+                "[split0.text] text@p4 max_batch=128",
+                "[split0.chat] chat@p4 max_batch=128",
+            ]
+        )[:-1]
+    )
+
+
+def test_planner_grows_a_branch_op_batch_to_at_most_twice_its_own() -> None:
+    _, stage = _fetch_branches(
+        FetchOp(),
+        {
+            "text": MapTransform(_same, max_batch=64),
+            "chat": MapTransform(_same, max_batch=16),
+        },
+    )
+
+    # Fetch batches 80; chat runs up to 32 records, text up to fetch's 80.
+    assert _batch_sizes(stage) == {"fetch": 80, "text": 80, "chat": 32}
+
+
+def test_planner_counts_no_batch_for_a_passthrough_branch() -> None:
+    _, stage = _fetch_branches(
+        FetchOp(), {"text": MapTransform(_same, max_batch=96), "chat": None}
+    )
+
+    # A slice holds at most one fetch batch of 96, so text keeps its own size.
+    assert _batch_sizes(stage) == {"fetch": 96}
+
+
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        # The user set fetch's max_batch, even to the default.
+        FetchOp(max_batch=64),
+        # Fetch already batches as much as the branch ops together.
+        FetchOp(max_batch=256),
+    ],
+)
+def test_planner_keeps_a_fetch_batch_size_the_user_set(fetch: FetchOp) -> None:
+    _, stage = _fetch_branches(
+        fetch, {"text": MapTransform(_same), "chat": MapTransform(_same)}
+    )
+
+    assert stage.batch_sizes == {}
+
+
+@pytest.mark.parametrize(
+    "branches",
+    [
+        # Together they batch no more than fetch's 64.
+        {
+            "text": MapTransform(_same, max_batch=32),
+            "chat": MapTransform(_same, max_batch=32),
+        },
+        # A branch op that batches with another accumulator.
+        {"text": MapTransform(_same), "chat": _PassthroughOp()},
+        {"text": None, "chat": None},
+    ],
+    ids=["small", "passthrough-accumulator", "all-passthrough"],
+)
+def test_planner_keeps_fetch_batches_when_branch_ops_ask_no_more(
+    branches: dict[str, BaseOp | None],
+) -> None:
+    _, stage = _fetch_branches(FetchOp(), branches)
+
+    assert stage.batch_sizes == {}
+
+
+def test_planner_sizes_no_batches_after_an_op_other_than_fetch() -> None:
+    graph = Graph()
+    _, merge = branch_point(
+        graph,
+        graph.add("u", MapTransform(_same)),
+        {"text": MapTransform(_same), "chat": MapTransform(_same)},
+    )
+    graph.add("j", DelayById(), merge)
+
+    (stage,) = Planner().make_plan(graph).stages
+
+    assert stage.batch_sizes == {}
+
+
+def test_planner_sizes_fetch_in_its_own_stage_and_branch_ops_in_theirs() -> None:
+    graph = Graph()
+    _, merge = branch_point(
+        graph,
+        graph.add("fetch", FetchOp(), placement="local"),
+        {"text": MapTransform(_same), "chat": MapTransform(_same)},
+        placements={"text": "remote"},
+    )
+    graph.add("j", DelayById(), merge)
+
+    fetch_stage, branch_stage = Planner().make_plan(graph).stages
+
+    assert _batch_sizes(fetch_stage) == {"fetch": 128}
+    assert _batch_sizes(branch_stage) == {"text": 128, "chat": 128}
+
+
+def test_planner_batch_sizes_leave_the_plan_id_as_it_was() -> None:
+    def plan(fetch: FetchOp) -> Plan:
+        graph = Graph()
+        _, merge = branch_point(
+            graph,
+            graph.add("fetch", fetch),
+            {"text": MapTransform(_same), "chat": MapTransform(_same)},
+        )
+        graph.add("j", DelayById(), merge)
+        return Planner().make_plan(graph)
+
+    sized, kept = plan(FetchOp()), plan(FetchOp(max_batch=64))
+
+    # Checkpoints carry the plan id, so a run with the sized batches restores
+    # one saved without them, and the other way round.
+    assert sized.stages[0].batch_sizes and not kept.stages[0].batch_sizes
+    assert sized.plan_id == kept.plan_id

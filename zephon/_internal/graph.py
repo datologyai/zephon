@@ -125,6 +125,10 @@ class Stage:
     splits whose input, U, runs in this stage: U's workers call the split's
     router on each record U outputs, so no pump thread reads a payload to
     route it.
+
+    ``batch_sizes`` maps an op's index in ``nodes`` to the batch size the
+    planner chose for it, which replaces its ``CountingAccumulator``'s own
+    ``max_batch`` (see ``Planner._size_branch_batches``).
     """
 
     name: str
@@ -135,6 +139,7 @@ class Stage:
     splits: list[Split] = field(default_factory=list)
     merges: list[Merge] = field(default_factory=list)
     routes: list[Split] = field(default_factory=list)
+    batch_sizes: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
