@@ -20,37 +20,8 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.requires_ray,
-    pytest.mark.usefixtures("_ray_cluster"),
-]
-
-
-@pytest.fixture(scope="session")
-def _ray_cluster():
-    """Spin up a small Ray cluster for the session.
-
-    Mirrors the ``ray_init`` fixture in tests/zephon/runners/conftest.py;
-    duplicated here so this file can sit under tests/integration/ without
-    pulling in the unit-test conftest.
-    """
-    ray = pytest.importorskip("ray")
-
-    # Disable ray's runtime env hook for uv run
-    from ray._private import ray_constants
-
-    ray_constants.RAY_ENABLE_UV_RUN_RUNTIME_ENV = False
-    if not ray.is_initialized():
-        ray.init(
-            ignore_reinit_error=True,
-            num_cpus=2,
-            object_store_memory=512_000_000,
-            include_dashboard=False,
-        )
-    yield
-    if ray.is_initialized():
-        ray.shutdown()
+# tests/conftest.py starts Ray for every test marked requires_ray.
+pytestmark = [pytest.mark.integration, pytest.mark.requires_ray]
 
 
 def _make_jsonl_dataset(tmp_path: Path, num_samples: int):

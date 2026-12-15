@@ -591,7 +591,11 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
 
     # -- Optional hooks -------------------------------------------------
     def _before_run(self, context: ConcurrentRunContext) -> None:
-        """Hook invoked right after the context is created but before pumps start."""
+        """Hook invoked right after the context is created but before pumps start.
+
+        It must not replace an op's ``input_queue``: a merge has already taken
+        J's queue by the time this runs.
+        """
 
     def _after_run(self, context: ConcurrentRunContext) -> None:
         """Hook invoked once the iterator exits and pumps are joined."""
@@ -1214,7 +1218,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         try:
             self._start_branch_points(context)
             self._before_run(context)
-            # After _before_run, which may give an op new queues.
+            # An op keeps one input queue for every run, and a merge set up
+            # above already holds J's: start_run empties a queue, never
+            # replaces it.
             for state in self.ops:
                 state.start_run()
             self._start_operator_threads(context)
