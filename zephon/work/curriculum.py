@@ -472,8 +472,19 @@ class _Curriculum:
 
 
 def _parse_position(position: Any, *, owner: str, unit: str) -> int:
-    if isinstance(position, bool) or not isinstance(position, int):
+    if (
+        unit == "token"
+        and isinstance(position, numbers.Real)
+        and not isinstance(position, (bool, numbers.Integral))
+    ):
+        # Token positions are usually sums of estimates; the clock counts
+        # whole tokens.
+        if not math.isfinite(position):
+            raise ValueError(f"{owner} token positions must be finite, got {position}")
+        position = round(position)
+    if isinstance(position, bool) or not isinstance(position, numbers.Integral):
         raise TypeError(f"{owner} {unit} positions must be integers, got {position!r}")
+    position = int(position)
     if position < 0:
         raise ValueError(
             f"{owner} {unit} positions must be non-negative, got {position}"

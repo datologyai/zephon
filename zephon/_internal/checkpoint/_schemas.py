@@ -856,7 +856,10 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
     ``StaticMixtureWorkSource``. Like the other configuration fields it is
     stored verbatim; a restore rejects a work source built differently.
     ``schedule_state`` is the schedule's progress, for schedules positioned in
-    estimated tokens; the work source validates it.
+    estimated tokens; the work source validates it. ``leftover_policy`` is the
+    scheduled source's handling of redistributing records left at weight 0,
+    and ``order`` whether it reads in schedule order or shuffled; checkpoints
+    written before they existed default to ``"error"`` and ``"schedule"``.
     """
 
     schedule: dict[str, Any] | None
@@ -864,6 +867,8 @@ class StaticMixtureStateV7(StaticMixtureStateV6):
     # v6 preserved survivor balances when the retiring dataset had zero debt.
     _legacy_retirement_rounding: bool
     version: int = 7
+    leftover_policy: str = "error"
+    order: str = "schedule"
 
 
 # ---------------------------------------------------------------------------

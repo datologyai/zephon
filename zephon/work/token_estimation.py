@@ -282,6 +282,7 @@ class PerShardTokenCost:
     ) -> None:
         self._cost_by_shard: dict[str, dict[int, float]] = {}
         self._mean_cost: dict[str, float] = {}
+        self._total_cost: dict[str, float] = {}
         missing: list[str] = []
         for name, dataset in datasets.items():
             ratio = ratios[name].tokens_per_byte
@@ -290,12 +291,22 @@ class PerShardTokenCost:
                 missing.append(name)
                 self._cost_by_shard[name] = {}
                 self._mean_cost[name] = max(1.0, ratio)
-                continue
-            self._cost_by_shard[name] = {
-                shard_id: max(1.0, avg * ratio)
-                for shard_id, avg in source.shard_avg_bytes.items()
-            }
-            self._mean_cost[name] = max(1.0, source.mean_bytes * ratio)
+            else:
+                self._cost_by_shard[name] = {
+                    shard_id: max(1.0, avg * ratio)
+                    for shard_id, avg in source.shard_avg_bytes.items()
+                }
+                self._mean_cost[name] = max(1.0, source.mean_bytes * ratio)
+            # Summed the way cost() charges each record, so a full read of the
+            # dataset advances a token clock by exactly this much.
+            by_shard = self._cost_by_shard[name]
+            mean = self._mean_cost[name]
+            self._total_cost[name] = sum(
+                rows * by_shard.get(shard_id, mean)
+                for shard_id, rows in zip(
+                    dataset.ids().tolist(), dataset.counts().tolist()
+                )
+            )
         if missing:
             warnings.warn(
                 f"[zephon] token-aware mixture: no byte metadata for datasets "
@@ -316,6 +327,10 @@ class PerShardTokenCost:
     def mean_cost(self, name: str) -> float:
         """Mean estimated tokens/sample for the dataset (>= 1)."""
         return self._mean_cost[name]
+
+    def total_cost(self, name: str) -> float:
+        """Estimated delivered tokens of every record in the dataset."""
+        return self._total_cost[name]
 
 
 # ---------------------------------------------------------------------------

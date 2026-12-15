@@ -282,6 +282,8 @@ class Engine:
         self._preserves_cursor_order = bool(plan.preserves_cursor_order)
         self._opts = opts
         self._mp_context = self._resolve_mp_context(self._opts.mp_context)
+        # Read before _build_world fills in the default.
+        canonical_replicas_set = self._opts.canonical_replicas is not None
         # Option-only checks run before disk preflight and catalog builds.
         self._world = self._build_world()
         if self._opts.global_batch_size is not None:
@@ -344,6 +346,7 @@ class Engine:
         )
         work._bind_execution_layout(
             canonical_replicas=self._world.canonical_replicas,
+            canonical_replicas_set=canonical_replicas_set,
             global_batch_size=self._opts.global_batch_size,
         )
         self.inflight_chunks_per_lane: dict[LaneId, dict[ChunkId, Any]] = defaultdict(

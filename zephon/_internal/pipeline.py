@@ -185,7 +185,7 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
         self._pending_ckpt = sd.get("engine")
 
 
-_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
+_StartupEntry = Literal["iteration", "checkpoint", "torch_dataset", "estimate"]
 
 
 class Pipeline(_RecordOps):
@@ -1271,11 +1271,18 @@ class Pipeline(_RecordOps):
         if mp.current_process().daemon:
             return
         opts = self._options
-        mtp_forks = launch_mtp and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        # Estimating tokens only primes: it launches neither MTP nor an engine.
+        sizing = entry == "estimate"
+        mtp_forks = (
+            launch_mtp
+            and not sizing
+            and uses_fork(opts.mtp_mp_context or opts.mp_context)
+        )
         fork_workers = uses_fork(opts.mp_context)
         # A fresh checkpoint builds an engine here even when iteration will launch MTP.
         engine_uses_fork = (
             fork_workers
+            and not sizing
             and (entry == "checkpoint" or not launch_mtp)
             and self._compile().uses_process_runner
         )
@@ -1330,6 +1337,49 @@ class Pipeline(_RecordOps):
             ),
             mp_context=self._options.mp_context,
         )
+
+    def estimated_tokens(self) -> dict[str, float]:
+        """Estimated tokens each dataset of a token-aware mixture holds.
+
+        Primes the work source the way iteration would, calibrating through
+        this pipeline's tokenize op, and returns its
+        ``estimated_tokens()``: the counts a ``MixtureSchedule(unit="token")``
+        positions itself in. Use them to size curriculum phases to the data.
+        Priming is cached, so a pipeline built afterwards with the same
+        datasets, seed and tokenizer reuses the measurement.
+        """
+        estimate = getattr(self.ws, "estimated_tokens", None)
+        if estimate is None:
+            raise TypeError(
+                f"{type(self.ws).__name__} does not estimate tokens; use a "
+                "mixture work source with token_estimation"
+            )
+        self._prime_worksource(entry="estimate")
+        return estimate()
+
+    def planned_reads(self) -> dict[str, int]:
+        """Records a curriculum reads from each dataset over the whole run.
+
+        Primes the work source like :meth:`estimated_tokens` and returns its
+        ``planned_reads()`` for this pipeline's ``canonical_replicas``, which
+        must be set explicitly. Build the pipeline for a curriculum and for its
+        ``order="shuffled"`` control and compare the two before training: equal
+        counts mean both read the same records.
+        """
+        plan = getattr(self.ws, "planned_reads", None)
+        if plan is None:
+            raise TypeError(
+                f"{type(self.ws).__name__} does not plan its reads; use a "
+                "ScheduledMixtureWorkSource"
+            )
+        replicas = self._options.canonical_replicas
+        if replicas is None:
+            raise ValueError(
+                "What a schedule reads depends on canonical_replicas; set "
+                "Pipeline.options(canonical_replicas=...) to the value you train with"
+            )
+        self._prime_worksource(entry="estimate")
+        return plan(replicas)
 
     def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
         self._validate_pin_memory_options()

@@ -13,6 +13,7 @@ from collections import Counter
 from decimal import Decimal
 from typing import Any, Literal, cast
 
+import numpy as np
 import pytest
 
 from zephon.io import Dataset, InMemoryShard
@@ -539,8 +540,7 @@ def test_redistributing_dataset_held_at_zero_with_records_left_raises() -> None:
         chunk_size=10,
         exhausted_policy="redistribute",
     ).clone_for_lane(0, 1)
-    work.next_chunk()
-    work.next_chunk()
+    # Planned before the first chunk, so it fails before reading any data.
     with pytest.raises(ValueError, match=r"\['beta'\] at weight 0 with records left"):
         work.next_chunk()
 
@@ -555,7 +555,6 @@ def test_source_raises_when_only_zero_weight_redistributing_data_is_left() -> No
         chunk_size=10,
         exhausted_policy="redistribute",
     ).clone_for_lane(0, 1)
-    assert [_counts(work.next_chunk()) for _ in range(2)] == [{"alpha": 10}] * 2
     with pytest.raises(ValueError, match="every dataset with a positive weight"):
         work.next_chunk()
 
@@ -1819,6 +1818,18 @@ def test_curricula_reject_invalid_inputs(
         build(**kwargs)
 
 
+def test_token_positions_round_sums_of_estimates() -> None:
+    schedule = MixtureSchedule(
+        phases=[(0.0, {"a": 1, "b": 0}), (np.float64(1499.6), {"a": 0, "b": 1})],
+        unit="token",
+    )
+    assert schedule.weights_at(1499) == {"a": 1.0, "b": 0.0}
+    assert schedule.weights_at(1500) == {"a": 0.0, "b": 1.0}
+    for bad, error in ((math.nan, ValueError), (-2.0, ValueError), (True, TypeError)):
+        with pytest.raises(error):
+            MixtureSchedule(phases=[(0, {"a": 1}), (bad, {"a": 1})], unit="token")
+
+
 @pytest.mark.parametrize("build", _CURRICULA)
 def test_phase_mixtures_reuse_mixture_spec(build: Any) -> None:
     spec = build(phases=[(0, MixtureSpec({"a": 8, "b": 2}))])
@@ -2053,7 +2064,9 @@ def test_concurrent_bindings_publish_one_layout(
     def bind(global_batch_size: int) -> None:
         try:
             work._bind_execution_layout(
-                canonical_replicas=1, global_batch_size=global_batch_size
+                canonical_replicas=1,
+                canonical_replicas_set=True,
+                global_batch_size=global_batch_size,
             )
             outcomes[global_batch_size] = "bound"
         except RuntimeError:
@@ -2406,7 +2419,9 @@ def _prepare_like_the_engine(
         global_batch_size=global_batch_size,
     )
     work._bind_execution_layout(
-        canonical_replicas=canonical_replicas, global_batch_size=global_batch_size
+        canonical_replicas=canonical_replicas,
+        canonical_replicas_set=True,
+        global_batch_size=global_batch_size,
     )
 
 
@@ -2423,12 +2438,20 @@ def _plan_work(**kwargs: Any) -> ScheduledMixtureWorkSource:
 
 def test_compiled_step_plan_rejects_a_different_layout() -> None:
     work = _plan_work()
-    work._bind_execution_layout(canonical_replicas=2, global_batch_size=8)
-    work._bind_execution_layout(canonical_replicas=2, global_batch_size=8)
+    work._bind_execution_layout(
+        canonical_replicas_set=True, canonical_replicas=2, global_batch_size=8
+    )
+    work._bind_execution_layout(
+        canonical_replicas_set=True, canonical_replicas=2, global_batch_size=8
+    )
     with pytest.raises(RuntimeError, match="already compiled"):
-        work._bind_execution_layout(canonical_replicas=4, global_batch_size=8)
+        work._bind_execution_layout(
+            canonical_replicas_set=True, canonical_replicas=4, global_batch_size=8
+        )
     with pytest.raises(RuntimeError, match="already compiled"):
-        work._bind_execution_layout(canonical_replicas=2, global_batch_size=16)
+        work._bind_execution_layout(
+            canonical_replicas_set=True, canonical_replicas=2, global_batch_size=16
+        )
 
 
 def test_equal_checkpoint_configs_compile_to_identical_tables() -> None:
