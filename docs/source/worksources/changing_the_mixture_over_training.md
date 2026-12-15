@@ -236,7 +236,7 @@ starts = itertools.accumulate((estimate[name] for name in names[:-1]), initial=0
 pipeline = build(
     ScheduledMixtureWorkSource(
         datasets,
-        MixtureSchedule(phases=[(round(s), lead(n)) for s, n in zip(starts, names)], unit="token"),
+        MixtureSchedule(phases=[(s, lead(n)) for s, n in zip(starts, names)], unit="token"),
         exhausted_policy="redistribute",
         token_estimation=TokenEstimation(),
     )

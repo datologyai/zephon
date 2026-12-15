@@ -13,6 +13,7 @@ from collections import Counter
 from decimal import Decimal
 from typing import Any, Literal, cast
 
+import numpy as np
 import pytest
 
 from zephon.io import Dataset, InMemoryShard
@@ -1815,6 +1816,18 @@ def test_curricula_reject_invalid_inputs(
 ) -> None:
     with pytest.raises(error, match=message):
         build(**kwargs)
+
+
+def test_token_positions_round_sums_of_estimates() -> None:
+    schedule = MixtureSchedule(
+        phases=[(0.0, {"a": 1, "b": 0}), (np.float64(1499.6), {"a": 0, "b": 1})],
+        unit="token",
+    )
+    assert schedule.weights_at(1499) == {"a": 1.0, "b": 0.0}
+    assert schedule.weights_at(1500) == {"a": 0.0, "b": 1.0}
+    for bad, error in ((math.nan, ValueError), (-2.0, ValueError), (True, TypeError)):
+        with pytest.raises(error):
+            MixtureSchedule(phases=[(0, {"a": 1}), (bad, {"a": 1})], unit="token")
 
 
 @pytest.mark.parametrize("build", _CURRICULA)
