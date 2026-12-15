@@ -1,7 +1,7 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Branch tagging, the routing edge and the BranchAggregator, without a runner.
+"""Branch routing in U's worker, the routing edge and the BranchAggregator.
 
 Mirrors ``zephon/_internal/runners/branching.py``.
 """
@@ -23,12 +23,17 @@ from zephon._internal.graph import Graph
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.runners.branching import (
     BRANCH_TAG,
+    CONTROL_CODE,
+    TOMBSTONE_CODE,
     BranchAggregator,
     GroupHeader,
     Input,
     Part,
     RoutedGroup,
     RoutingEdge,
+    count_outputs_or_raise,
+    output_counts,
+    split_branches,
     tag_branches,
 )
 from zephon.ops.children import pack_meta, spawn_child, tombstones_for_record
@@ -184,6 +189,105 @@ def test_tag_branches_rejects_batches() -> None:
         TypeError, match="split0 routes single records, got SampleBatch"
     ):
         tag_branches([SampleBatch(records=(_rec(1),))], ROUTER, "split0")
+
+
+# -- cutting in U's worker ---------------------------------------------------
+
+
+def test_split_branches_groups_each_run_by_branch_around_its_sentinels() -> None:
+    r1, r2, t3, r4, flush, r5, r6 = (
+        _rec(1),
+        _rec(2, "chat"),
+        _tombstone(3),
+        _rec(4),
+        _flush(),
+        _rec(5, "chat"),
+        _rec(6),
+    )
+
+    records, codes = split_branches([r1, r2, t3, r4, flush, r5, r6], ROUTER, "split0")
+
+    assert records == [r1, r4, r2, t3, flush, r6, r5]
+    assert all(a is b for a, b in zip(records, [r1, r4, r2, t3, flush, r6, r5]))
+    assert list(codes) == [0, 1, TOMBSTONE_CODE, 0, CONTROL_CODE, 1, 0]
+    assert all(BRANCH_TAG not in record.meta.tags for record in records)
+
+
+def test_split_branches_names_the_split_when_the_router_fails() -> None:
+    with pytest.raises(
+        RuntimeError, match="the router of split0 failed on record"
+    ) as info:
+        split_branches([_rec(1, "image")], ROUTER, "split0")
+
+    assert isinstance(info.value.__cause__, ValueError)
+
+
+def test_split_branches_rejects_batches() -> None:
+    with pytest.raises(
+        TypeError, match="split0 routes single records, got SampleBatch"
+    ):
+        split_branches([SampleBatch(records=(_rec(1),))], ROUTER, "split0")
+
+
+def _summary(groups: list[RoutedGroup]) -> list[Any]:
+    """What a runner sees of routed groups, by ids, whichever way they were cut."""
+    return [
+        (
+            group.header.k,
+            group.header.expected,
+            group.header.sentinel,
+            {name: _ids(piece.records) for name, piece in group.slices.items()},
+            [
+                (part.branch, part.index, part.count, _ids(part.records))
+                for part in group.parts
+            ],
+        )
+        for group in groups
+    ]
+
+
+def test_route_split_makes_the_groups_route_makes() -> None:
+    router = Router(by=_kind, branches=("text", "chat", "image"))
+    result = [
+        _rec(1),
+        _rec(2, "image"),
+        _tombstone(3),
+        _rec(4, "chat"),
+        _flush(),
+        _flush(),
+        _rec(5, "image"),
+        _rec(6),
+    ]
+    tagged = RoutingEdge("split0", router.branches, passthrough=("image",))
+    cut = RoutingEdge("split0", router.branches, passthrough=("image",))
+
+    expected = tagged.route(tag_branches(result, router, "split0"))
+    groups = cut.route_split(*split_branches(result, router, "split0"))
+
+    assert _summary(groups) == _summary(expected)
+    first, _, _, last = groups
+    assert first.header.entries == ()
+    assert list(cast(bytes, first.header.order)) == [0, 2, TOMBSTONE_CODE, 1]
+    assert first.header.tombstones == (result[2],)
+    assert [part.counts for part in first.parts] == [(1,)]
+    assert list(cast(bytes, last.header.order)) == [2, 0]
+    assert [part.counts for part in last.parts] == [(1,)]
+
+
+@pytest.mark.parametrize(
+    ("records", "codes", "message"),
+    [
+        ([_rec(1)], bytes([0, 0]), "sent route codes"),
+        ([_rec(1)], bytes([7]), "sent route codes"),
+        ([_rec(1), _rec(2)], bytes([0]), "cut 2 records but described 1"),
+    ],
+    ids=["too-few-records", "unknown-branch", "too-many-records"],
+)
+def test_route_split_rejects_codes_that_do_not_describe_the_records(
+    records: list[SampleRecord], codes: bytes, message: str
+) -> None:
+    with pytest.raises(RuntimeError, match=f"split0: U's worker {message}"):
+        RoutingEdge("split0", BRANCHES).route_split(records, codes)
 
 
 # -- routing edge ------------------------------------------------------------
@@ -457,6 +561,125 @@ def test_aggregator_forwards_a_group_without_parts_at_register() -> None:
     aggregator.register(GroupHeader(0, (tombstone,), ()))
 
     assert sink.batches == [[tombstone]]
+
+
+def test_aggregator_rebuilds_a_group_cut_in_the_worker_from_counts() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    r1, r2, r3, r4, r5, r6 = (
+        _rec(1),
+        _rec(2, "chat"),
+        _rec(3),
+        _tombstone(4),
+        _rec(5, "chat"),
+        _rec(6),
+    )
+    (group,) = RoutingEdge("split0", BRANCHES).route_split(
+        *split_branches([r1, r2, r3, r4, r5, r6], ROUTER, "split0")
+    )
+    # text splits r3 in two and drops r6 without a trace; chat drops r5.
+    t1, t3, t6 = group.slices["text"].records
+    c2, c5 = group.slices["chat"].records
+    dropped = SampleRecord(meta=c5.meta.with_tombstone(), payload={})
+
+    aggregator.register(group.header)
+    aggregator.put(Part(0, "chat", 0, 1, [c2, dropped], (1, 1)))
+    aggregator.put(Part(0, "text", 1, 2, [], (0,)))
+    assert sink.batches == []
+    aggregator.put(Part(0, "text", 0, 2, [t1, _child(t3, 0), _child(t3, 1)], (1, 2)))
+
+    assert _ids(sink.records) == [
+        (1, ()),
+        (2, ()),
+        (3, (0,)),
+        (3, (1,)),
+        (4, ()),
+        (5, ()),
+    ]
+    assert sink.records[4] is r4 and sink.records[5] is dropped
+
+
+def test_aggregator_takes_counts_on_a_tagged_group_and_matches_the_rest() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1), _rec(2, "chat"), _rec(3)])
+    first, third = group.slices["text"].records
+
+    aggregator.register(group.header)
+    aggregator.put(
+        Part(0, "text", 0, 1, [_child(first, 0), _child(first, 1), third], (2, 1))
+    )
+    aggregator.put(Part(0, "chat", 0, 1, group.slices["chat"].records))
+
+    assert _ids(sink.records) == [(1, (0,)), (1, (1,)), (2, ()), (3, ())]
+
+
+@pytest.mark.parametrize(
+    ("records", "counts", "message"),
+    [
+        (2, (1,), "returned 2 records for group 0 with counts for 1 of its 2"),
+        (2, (1, 2), "returned 2 records for group 0 with counts for 2 of its 2 "),
+        (2, None, "sent no counts for group 0, whose header names no cursors"),
+    ],
+    ids=["too-few-counts", "wrong-total", "no-counts"],
+)
+def test_aggregator_rejects_counts_that_do_not_fit(
+    records: int, counts: tuple[int, ...] | None, message: str
+) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, branches=("text",), producers=("split0", "text"))
+    router = Router(by=_kind, branches=("text",))
+    (group,) = RoutingEdge("split0", ("text",)).route_split(
+        *split_branches([_rec(1), _rec(2)], router, "split0")
+    )
+    aggregator.register(group.header)
+
+    with pytest.raises(RuntimeError, match=f"merge0: branch 'text' {message}"):
+        aggregator.put(
+            Part(0, "text", 0, 1, group.slices["text"].records[:records], counts)
+        )
+
+
+# -- counting a branch op's outputs ------------------------------------------
+
+
+def test_output_counts_counts_what_each_input_gave() -> None:
+    r1, r2, r3 = _rec(1), _rec(2), _rec(3)
+    dropped = SampleRecord(meta=r2.meta.with_tombstone(), payload={})
+
+    assert output_counts([r1, r2, r3], [r1, r2, r3]) == (1, 1, 1)
+    assert output_counts([r1, r2, r3], [_child(r1, 0), _child(r1, 1), dropped]) == (
+        2,
+        1,
+        0,
+    )
+    assert output_counts([r1, r2], []) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "outputs",
+    [
+        lambda a, b: [a, _rec(99)],
+        lambda a, b: [b, a],
+        lambda a, b: [_flush()],
+    ],
+    ids=["unknown-record", "reordered", "sentinel"],
+)
+def test_output_counts_gives_none_for_an_output_with_no_input(outputs: Any) -> None:
+    r1, r2 = _rec(1), _rec(2)
+
+    assert output_counts([r1, r2], outputs(r1, r2)) is None
+
+
+def test_count_outputs_or_raise_names_the_group_of_the_last_counted_input() -> None:
+    r1, r2 = _rec(1), _rec(2)
+    groups = [(3, 1), (4, 1)]
+
+    assert count_outputs_or_raise("merge0", "text", groups, [r1, r2], [r2]) == (0, 1)
+    with pytest.raises(RuntimeError, match="returned record .* in group 4,"):
+        count_outputs_or_raise("merge0", "text", groups, [r1, r2], [r1, r2, _rec(9)])
+    with pytest.raises(RuntimeError, match="returned record .* in group 3,"):
+        count_outputs_or_raise("merge0", "text", groups, [r1, r2], [_rec(9)])
 
 
 # -- aggregator: release order ---------------------------------------------
@@ -859,8 +1082,29 @@ def _expected_batches(
     return batches
 
 
+def _cut(
+    edge: RoutingEdge, result: list[SampleRecord], router: Router, in_worker: bool
+) -> list[RoutedGroup]:
+    if in_worker:
+        return edge.route_split(*split_branches(result, router, "split0"))
+    return edge.route(tag_branches(result, router, "split0"))
+
+
+def _piece(
+    k: int, name: str, index: int, count: int, inputs: list[SampleRecord], counted: bool
+) -> Part:
+    """What a branch op's pump deposits for one batch of a slice."""
+    outputs = _branch_op(inputs)
+    if not counted or _is_sentinel(inputs[0]):
+        return Part(k, name, index, count, outputs)
+    return Part(k, name, index, count, outputs, output_counts(inputs, outputs))
+
+
+@pytest.mark.parametrize("in_worker", [False, True], ids=["tagged", "cut-in-worker"])
 @pytest.mark.parametrize("deterministic", [True, False])
-def test_many_pumps_never_duplicate_drop_or_reorder(deterministic: bool) -> None:
+def test_many_pumps_never_duplicate_drop_or_reorder(
+    deterministic: bool, in_worker: bool
+) -> None:
     rng = random.Random(7)
     router = Router(by=_kind, branches=("text", "chat", "image"))
     edge = RoutingEdge("split0", router.branches, passthrough=("image",))
@@ -904,7 +1148,7 @@ def test_many_pumps_never_duplicate_drop_or_reorder(deterministic: bool) -> None
                 bounds = [0, *cuts, size]
                 count = len(bounds) - 1
                 parts = [
-                    Part(piece.k, name, index, count, _branch_op(piece.records[lo:hi]))
+                    _piece(piece.k, name, index, count, piece.records[lo:hi], in_worker)
                     for index, (lo, hi) in enumerate(zip(bounds, bounds[1:]))
                 ]
                 if not deterministic:
@@ -919,7 +1163,7 @@ def test_many_pumps_never_duplicate_drop_or_reorder(deterministic: bool) -> None
     for pump in pumps:
         pump.start()
     for result in results:
-        for group in edge.route(tag_branches(result, router, "split0")):
+        for group in _cut(edge, result, router, in_worker):
             aggregator.register(group.header)
             for part in group.parts:
                 aggregator.put(part)
