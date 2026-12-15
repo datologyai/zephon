@@ -5,7 +5,7 @@
 
 The runner walks its stage along the graph's edges. A plain op feeds the next
 one. A branch point (a split, the ops of its branches and its merge) runs as
-one step: the routing edge cuts each result of the op before the branches (U)
+one step: the routing edge cuts the output of the op before the branches (U)
 into groups, each slice runs through its branch's ops, and the
 ``BranchAggregator`` rebuilds every group in input order for the op after the
 merge (J). When U runs in this stage, it tags each record with its branch
@@ -183,32 +183,16 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         *,
         force: bool,
     ) -> Microbatch:
+        ready = state.enqueue(inputs, force=force)
         outputs: Microbatch = []
-        for result in self._operator_results(state, inputs, force=force):
-            outputs.extend(result)
-        return outputs
-
-    def _operator_results(
-        self,
-        state: _InlineOperatorState,
-        inputs: Sequence[RunnerStreamIn],
-        *,
-        force: bool,
-    ) -> list[Microbatch]:
-        """Feed ``inputs`` to ``state``'s accumulator and run each batch it releases.
-
-        Returns:
-            Each batch's result, in release order; a sentinel batch is its own.
-        """
-        results: list[Microbatch] = []
-        for batch, wait_ns in state.enqueue(inputs, force=force):
+        for batch, wait_ns in ready:
             # Sentinel batches bypass process_many — they are control signals
             # that operators should never see (unless they created them).
             if batch and is_sentinel(batch[0]):
-                results.append(cast(Microbatch, batch))
+                outputs.extend(cast(Microbatch, batch))
             else:
-                results.append(self._process_batch(state, batch, wait_ns))
-        return results
+                outputs.extend(self._process_batch(state, batch, wait_ns))
+        return outputs
 
     def _process_batch(
         self,
@@ -265,65 +249,40 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         payloads: Sequence[RunnerStreamIn],
         *,
         force: bool,
-    ) -> list[Microbatch]:
-        """Run ``payloads`` through the stage's steps.
-
-        Each result of U stays apart, as on the concurrent runners: a branch
-        point routes each one as a group, here or, when U ends the stage, in a
-        later stage that gets it as its own microbatch. Joined, one call's
-        results can hold a lane's records on both sides of another lane's, and
-        a branch op that batches by lane returns them out of input order.
-        Every other step's results go on as one microbatch.
-
-        Returns:
-            The stage's output, as microbatches.
-        """
-        results: Sequence[Sequence[RunnerStreamIn]] = [list(payloads)]
+    ) -> Microbatch:
+        current: Sequence[RunnerStreamIn] = list(payloads)
         for step in self._steps:
             if isinstance(step, BranchStep):
-                rebuilt = self._run_branch_point(cast(_BranchPoint, step), results)
-                results = [rebuilt]
-                continue
-            inputs = (
-                results[0]
-                if len(results) == 1
-                else [item for result in results for item in result]
-            )
-            if step.route is not None:
-                results = self._operator_results(step, inputs, force=force)
+                current = self._run_branch_point(cast(_BranchPoint, step), current)
             else:
-                results = [self._apply_operator_state(step, inputs, force=force)]
-        return cast(list[Microbatch], results)
+                current = self._apply_operator_state(step, current, force=force)
+        return cast(Microbatch, current)
 
-    def _finalize_pipeline(self) -> list[Microbatch]:
+    def _finalize_pipeline(self) -> Microbatch:
         return self._process_pipeline((), force=True)
 
     def _run_branch_point(
-        self, point: _BranchPoint, results: Sequence[Sequence[RunnerStreamIn]]
+        self, point: _BranchPoint, inputs: Sequence[RunnerStreamIn]
     ) -> Microbatch:
-        """Route each result of U, run each slice through its branch, and rebuild.
+        """Route U's output, run each slice through its branch, and rebuild it.
 
-        Each result is cut into groups on its own. Each slice is flushed
-        through its branch's ops, so a group never waits for a later one. The
-        planner admits only branch ops whose output does not depend on how
-        their input is cut into batches.
+        Each slice is flushed through its branch's ops, so a group never waits
+        for a later one. The planner admits only branch ops whose output does
+        not depend on how their input is cut into batches.
         """
         aggregator = point.aggregator
         try:
-            for result in results:
-                records = cast(Sequence[SampleRecord], result)
-                for group in point.edge.route(records):
-                    aggregator.register(group.header)
-                    for part in group.parts:
-                        aggregator.put(part)
-                    for branch, piece in group.slices.items():
-                        current: Sequence[RunnerStreamIn] = piece.records
-                        for state in point.chains[branch]:
-                            current = self._apply_operator_state(
-                                state, current, force=True
-                            )
-                        outputs = cast(list[SampleRecord], current)
-                        aggregator.put(Part(group.header.k, branch, 0, 1, outputs))
+            records = cast(Sequence[SampleRecord], inputs)
+            for group in point.edge.route(records):
+                aggregator.register(group.header)
+                for part in group.parts:
+                    aggregator.put(part)
+                for branch, piece in group.slices.items():
+                    current: Sequence[RunnerStreamIn] = piece.records
+                    for state in point.chains[branch]:
+                        current = self._apply_operator_state(state, current, force=True)
+                    outputs = cast(list[SampleRecord], current)
+                    aggregator.put(Part(group.header.k, branch, 0, 1, outputs))
         except BaseException:
             aggregator.abort()
             raise
@@ -375,14 +334,14 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
                         if self._closed:
                             break
                         outputs = self._process_pipeline(batch, force=False)
-                    for output in outputs:
-                        yield from self._emit_stage_output(output)
+                    if outputs:
+                        yield from self._emit_stage_output(outputs)
 
                 with self._executing_operators():
                     with shutdown_flush(enabled=stop_event.is_set()):
                         tail = [] if self._closed else self._finalize_pipeline()
-                for output in tail:
-                    yield from self._emit_stage_output(output)
+                if tail:
+                    yield from self._emit_stage_output(tail)
             finally:
                 stop_event.set()
                 self._cancel_upstream(upstream_holder.get("iter"))
