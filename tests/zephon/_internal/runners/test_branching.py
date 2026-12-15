@@ -49,11 +49,11 @@ ROUTER = Router(by=_kind, branches=BRANCHES)
 
 
 def _rec(
-    offset: int, kind: str = "text", *, lineage: tuple[int, ...] = ()
+    offset: int, kind: str = "text", *, lineage: tuple[int, ...] = (), lane: int = 0
 ) -> SampleRecord:
     meta = SampleMeta(
         sample_id=(0, 0, offset),
-        lane_id=0,
+        lane_id=lane,
         chunk_id=0,
         chunk_offset=offset,
         lineage=lineage,
@@ -61,8 +61,8 @@ def _rec(
     return SampleRecord(meta=meta, payload={"kind": kind, "id": offset})
 
 
-def _tombstone(offset: int) -> SampleRecord:
-    return SampleRecord(meta=_rec(offset).meta.with_tombstone(), payload={})
+def _tombstone(offset: int, *, lane: int = 0) -> SampleRecord:
+    return SampleRecord(meta=_rec(offset, lane=lane).meta.with_tombstone(), payload={})
 
 
 def _flush() -> SampleRecord:
@@ -246,6 +246,116 @@ def test_routing_edge_numbers_groups_and_gives_each_sentinel_its_own() -> None:
         "text": [flush],
         "chat": [flush],
     }
+
+
+def _cut(groups: list[RoutedGroup]) -> list[list[tuple[int, ...] | int]]:
+    """Each group's inputs: a data record's offset, or a tombstone's as a 1-tuple.
+
+    A sentinel group is an empty list.
+    """
+    return [
+        [
+            (entry.meta.chunk_offset,)
+            if isinstance(entry, SampleRecord)
+            else entry.cursor.chunk_offset
+            for entry in group.header.entries
+        ]
+        for group in groups
+    ]
+
+
+def test_routing_edge_cuts_a_group_where_the_lane_changes() -> None:
+    edge = RoutingEdge("split0", BRANCHES)
+    records = [
+        _rec(1),
+        _rec(2, "chat"),
+        _rec(3, lane=1),
+        _rec(4, "chat", lane=1),
+        _rec(5),
+    ]
+
+    groups = edge.route(tag_branches(records, ROUTER, "split0"))
+
+    assert [group.header.k for group in groups] == [0, 1, 2]
+    assert _cut(groups) == [[1, 2], [3, 4], [5]]
+    for group in groups:
+        lanes = {
+            record.meta.lane_id
+            for piece in group.slices.values()
+            for record in piece.records
+        }
+        assert len(lanes) == 1
+    assert [group.header.expected for group in groups] == [
+        BRANCHES,
+        BRANCHES,
+        ("text",),
+    ]
+
+
+def test_routing_edge_keeps_tombstones_in_the_group_they_fall_in() -> None:
+    # A tombstone goes to no branch op, so its lane neither cuts a group nor
+    # sets one: the leading lane-1 tombstone joins lane 0's group, and so does
+    # the one between lane 0's records. Only record 5 starts a new group.
+    edge = RoutingEdge("split0", BRANCHES)
+    records = [
+        _tombstone(0, lane=1),
+        _rec(1),
+        _tombstone(2, lane=1),
+        _rec(3, "chat"),
+        _tombstone(4),
+        _rec(5, lane=1),
+    ]
+
+    groups = edge.route(tag_branches(records, ROUTER, "split0"))
+
+    assert _cut(groups) == [[(0,), 1, (2,), 3, (4,)], [5]]
+
+
+def test_routing_edge_tombstones_alone_make_one_group() -> None:
+    edge = RoutingEdge("split0", BRANCHES)
+
+    groups = edge.route([_tombstone(0), _tombstone(1, lane=1)])
+
+    assert _cut(groups) == [[(0,), (1,)]]
+    assert groups[0].header.expected == ()
+
+
+def test_routing_edge_starts_a_lane_afresh_after_a_sentinel() -> None:
+    # Record 2 follows the flush on another lane than record 1: it starts a
+    # group, and no empty group comes between.
+    edge = RoutingEdge("split0", BRANCHES)
+    flush = _flush()
+    records = [_rec(1), flush, _rec(2, lane=1), _rec(3, "chat", lane=1), _rec(4)]
+
+    groups = edge.route(tag_branches(records, ROUTER, "split0"))
+
+    assert [group.header.k for group in groups] == [0, 1, 2, 3]
+    assert [group.header.sentinel for group in groups] == [None, flush, None, None]
+    assert _cut(groups) == [[1], [], [2, 3], [4]]
+
+
+def _by_lane(records: list[SampleRecord]) -> list[SampleRecord]:
+    """What a forced flush of a lane-keyed accumulator gives: lane by lane."""
+    lanes: dict[int, list[SampleRecord]] = {}
+    for record in records:
+        lanes.setdefault(record.meta.lane_id, []).append(record)
+    return [record for lane in lanes.values() for record in lane]
+
+
+def test_aggregator_rebuilds_groups_a_lane_batching_op_returned() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    edge = RoutingEdge("split0", BRANCHES)
+    records = [_rec(0), _rec(1, lane=1), _rec(2), _rec(3, "chat", lane=1)]
+    # As one slice, the text op would return record 2 before record 1.
+    assert _ids(_by_lane(records[:3])) == [(0, ()), (2, ()), (1, ())]
+
+    for group in edge.route(tag_branches(records, ROUTER, "split0")):
+        aggregator.register(group.header)
+        for branch, piece in group.slices.items():
+            aggregator.put(Part(piece.k, branch, 0, 1, _by_lane(piece.records)))
+
+    assert _ids(sink.records) == [(offset, ()) for offset in range(4)]
 
 
 def test_routing_edge_needs_a_branch_index_on_every_data_record() -> None:
