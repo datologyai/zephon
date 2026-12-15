@@ -231,9 +231,10 @@ class RuntimeOptions:
     # each runner decide: on for runners that ship payloads across process or
     # host boundaries (process, remote), off for in-process runners.
     measure_bytes: bool | None = None
-    #: Pin CPU tensors in each record's payload in the trainer's MTP prefetch
-    #: thread. Requires CUDA, MTP in a non-daemon process, and a positive or
-    #: automatic MTP prefetch depth. Select the rank's CUDA device before
+    #: Pin CPU tensors in record payloads or in the result of ``collate()`` on
+    #: the trainer's MTP prefetch thread. Requires CUDA, MTP in a non-daemon
+    #: process, and a positive or automatic MTP prefetch depth.
+    #: Select the rank's CUDA device before
     #: calling ``start()`` or beginning iteration, whichever comes first.
     #:
     #: Zephon traverses dicts, lists, tuples, named tuples, other built-in

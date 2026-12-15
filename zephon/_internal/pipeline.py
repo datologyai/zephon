@@ -4,27 +4,33 @@
 """User-facing pipeline wrapper that layers ergonomics atop core planning."""
 
 import importlib.util as _importlib_util
+import inspect
 import multiprocessing as mp
 import os
 import sys
 import warnings
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Concatenate,
     Generator,
+    Generic,
     Iterator,
     Literal,
     Optional,
     Protocol,
+    Self,
     TypeAlias,
-    TypeVar,
     Union,
     cast,
     overload,
 )
+
+from typing_extensions import TypeVar
 
 from zephon._internal import mtp
 from zephon._internal.branching import Router
@@ -38,6 +44,13 @@ from zephon._internal.functional_op import _is_user_op
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split
 from zephon._internal.io.catalog import set_catalog_dir
 from zephon._internal.io.stores.multi import prepare_cloud_catalogs_for_fork
+from zephon._internal.notify import (
+    _apply_notify_args,
+    _extract_notify_args,
+    _notify_item,
+    is_sentinel,
+    is_tombstone,
+)
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
@@ -81,11 +94,18 @@ from zephon.work.token_estimation import _PreTokenizeReplay, _UnreplayableOp
 _S = TypeVar("_S")
 
 _OpT = TypeVar("_OpT")
+_T = TypeVar("_T")
+_T_co = TypeVar("_T_co", covariant=True)
+_Item_co = TypeVar("_Item_co", bound=StreamItem, default=StreamItem, covariant=True)
+
+
+def _raw_item(item: StreamItem) -> StreamItem:
+    return item
 
 
 # ---------- Private protocol fallbacks (non-public => no D101) ----------
-class _IterableDatasetProto(Protocol):
-    def __iter__(self) -> Iterator[Any]: ...
+class _IterableDatasetProto(Protocol[_T_co]):
+    def __iter__(self) -> Iterator[_T_co]: ...
 
 
 class _DatasetProto(Protocol):
@@ -98,34 +118,39 @@ if TYPE_CHECKING:
     from torch.utils.data import Dataset as _TorchDataset
     from torch.utils.data import IterableDataset as _TorchIterableDataset
 
-    _TorchIterableDatasetType: TypeAlias = _TorchIterableDataset[Any]
+    _TorchIterableDatasetType: TypeAlias = _TorchIterableDataset[_T]
     _TorchDatasetType: TypeAlias = _TorchDataset[Any]
 
     from zephon.validation import ValidationReport
 else:
-    _TorchIterableDatasetType: TypeAlias = _IterableDatasetProto
+    _TorchIterableDatasetType: TypeAlias = _IterableDatasetProto[_T]
     _TorchDatasetType: TypeAlias = _DatasetProto
 
 # ---------- Runtime base (used for inheritance / isinstance) ----------
 if TYPE_CHECKING:
-    _RTIterableDatasetBase = _TorchIterableDataset[Any]
+    _RTIterableDatasetBase = _TorchIterableDataset
 else:
     try:
         from torch.utils.data import IterableDataset as _RTIterableDatasetBase
     except Exception:
-        _RTIterableDatasetBase = object
+
+        class _RTIterableDatasetBase(Generic[_T]):
+            pass
 
 
-class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
+class _TorchPipelineIterableDataset(_RTIterableDatasetBase[_T]):
     """Adapter that just yields from the Zephon Pipeline; no sharding here."""
 
-    def __init__(self, pipeline: "Pipeline", *, stateful: bool = False) -> None:
+    def __init__(
+        self, pipeline: "Pipeline", source: Iterable[_T], *, stateful: bool = False
+    ) -> None:
         self._pipeline = pipeline
+        self._source = source
         self._stateful = stateful
         # Only used when stateful=True.
         self._pending_ckpt: dict[str, Any] | None = None
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[_T]:
         # Defer engine construction & (if stateful) applying checkpoint until we’re in the worker.
         if self._stateful and self._pending_ckpt is not None:
             # restore() will internally _ensure() and apply the checkpoint.
@@ -138,7 +163,7 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
             )
 
         # Worker partitioning handled by Engine/WorkSource internally.
-        yield from self._pipeline
+        yield from self._source
 
     def state_dict(self) -> dict[str, Any]:
         if not self._stateful:
@@ -188,8 +213,13 @@ class _TorchPipelineIterableDataset(_RTIterableDatasetBase):
 _StartupEntry = Literal["iteration", "checkpoint", "torch_dataset"]
 
 
-class Pipeline(_RecordOps):
-    """Fluent builder that compiles user ops into an executable pipeline."""
+class Pipeline(_RecordOps, Generic[_Item_co]):
+    """Fluent builder that compiles user ops into an executable pipeline.
+
+    The item type describes visible outputs. Keep the return value of
+    ``batch()`` for a ``Pipeline[SampleBatch]``. Existing references to the
+    same builder retain the more general ``StreamItem`` type.
+    """
 
     def __init__(self, work_source: WorkSource) -> None:
         self.ws = work_source
@@ -197,7 +227,7 @@ class Pipeline(_RecordOps):
         self._plan: Plan | None = None
         self._runtime_spec: RuntimeSpec | None = None
         self._engine: Engine | None = None
-        self._sp: mtp.MTPPipeline | None = None
+        self._sp: mtp.MTPPipeline[Any] | None = None
         self._pending_restore: dict[str, Any] | None = None
         self._last_state: dict[str, Any] | None = None
         self._last_local_state: dict[str, Any] | None = None
@@ -233,7 +263,7 @@ class Pipeline(_RecordOps):
     @_mutates_graph
     def fetch_parallelism(
         self, parallelism: int | None, max_batch: int | None = None
-    ) -> "Pipeline":
+    ) -> Self:
         """Override the implicit FetchOp parallelism and batch size.
 
         Args:
@@ -255,7 +285,7 @@ class Pipeline(_RecordOps):
 
     def fetch(
         self, parallelism: int | None = None, max_batch: int | None = None
-    ) -> "Pipeline":
+    ) -> Self:
         """Configure fetch operator parallelism and batch size.
 
         Args:
@@ -271,7 +301,7 @@ class Pipeline(_RecordOps):
         parallelism: int | None = None,
         *,
         placement: str = "local",
-    ) -> "Pipeline":
+    ) -> Self:
         """Add a prefetch operator to warm the cache before fetching.
 
         The prefetch operator looks ahead in the sample stream and downloads
@@ -456,7 +486,7 @@ class Pipeline(_RecordOps):
         preserves_records: bool | None = None,
         placement: str = "auto",
         parallelism: Optional[int] = None,
-    ) -> "Pipeline":
+    ) -> "Pipeline[SampleBatch]":
         """Add a batch-level map transformation operator.
 
         Applies a user-provided transformation function to each ``SampleBatch``.
@@ -491,7 +521,7 @@ class Pipeline(_RecordOps):
             placement=placement,
             parallelism=parallelism,
         )
-        return self
+        return cast("Pipeline[SampleBatch]", self)
 
     @_mutates_graph
     def stateful_transform(
@@ -796,7 +826,7 @@ class Pipeline(_RecordOps):
     @_mutates_graph
     def materialize(
         self, placement: str = "auto", parallelism: Optional[int] = None
-    ) -> "Pipeline":
+    ) -> Self:
         self._attach(
             "materialize",
             Materialize(),
@@ -812,10 +842,48 @@ class Pipeline(_RecordOps):
         *,
         drop_last: bool = True,
         placement: str = "auto",
-    ) -> "Pipeline":
+    ) -> "Pipeline[SampleBatch]":
         op = Batch(microbatch_size, drop_last=drop_last)
         self._attach("batch", op, placement=placement, parallelism=None)
-        return self
+        return cast("Pipeline[SampleBatch]", self)
+
+    @overload
+    def collate(self, **kwargs: object) -> "CollatedPipeline[dict[str, Any]]": ...
+
+    @overload
+    def collate(
+        self, fn: Callable[Concatenate[SampleBatch, ...], _T], /, **kwargs: object
+    ) -> "CollatedPipeline[_T]": ...
+
+    def collate(
+        self,
+        fn: Callable[..., _T | dict[str, Any]] = SampleBatch.to_training,
+        /,
+        **kwargs: object,
+    ) -> "CollatedPipeline[_T | dict[str, Any]]":
+        """Yield one consumer value per batch, in stream order.
+
+        Call after batching and any batch transforms. By
+        default, keyword arguments go directly to SampleBatch.to_training().
+        Iterate the returned handle for converted values. The original pipeline
+        still yields raw items. Views share the graph, options and checkpoint state.
+        A custom callable receives the original SampleBatch and those keywords.
+        It must be deterministic for replay and leave the source records intact.
+
+        With MTP the engine process collates before transport, so the callable
+        must serialize with the pipeline and its CPU results must support IPC.
+        The consumer may retain returned storage, including tensor views. Leave
+        that storage untouched after returning. If you reuse a scratch buffer,
+        return a clone of the result.
+        Inline iteration calls it in the consumer. Prefetched batches can be
+        collated again after restore; keep external side effects out of fn.
+        Inline conversion raises the original exception. MTP reports the remote
+        traceback in a RuntimeError when iteration reaches the failing batch.
+
+        Example:
+            >>> pipeline.batch(8).collate(return_labels=True)
+        """
+        return CollatedPipeline(self, fn, **kwargs)
 
     def _resolve_pack_groups(
         self,
@@ -1075,7 +1143,7 @@ class Pipeline(_RecordOps):
         *,
         sink: MetricsSinkConfig | None = None,
         measure_bytes: bool | None = None,
-    ) -> "Pipeline":
+    ) -> Self:
         """Enable runtime metrics collection for the compiled pipeline.
 
         Args:
@@ -1120,7 +1188,7 @@ class Pipeline(_RecordOps):
         )
         return self
 
-    def options(self, **hints: Any) -> "Pipeline":
+    def options(self, **hints: Any) -> Self:
         # TODO(MaxiBoether): Support in addition to dict options just typed options using dataclasses.
         self._check_configurable()
         for old, new in (
@@ -1331,7 +1399,14 @@ class Pipeline(_RecordOps):
             mp_context=self._options.mp_context,
         )
 
-    def to_torch_dataset(self, stateful: bool = True) -> _TorchIterableDatasetType:
+    def to_torch_dataset(
+        self, stateful: bool = True
+    ) -> _TorchIterableDatasetType[_Item_co]:
+        return self._torch_dataset(self, stateful)
+
+    def _torch_dataset(
+        self, source: Iterable[_T], stateful: bool
+    ) -> _TorchIterableDatasetType[_T]:
         self._validate_pin_memory_options()
         if _importlib_util.find_spec("torch.utils.data") is None:
             raise RuntimeError("to_torch_dataset requires 'torch' to be installed.")
@@ -1339,7 +1414,7 @@ class Pipeline(_RecordOps):
         # coming: a resume discards these ratios, costing one wasted census
         # on cold nodes (warm nodes hit the prime cache).
         self._prime_worksource(entry="torch_dataset")
-        return _TorchPipelineIterableDataset(self, stateful=stateful)
+        return _TorchPipelineIterableDataset(self, source, stateful=stateful)
 
     def to_indexable_torch_dataset(self) -> _TorchDatasetType:
         self._validate_pin_memory_options(indexable=True)
@@ -1495,17 +1570,19 @@ class Pipeline(_RecordOps):
         next() delivers the first unconsumed item. Call close() if abandoning
         a started pipeline.
         """
-        if self._sp is not None:
-            return
-        self._validate_pin_memory_options()
-        if not self._options.mtp_mode or mp.current_process().daemon:
-            raise RuntimeError(
-                "Pipeline.start() requires mtp_mode=True in a non-daemon process."
-            )
-        self._run_auto_validation()
-        if self.ws.requires_token_priming:
-            self._validate_token_mixture_graph()
-        self._start_mtp()
+        self._start(_raw_item)
+
+    def _start(self, convert: Callable[[StreamItem], _T]) -> mtp.MTPPipeline[_T]:
+        if self._sp is None:
+            self._validate_pin_memory_options()
+            if not self._options.mtp_mode or mp.current_process().daemon:
+                raise RuntimeError(
+                    "Pipeline.start() requires mtp_mode=True in a non-daemon process."
+                )
+            self._run_auto_validation()
+            if self.ws.requires_token_priming:
+                self._validate_token_mixture_graph()
+        return self._start_mtp(convert)
 
     def _check_iterator_available(self) -> None:
         if self._iterating:
@@ -1514,7 +1591,12 @@ class Pipeline(_RecordOps):
                 "Close the existing iterator before starting a new one."
             )
 
-    def __iter__(self) -> Iterator[Any]:
+    def __iter__(self) -> Iterator[_Item_co]:
+        # Both delivery paths hide control records, including tombstones
+        # interleaved with the batches produced by batch() and map_batch().
+        return cast(Iterator[_Item_co], self._iterate(_raw_item))
+
+    def _iterate(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         self._check_iterator_available()
         # Validation runs eagerly so the failure surfaces at iter() time, not
         # after the first next().
@@ -1522,7 +1604,7 @@ class Pipeline(_RecordOps):
             self._validate_pin_memory_options()
             self._run_auto_validation()
             self._prime_worksource()
-        iterator = self._iter_body()
+        iterator = self._iter_body(convert)
         self._iterators.add(iterator)
         return iterator
 
@@ -1563,7 +1645,9 @@ class Pipeline(_RecordOps):
                 )
             sp.close()
 
-    def _iter_body(self) -> Generator[Any, None, None]:
+    def _iter_body(
+        self, convert: Callable[[StreamItem], _T]
+    ) -> Generator[_T, None, None]:
         # Two generators can be acquired before either one advances.
         self._check_iterator_available()
         try:
@@ -1580,11 +1664,11 @@ class Pipeline(_RecordOps):
                         RuntimeWarning,
                         stacklevel=2,
                     )
-                    yield from self._iter_inline()
+                    yield from self._iter_inline(convert)
                 else:
-                    yield from self._iter_mtp()
+                    yield from self._iter_mtp(convert)
             else:
-                yield from self._iter_inline()
+                yield from self._iter_inline(convert)
         finally:
             self._iterating = False
 
@@ -1611,7 +1695,7 @@ class Pipeline(_RecordOps):
             iterator = buffered_iterable(iterator, final_prefetch, on_stop=engine.close)
         return engine, iterator, use_monotone
 
-    def _iter_inline(self) -> Iterator[Any]:
+    def _iter_inline(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         """Run the engine in the current process."""
         # GC freezing affects the whole interpreter, so inline mode defaults off.
         # This also applies to daemon workers falling back from MTP.
@@ -1624,20 +1708,45 @@ class Pipeline(_RecordOps):
             self._mtp_started = False
             engine, iterator, _ = self._build_raw_iter(restore_ckpt=ckpt)
             try:
-                yield from self._yield_while_notifying(iterator)
+                yield from self._yield_while_notifying(iterator, convert)
+            except BaseException as error:
+                # The traceback can keep the suspended raw iterator alive. Close
+                # it now so a producer waiting on a full queue can shut down.
+                try:
+                    if close := getattr(iterator, "close", None):
+                        close()
+                except Exception as cleanup_error:
+                    # Prefetch can already have failed on a later batch.
+                    error.add_note(
+                        f"Closing the raw iterator also failed: {cleanup_error!r}"
+                    )
+                raise
             finally:
                 engine.close()
         finally:
             freezer.close()
 
-    def _start_mtp(self) -> mtp.MTPPipeline:
+    def _start_mtp(self, convert: Callable[[StreamItem], _T]) -> mtp.MTPPipeline[_T]:
         """Launch the child; leave its output and restore point unconsumed."""
+        if self._sp is not None:
+            if self._sp.convert == convert:
+                self._sp.checkpoint_only = False
+                return self._sp
+            if not self._sp.checkpoint_only:
+                raise RuntimeError(
+                    "MTP was started for a different output. Iterate the same pipeline "
+                    "or collated view you started, or close it before switching views."
+                )
+            # A checkpoint can start a restored rank before the caller chooses
+            # an output. No items were acknowledged; keep its completed round.
+            self._close_warmed_mtp()
         # Quiesce a checkpoint-only parent engine before launching. Its saved
         # position remains available if serialization or process creation fails.
         if self._engine is not None:
             self._engine.close()
         sp = mtp.MTPPipeline(
             self,
+            convert,
             buffer_size=resolve_mtp_buffer(self._options),
             buffer_bytes=self._options.mtp_buffer_bytes,
             transport=self._options.ipc_transport,
@@ -1653,9 +1762,9 @@ class Pipeline(_RecordOps):
         self._mtp_started = True
         return sp
 
-    def _iter_mtp(self) -> Iterator[Any]:
+    def _iter_mtp(self, convert: Callable[[StreamItem], _T]) -> Iterator[_T]:
         """Iterate the stream produced by the engine in the MTP child process."""
-        sp = self._sp if self._sp is not None else self._start_mtp()
+        sp = self._start_mtp(convert)
         self._pending_restore = None
         completed = False
         try:
@@ -1708,26 +1817,24 @@ class Pipeline(_RecordOps):
                 sp.close()
 
     def _yield_while_notifying(
-        self, source: Iterable[StreamItem]
-    ) -> Iterator[StreamItem]:
-        """Wrap an iterable that yields stream elements, notifying the engine.
-
-        Uses the shared ``_notify_item`` helper (also called by the subprocess
-        ACK path) so the bookkeeping logic is never duplicated.
-        """
-        from zephon._internal.notify import _notify_item, is_sentinel, is_tombstone
-
+        self, source: Iterable[StreamItem], convert: Callable[[StreamItem], _T]
+    ) -> Iterator[_T]:
+        """Yield converted values and checkpoint only successful deliveries."""
         engine = self._engine
         assert engine is not None
         assert self._plan is not None
         use_monotone = self._plan.preserves_cursor_order
         for item in source:
-            sentinel = is_sentinel(item)
-            # Only data and tombstones have real offsets; flush and EOD have dummy cursors.
-            if not sentinel or is_tombstone(item):
-                _notify_item(engine, item, use_monotone)
-            if not sentinel:
-                yield item
+            if is_sentinel(item):
+                # Only tombstones carry real offsets. Flush and EOD have dummy cursors.
+                if is_tombstone(item):
+                    _notify_item(engine, item, use_monotone)
+                continue
+            # Capture progress from the raw item and commit it once conversion succeeds.
+            notify = _extract_notify_args(item, use_monotone)
+            value = convert(item)
+            _apply_notify_args(engine, notify)
+            yield value
 
         # After drain, flush cursor-pinned chunks.  During iteration,
         # notify() pins the record_cursor's chunk to keep it in inflight
@@ -1849,12 +1956,19 @@ class Pipeline(_RecordOps):
             The complete checkpoint dictionary, or its encoded bytes. Encoding
             occurs after collection and any distributed aggregation.
         """
+        return self._checkpoint(_raw_item, as_bytes=as_bytes)
+
+    def _checkpoint(
+        self, convert: Callable[[StreamItem], object], *, as_bytes: bool
+    ) -> dict[str, Any] | bytes:
         from zephon._internal.checkpoint import encode_checkpoint
 
-        state = self._checkpoint_state()
+        state = self._checkpoint_state(convert)
         return encode_checkpoint(state) if as_bytes else state
 
-    def _checkpoint_state(self) -> dict[str, Any]:
+    def _checkpoint_state(
+        self, convert: Callable[[StreamItem], object]
+    ) -> dict[str, Any]:
         if self._pending_restore is not None and (
             self._sp is None or not self._iterating
         ):
@@ -1866,7 +1980,8 @@ class Pipeline(_RecordOps):
                 or mp.current_process().daemon
             ):
                 return dict(self._pending_restore)
-            self.start()
+            if self._sp is None:
+                self._start(convert).checkpoint_only = True
         if self._sp is not None:
             try:
                 return self._sp.checkpoint()
@@ -2038,6 +2153,82 @@ class Pipeline(_RecordOps):
         # pickled state (set by __getstate__).  _pending_restore is kept.
 
 
+class CollatedPipeline(Generic[_T_co]):
+    """Terminal view of a batched pipeline yielding the collator's return type.
+
+    Use ``pipeline`` to inspect the shared graph, metrics and queue statistics.
+    Only one iterator can run on that pipeline at a time.
+    """
+
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        fn: Callable[Concatenate[SampleBatch, ...], _T_co],
+        /,
+        **kwargs: object,
+    ) -> None:
+        if pipeline._find_op(Batch) is None:
+            raise ValueError("collate() requires a preceding batch() operator")
+        # Catch misspelled keywords before starting workers. Some extension
+        # callables do not expose a signature and validate their own arguments.
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            pass
+        else:
+            signature.bind(object(), **kwargs)
+        self.pipeline: Pipeline = pipeline
+        self._collator = partial(fn, **kwargs)
+
+    def _convert(self, item: StreamItem) -> _T_co:
+        if not isinstance(item, SampleBatch):
+            raise TypeError(
+                "collate() requires the pipeline to emit SampleBatch objects"
+            )
+        return self._collator(item)
+
+    def start(self) -> None:
+        """Start MTP prefetch for this collated view. Iterate this view to consume it."""
+        self.pipeline._start(self._convert)
+
+    def __iter__(self) -> Iterator[_T_co]:
+        return self.pipeline._iterate(self._convert)
+
+    def options(self, **hints: Any) -> "CollatedPipeline[_T_co]":
+        """Configure the underlying pipeline and keep iterating collated values."""
+        self.pipeline.options(**hints)
+        return self
+
+    def to_torch_dataset(
+        self, stateful: bool = True
+    ) -> _TorchIterableDatasetType[_T_co]:
+        """Expose collated values through the pipeline's Torch dataset adapter.
+
+        With spawned DataLoader workers, the callable and bound arguments
+        must support standard Python pickling. Use a module-level function
+        or a picklable callable instance. Zephon's own MTP uses cloudpickle.
+        """
+        return self.pipeline._torch_dataset(self, stateful)
+
+    @overload
+    def checkpoint(self, *, as_bytes: Literal[False] = False) -> dict[str, Any]: ...
+
+    @overload
+    def checkpoint(self, *, as_bytes: Literal[True]) -> bytes: ...
+
+    def checkpoint(self, *, as_bytes: bool = False) -> dict[str, Any] | bytes:
+        """Capture the underlying pipeline's delivered progress."""
+        return self.pipeline._checkpoint(self._convert, as_bytes=as_bytes)
+
+    def restore(self, ckpt: dict[str, Any] | bytes) -> None:
+        """Restore the underlying pipeline's progress before the next iteration."""
+        self.pipeline.restore(ckpt)
+
+    def close(self) -> None:
+        """Close the underlying pipeline's active iterator and runtime."""
+        self.pipeline.close()
+
+
 _mtp_pipelines: weakref.WeakSet[Pipeline] = weakref.WeakSet()
 
 
@@ -2058,4 +2249,4 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_detach_mtp_after_fork)
 
 
-__all__ = ["Pipeline"]
+__all__ = ["CollatedPipeline", "Pipeline"]

@@ -157,6 +157,8 @@ def buffered_iterable(
                 while not stop_event.is_set():
                     try:
                         q.put(item, timeout=1)
+                        if stop_event.is_set():
+                            return
                         break
                     except queue.Full:
                         if stop_event.is_set():
@@ -164,7 +166,9 @@ def buffered_iterable(
         except BaseException as err:  # noqa: BLE001
             exc_holder.append(err)
         finally:
-            while True:
+            # An early close drains the queue and wakes a blocked put. There
+            # is no consumer left to make room for a terminal marker.
+            while not stop_event.is_set():
                 try:
                     q.put(sentinel, timeout=1)
                     break

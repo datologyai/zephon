@@ -146,3 +146,11 @@ def pin_item(item: StreamItem) -> None:
     pin = _PayloadPinner().pin
     for record in item.records if isinstance(item, SampleBatch) else (item,):
         record.payload = pin(record.payload)
+
+
+def pin_output(value: object) -> object:
+    """Pin record payloads in place or return the pinned result of a collator."""
+    if isinstance(value, StreamItem):
+        pin_item(value)
+        return value
+    return _PayloadPinner().pin(value)

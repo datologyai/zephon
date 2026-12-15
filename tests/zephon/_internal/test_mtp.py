@@ -35,6 +35,7 @@ from zephon._internal.mtp import (
     _StopSentinel,
 )
 from zephon._internal.notify import _ContributorNotify, _MonotoneNotify
+from zephon._internal.pipeline import _raw_item
 from zephon._internal.runners.queue import NamedQueue, QueueFeederError
 from zephon.types import (
     ContributorRef,
@@ -477,13 +478,14 @@ def test_mtp_preserves_pin_failure_if_later_payload_fails_to_decode(
 ) -> None:
     pipe = _mk_pipe()
     sp = object.__new__(MTPPipeline)
+    sp.convert = _raw_item
     sp._closed = sp._exhausted = sp._last_state_is_local = False
     sp._last_state = None
     sp._main_conn = mock.Mock(**{"poll.return_value": False})
     sp._process = mock.Mock(**{"is_alive.return_value": True})
     sp._prefetch = mock.Mock()
     sp._prefetch.get.side_effect = [
-        mtp._ErrorSentinel("first pin failure", from_worker=False),
+        mtp._ErrorSentinel("first pin failure", source="prefetch"),
         ValueError("later unpickle failure"),
     ]
     close = mock.Mock()
@@ -533,9 +535,9 @@ def test_close_with_buffered_pin_error_keeps_draining() -> None:
     sp._process = mock.Mock(**{"is_alive.return_value": True})
     sp._prefetch = mock.Mock()
     sp._prefetch.get.side_effect = [
-        mtp._ErrorSentinel("pin error", from_worker=False),
+        mtp._ErrorSentinel("pin error", source="prefetch"),
         (SampleRecord(SampleMeta((0, 0, 0), 0, 0), 1), 1),
-        _StopSentinel(),
+        _StopSentinel(2),
     ]
     sp._main_conn = mock.Mock()
     sp._main_conn.poll.side_effect = lambda timeout: sp._prefetch.get.call_count == 3
@@ -706,7 +708,7 @@ class TestCaptureFinalStateErrors:
         sp._closed = False
         prior_state = sp._last_state = {"prior": True}
         sp._process = mock.Mock(**{"is_alive.return_value": True})
-        sp._prefetch = mock.Mock(**{"get.return_value": _StopSentinel()})
+        sp._prefetch = mock.Mock(**{"get.return_value": _StopSentinel(0)})
         sp._main_conn = mock.Mock()
         sp._main_conn.poll.side_effect = [False, True] if drain_sentinel else [True]
         sp._main_conn.recv.side_effect = error("child exited")
@@ -797,7 +799,7 @@ class TestPrefetcher:
         try:
             for k in range(6):
                 q.put((f"item-{k}", k))
-            q.put(_StopSentinel())
+            q.put(_StopSentinel(6))
             p = _Prefetcher(q, capacity=3)
             got = [p.get(timeout=5.0) for _ in range(6)]
             assert got == [(f"item-{k}", k) for k in range(6)]
@@ -1421,7 +1423,7 @@ def test_mtp_resolves_context_and_passes_gc_policy(
     monkeypatch.setattr(mtp.threading, "Thread", mock.Mock())
     monkeypatch.setattr(cloudpickle, "dumps", lambda _pipeline: b"pipeline")
     pipeline = _mk_pipe(gc_freeze=option, mp_context=worker_ctx, mtp_mp_context=mtp_ctx)
-    MTPPipeline(pipeline)
+    MTPPipeline(pipeline, _raw_item)
     resolve.assert_called_once_with(expected)
     assert pipeline._options.mp_context == worker_ctx
     assert ctx.Process.call_args.kwargs["kwargs"] == {
@@ -1471,11 +1473,11 @@ def test_mtp_gc_freeze_boundary_and_cleanup(
             raise RuntimeError("build")
         return engine, iterate(), True
 
-    def deserialize(_data: bytes) -> mock.Mock:
+    def deserialize(_data: bytes) -> tuple[mock.Mock, mock.Mock]:
         events.append("deserialize")
         if failure == "deserialize":
             raise RuntimeError("deserialize")
-        return mock.Mock(_build_raw_iter=build)
+        return mock.Mock(_build_raw_iter=build), mock.Mock()
 
     monkeypatch.setattr(cloudpickle, "loads", deserialize)
     output = mock.Mock()
@@ -1506,9 +1508,12 @@ def test_mtp_rejected_start_closes_ipc(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mtp, "protect_fork", calls.guard)
     pipeline = _mk_pipe()
     with pytest.raises(RuntimeError, match="unsafe fork"):
-        MTPPipeline(pipeline)
+        MTPPipeline(pipeline, _raw_item)
     ctx.Process.return_value.start.assert_not_called()
-    assert calls.mock_calls == [mock.call.serialize(pipeline), mock.call.guard(ctx)]
+    assert calls.mock_calls == [
+        mock.call.serialize((pipeline, _raw_item)),
+        mock.call.guard(ctx),
+    ]
     for resource in (parent, child, queue):
         resource.close.assert_called_once_with()
 
@@ -1563,7 +1568,7 @@ def test_worker_primes_only_pending_token_ratios(
     pipe = mock.Mock()
     pipe.ws.requires_token_priming = needs_priming
     pipe._build_raw_iter.return_value = (mock.Mock(), iter(()), True)
-    monkeypatch.setattr(cloudpickle, "loads", lambda _: pipe)
+    monkeypatch.setattr(cloudpickle, "loads", lambda _: (pipe, _raw_item))
     monkeypatch.setattr(mtp.signal, "signal", mock.Mock())
     monkeypatch.setattr(mtp, "setup_faulthandler", mock.Mock())
     monkeypatch.setattr(mtp, "_wait_for_shutdown", mock.Mock())

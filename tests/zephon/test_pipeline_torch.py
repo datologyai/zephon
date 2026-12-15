@@ -77,6 +77,8 @@ def test_torch_adapters_check_pinning_before_work(
     monkeypatch.setattr(pipe, "_prime_worksource", lambda: pytest.fail("primed source"))
     with pytest.raises(ValueError, match="mtp_mode=True"):
         pipe.to_torch_dataset()
+    with pytest.raises(ValueError, match="mtp_mode=True"):
+        pipe.batch(2).collate().to_torch_dataset()
 
     pipe.options(mtp_mode=True)
     with pytest.raises(ValueError, match="iterable pipeline"):
