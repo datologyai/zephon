@@ -439,6 +439,9 @@ class RemoteStageRunner(ConcurrentStageRunner["_RayOperatorState"]):
             state.pending_refs.init(num_actors)
             state.dead_actors.clear()
             state._local_results.clear()
+            # Only _ack_result lowers inflight here, so a pump that raised
+            # left it counting refs that the last run's actors took away.
+            state.inflight.force_zero()
 
     def _after_run(self, context: ConcurrentRunContext) -> None:
         """Shutdown actor groups."""

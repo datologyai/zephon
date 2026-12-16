@@ -34,7 +34,7 @@ from zephon._internal.engine import Engine
 from zephon._internal.graph import Stage
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners.branching import BRANCH_TAG
-from zephon._internal.runners.concurrent import WorkerCrashed
+from zephon._internal.runners.concurrent import RunnerResult, WorkerCrashed
 from zephon.types import SampleRecord
 
 pytest.importorskip("ray")
@@ -287,32 +287,51 @@ def test_ray_runner_drops_open_groups_when_a_branch_op_fails(
     assert point.aggregator.open_groups == 0
 
 
-def _fail_on_zero_last(payload: dict[str, Any]) -> dict[str, Any]:
-    """Fail on record 0 once later records had time to finish."""
-    if payload["id"] == 0:
-        time.sleep(0.5)
-        raise ValueError("branch op failed on record 0")
-    return {**payload, "path": (*payload["path"], "text")}
+class _TouchWhenParked(dict[int, RunnerResult]):
+    """An op's pending results, which touch ``path`` when an actor's is parked."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self._path = path
+
+    def __setitem__(self, seq: int, result: RunnerResult) -> None:
+        super().__setitem__(seq, result)
+        if result.from_worker:
+            self._path.touch()
 
 
 def test_ray_runner_stops_its_pumps_when_a_batch_fails_ahead_of_finished_ones(
-    remote: MakeRemote, monkeypatch: pytest.MonkeyPatch
+    remote: MakeRemote, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # The branch op's later batches finish while its first one waits, then
     # fails. They wait in pending_results for a seq that never comes, and
     # this runner counts them in flight until they are forwarded, so the
     # op's pump must let them go once the run has failed, or it never stops.
+    parked = tmp_path / "parked"
+
+    def fail_on_zero_last(payload: dict[str, Any]) -> dict[str, Any]:
+        # The actors run on this machine and see the file the pump touches.
+        if payload["id"] == 0:
+            deadline = time.monotonic() + 30
+            while not parked.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            raise ValueError("branch op failed on record 0")
+        return {**payload, "path": (*payload["path"], "text")}
+
     stage = _branched_stage(
-        {"text": MapTransform(_fail_on_zero_last, max_batch=1), "chat": None},
+        {"text": MapTransform(fail_on_zero_last, max_batch=1), "chat": None},
         u=_mark("u", max_batch=1),
         parallelism=2,
     )
     runner = remote(stage)
     contexts = _remember_contexts(runner, monkeypatch)
+    (branch_op,) = [state for state in runner.ops if state.in_branch]
+    branch_op.pending_results = _TouchWhenParked(parked)
 
     with pytest.raises(WorkerCrashed, match="branch op failed on record 0"):
         list(runner.run(iter(_branch_recs(["text"] * 6))))
 
+    assert parked.exists(), "no later result was parked behind record 0"
     (context,) = contexts
     assert not any(pump.is_alive() for pump in context.pumps)
 
@@ -337,11 +356,12 @@ def test_ray_runner_runs_a_branched_stage_again_after_the_router_failed(
     assert _paths(out) == [(0, ("u", "text", "j")), (1, ("u", "j"))]
 
 
+@pytest.mark.timeout(60)
 def test_ray_runner_drops_open_groups_when_a_pump_raises(
     remote: MakeRemote,
 ) -> None:
     # The branch op's result is not record-local, so the merge raises on the
-    # op's pump, which then sends no stop.
+    # op's pump, which then sends no stop and never acks that result.
     runner = remote(
         _branched_stage({"text": _Stray(), "chat": None}, u=_mark("u", max_batch=1))
     )
@@ -351,6 +371,12 @@ def test_ray_runner_drops_open_groups_when_a_pump_raises(
 
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+    # The branch op still gets the next run's stop, and waits for nothing
+    # left over from the failed run before it passes the stop on.
+    out = list(runner.run(iter(_branch_recs(["chat", "chat"]))))
+
+    assert _paths(out) == [(0, ("u",)), (1, ("u",))]
 
 
 @pytest.mark.timeout(120)
