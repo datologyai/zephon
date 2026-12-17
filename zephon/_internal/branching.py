@@ -23,18 +23,7 @@ from zephon.ops.accumulators import CountingAccumulator, PassthroughAccumulator
 from zephon.types import SamplePayload
 
 if TYPE_CHECKING:
-    from zephon._internal.graph import Node, Stage
-
-# Runners that can execute a stage holding branch ops. Each runner joins this
-# set in the change that wires routing and the BranchAggregator into it.
-#
-# The gate is temporary: every built-in runner gets branch support, in the
-# rollout order inline and threads, then process, then remote (Ray). Until a
-# runner is wired it would run a branched stage as a chain and feed every
-# record through every branch op, so require_runner_support() refuses it.
-# TODO(branching): add each runner as its support lands; once all four are
-# in, delete SUPPORTED_RUNNERS and require_runner_support().
-SUPPORTED_RUNNERS: frozenset[str] = frozenset({"inline", "process", "threads"})
+    from zephon._internal.graph import Node
 
 _BATCHING_ONLY_ACCUMULATORS = (CountingAccumulator, PassthroughAccumulator)
 
@@ -134,23 +123,3 @@ def stateless_violation(node: "Node[Any]") -> str | None:
             "PassthroughAccumulator"
         )
     return None
-
-
-def require_runner_support(stage: "Stage", runner_type: str) -> None:
-    """Raise if ``stage`` has branch work that ``runner_type`` cannot run.
-
-    The planner places each split and merge in the stage that holds their
-    branch ops, which routes and rejoins them. It lists each split in
-    ``routes`` of the stage that holds U, whose workers run the router. When
-    U ends an earlier stage, both stages need the support. This gate goes away
-    once every runner is in ``SUPPORTED_RUNNERS``.
-    """
-    if runner_type in SUPPORTED_RUNNERS:
-        return
-    if not (stage.splits or stage.merges or stage.routes):
-        return
-    supported = ", ".join(sorted(SUPPORTED_RUNNERS)) or "none yet"
-    raise NotImplementedError(
-        f"stage {stage.name!r} uses Pipeline.branch(), which the "
-        f"{runner_type!r} runner cannot run yet (supported runners: {supported})"
-    )

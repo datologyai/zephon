@@ -156,7 +156,15 @@ def test_to_indexable_torch_dataset_with_indexable_pipeline(
     assert isinstance(_payload_dict(item0).get("input_ids"), list)
 
 
-@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
+@pytest.mark.parametrize(
+    "runner",
+    [
+        "inline",
+        "threads",
+        "process",
+        pytest.param("remote", marks=pytest.mark.requires_ray),
+    ],
+)
 def test_to_indexable_torch_dataset_takes_each_records_branch(
     monkeypatch: pytest.MonkeyPatch, runner: str
 ) -> None:

@@ -18,13 +18,16 @@ import ray
 from ray.exceptions import GetTimeoutError, RayError
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
-from zephon._internal.graph import Node
+from zephon._internal.branching import Router
+from zephon._internal.graph import Node, Split
 from zephon._internal.observability.size_estimator import metric_bytes
 from zephon._internal.runners.base import teardown_operator
+from zephon._internal.runners.branching import tag_branches
 from zephon._internal.runners.concurrent import RunnerResult, WorkerErrorInfo
 from zephon._internal.utils.cleanup import cleanup_budget
 from zephon._internal.utils.thread_utils import suppress_library_threads
 from zephon.ops.base import BaseOp, OpContext, StageInfo
+from zephon.types import StreamItem
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +59,23 @@ class RaySingleOpActor:
         op_name: str,
         collect_stats: bool,
         measure_bytes: bool = False,
+        route_bytes: bytes | None = None,
     ) -> None:
-        """Initialize the actor with a single operator instance."""
+        """Initialize the actor with a single operator instance.
+
+        Args:
+            op_bytes: The op, serialized with cloudpickle.
+            ctx_services: Services for the op's ``OpContext``.
+            stage_index: Index of the op's stage.
+            stage_name: Name of the op's stage.
+            op_index: Index of the op in its stage.
+            op_name: The op's name, for logs.
+            collect_stats: Whether to time each batch.
+            measure_bytes: Whether to measure each batch's size.
+            route_bytes: When the op is U, its split's router and name,
+                serialized with cloudpickle like the op: the actor tags each
+                output with its branch.
+        """
         suppress_library_threads()
 
         self._op: BaseOp = cloudpickle.loads(op_bytes)
@@ -65,6 +83,9 @@ class RaySingleOpActor:
         self._op_name = op_name
         self._collect_stats = collect_stats
         self._measure_bytes = measure_bytes
+        self._route: tuple[Router, str] | None = (
+            None if route_bytes is None else cloudpickle.loads(route_bytes)
+        )
 
         stage_info = StageInfo(
             stage_index=stage_index,
@@ -102,6 +123,9 @@ class RaySingleOpActor:
             start_ns = time.perf_counter_ns() if self._collect_stats else 0
 
             result = self._op.process_many(batch)
+            if self._route is not None:
+                # U's work, done while its outputs are decoded.
+                result = list[StreamItem](tag_branches(result, *self._route))
 
             proc_ns = time.perf_counter_ns() - start_ns if self._collect_stats else 0
 
@@ -164,6 +188,8 @@ class _RayActorGroup:
     collect_stats: bool
     ctx_services: dict[str, Any]
     measure_bytes: bool = False
+    #: When the op is U, the split it routes into; its actors tag each output.
+    route: Split | None = None
 
     actors: list[ray.actor.ActorHandle] = field(default_factory=list)
 
@@ -202,6 +228,10 @@ class _RayActorGroup:
             )
 
         op_bytes = cloudpickle.dumps(self.node.op)
+        route = self.route
+        route_bytes = (
+            None if route is None else cloudpickle.dumps((route.router, route.name))
+        )
 
         options: dict[str, Any] = {
             "num_cpus": num_cpus_per_actor,
@@ -228,6 +258,7 @@ class _RayActorGroup:
                     self.node.name,
                     self.collect_stats,
                     self.measure_bytes,
+                    route_bytes,
                 )
             )
             self.actors.append(actor)
