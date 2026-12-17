@@ -909,6 +909,43 @@ def test_enqueue_owns_opted_in_inputs_on_both_sides_of_flush(
     assert seen == [(1, not retains_inputs), (2, not retains_inputs)]
 
 
+def _batching_state(max_batch: int) -> BaseOperatorState:
+    """An op state whose accumulator cuts batches of ``max_batch`` records."""
+    acc = CountingAccumulator[Any](max_batch=max_batch)
+    return BaseOperatorState(
+        node=Node(name="op", op=_FixedAccOp(acc)), deterministic=True, ctx_proto={}
+    )
+
+
+def test_enqueue_slice_flushes_the_records_before_each_tombstone() -> None:
+    first, second, third = _rec(0), _rec(2), _rec(3)
+    dropped = SampleRecord(meta=_rec(1).meta.with_tombstone(), payload=None)
+    records = [first, dropped, second, third]
+
+    ready = _batching_state(4).enqueue_slice(records)
+
+    assert [batch for batch, _ in ready] == [[first], [dropped], [second, third]]
+    # enqueue() lets the tombstone pass the record the accumulator holds.
+    plain = _batching_state(4).enqueue(records, force=True)
+    assert [batch for batch, _ in plain] == [[dropped], [first, second, third]]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [[], [_flush_sentinel()]],
+    ids=["empty", "sentinel"],
+)
+def test_enqueue_slice_without_tombstones_flushes_the_slice_once(
+    records: list[SampleRecord],
+) -> None:
+    state = _batching_state(4)
+
+    ready = state.enqueue_slice(records)
+
+    assert [batch for batch, _ in ready] == [[r] for r in records]
+    assert not state.accumulator_impl.has_pending_data()
+
+
 @pytest.mark.parametrize(("deterministic", "expected"), [(True, None), (False, 5)])
 def test_build_accumulator_drops_counting_latency_only_when_deterministic(
     deterministic: bool, expected: int | None

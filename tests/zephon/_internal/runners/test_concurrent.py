@@ -14,7 +14,7 @@ from tests.zephon._internal.runners._branch_helpers import (
 )
 from tests.zephon._internal.runners._helpers import _ctx_services
 from zephon._internal.engine import Engine
-from zephon._internal.runners.branching import BRANCH_TAG, Part
+from zephon._internal.runners.branching import BRANCH_TAG, Part, Slice
 from zephon._internal.runners.concurrent import _InflightCounter
 from zephon._internal.runners.threads import ThreadStageRunner
 
@@ -119,5 +119,52 @@ def test_route_drops_the_open_groups_when_it_gives_up_on_a_stopping_run(
         runner._route(point, [later], context)
 
         assert point.aggregator.open_groups == 0
+    finally:
+        runner.close()
+
+
+def test_branch_point_links_each_op_to_the_next_of_its_branch() -> None:
+    stage = _branched_stage(
+        {"text": [_mark("text1"), _mark("text2")], "chat": _mark("chat"), "image": None}
+    )
+    runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        (point,) = runner._points
+        _, text1, text2, chat = runner.ops
+
+        assert point.heads == {"text": text1, "chat": chat}
+        links = {index: (link.branch, link.next) for index, link in point.links.items()}
+        assert links == {
+            text1.op_index: ("text", text2),
+            text2.op_index: ("text", None),
+            chat.op_index: ("chat", None),
+        }
+        assert runner._branch_of == point.links
+        assert [state.in_branch for state in runner.ops] == [False, True, True, True]
+        # A group can wait in any op of a branch: in its queue or a worker.
+        assert point.window() == sum(
+            state.queue_capacity + state.parallelism for state in (text1, text2, chat)
+        )
+    finally:
+        runner.close()
+
+
+def test_branch_point_gathers_a_group_s_pieces_in_order_for_the_next_op() -> None:
+    stage = _branched_stage({"text": [_mark("text1"), _mark("text2")], "chat": None})
+    runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        (point,) = runner._points
+        _, first, _ = runner.ops
+        runner._start_branch_points(runner._create_context())
+        records = [_branch_rec(i, "text") for i in range(3)]
+
+        # Only an op that another op follows gathers.
+        assert set(point.gathering) == {first.op_index}
+        # Pieces of two groups come back out of order.
+        assert point.gather(first.op_index, 5, 2, 3, records[2:]) is None
+        assert point.gather(first.op_index, 4, 0, 1, []) == Slice(4, [])
+        assert point.gather(first.op_index, 5, 0, 3, records[:1]) is None
+        assert point.gather(first.op_index, 5, 1, 3, records[1:2]) == Slice(5, records)
+        assert point.gathering[first.op_index] == {}
     finally:
         runner.close()

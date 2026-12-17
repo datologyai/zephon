@@ -26,8 +26,7 @@ def test_branch_holds_the_op_its_method_builds() -> None:
     branch = Branch("text")
 
     assert branch.map_transform(_identity, placement="remote", parallelism=3) is branch
-    held = branch._held
-    assert held is not None
+    (held,) = branch._held
     assert (held.name, held.placement, held.parallelism) == (
         "map_transform",
         "remote",
@@ -37,29 +36,32 @@ def test_branch_holds_the_op_its_method_builds() -> None:
 
 
 def test_branch_keeps_the_placement_a_method_forces() -> None:
-    held = Branch("text").decode_text()._held
+    (held,) = Branch("text").decode_text()._held
 
-    assert held is not None and isinstance(held.op, DecodeText)
+    assert isinstance(held.op, DecodeText)
     assert held.placement == "local"
 
 
-def test_branch_holds_at_most_one_op() -> None:
-    branch = Branch("chat").expand_chat()
+def test_branch_holds_its_ops_in_the_order_they_were_added() -> None:
+    branch = Branch("chat").map_transform(_identity).expand_chat()
 
-    with pytest.raises(
-        ValueError,
-        match="branch 'chat' already holds 'expand_chat'; a branch holds at most one op",
-    ):
-        branch.map_transform(_identity)
-    assert branch._held is not None and branch._held.name == "expand_chat"
+    assert branch.map_transform(_identity, parallelism=2) is branch
+    assert [(op.name, op.parallelism) for op in branch._held] == [
+        ("map_transform", None),
+        ("expand_chat", None),
+        ("map_transform", 2),
+    ]
 
 
-def test_branch_repr_names_its_op_or_passthrough() -> None:
+def test_branch_repr_names_its_ops_or_passthrough() -> None:
     branch = Branch("text")
     assert repr(branch) == "Branch('text', passthrough)"
 
     branch.decode_text()
     assert repr(branch) == "Branch('text', decode_text)"
+
+    branch.map_transform(_identity)
+    assert repr(branch) == "Branch('text', decode_text -> map_transform)"
 
 
 def test_branch_offers_only_record_level_methods() -> None:

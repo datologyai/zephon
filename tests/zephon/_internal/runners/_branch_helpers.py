@@ -6,13 +6,13 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import pytest
 
 from tests.helpers.branching import branch_point
-from zephon._internal.graph import Graph, Node, Stage
+from zephon._internal.graph import Graph, Stage
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
@@ -126,7 +126,7 @@ class _Nothing(BaseOp):
 
 
 def _branched_stage(
-    branches: dict[str, BaseOp | None],
+    branches: dict[str, BaseOp | Sequence[BaseOp] | None],
     *,
     u: BaseOp | None = None,
     j: BaseOp | None = None,
@@ -134,15 +134,16 @@ def _branched_stage(
 ) -> Stage:
     """U, one branch point and, if given, J, all in one stage.
 
+    A branch holds one op, its ops in order, or ``None`` for a passthrough.
     ``parallelism`` sets every branch op's.
     """
     graph = Graph()
     upstream = graph.add("u", u or _mark("u"))
     split, merge = branch_point(graph, upstream, branches)
     if parallelism is not None:
-        for tail in merge.branches.values():
-            if isinstance(tail, Node):
-                tail.parallelism = parallelism
+        for node in graph.nodes:
+            if node is not upstream:
+                node.parallelism = parallelism
     if j is not None:
         graph.add("j", j, merge)
     return Stage(
@@ -154,6 +155,68 @@ def _branched_stage(
         merges=[merge],
         routes=[split],
     )
+
+
+# The records _chained_stage() runs, and what comes out of the stage: each
+# record's offset and lineage, or a tombstone's offset.
+_CHAINED_KINDS = ["text", "chat", "image", "text", "chat", "text", "image", "chat"]
+_CHAINED_SHAPE: list[tuple[Any, ...]] = [
+    (0, ()),
+    (1, (0,)),
+    (1, (1,)),
+    (2, ()),
+    ("tombstone", 3),
+    (4, (0,)),
+    (4, (1,)),
+    ("tombstone", 5),
+    (6, ()),
+    ("tombstone", 7),
+]
+# The ops each record that comes out went through.
+_CHAINED_VIA = {
+    "text": ("u", "text1", "text2", "j"),
+    "chat": ("u", "chat1", "chat2", "j"),
+    "image": ("u", "j"),
+}
+
+
+def _chained_stage(*, parallelism: int = 3) -> Stage:
+    """U, branches of several ops, then J, in one stage, for _CHAINED_KINDS.
+
+    Texts go through two ops: the first drops record 3 and the second record
+    5, so the second op takes a tombstone between the texts it runs. Chats go
+    through three: the middle one gives each chat two children, and the last
+    drops both children of chat 7, which leaves one tombstone. Images pass
+    through. U waits for all eight records, so they make one group, and the
+    branch ops cut their slices into batches of one or two in which earlier
+    records take longer, so later batches finish first.
+    """
+    return _branched_stage(
+        {
+            "text": [
+                _mark("text1", drop=3, max_batch=1, slow_first=True),
+                _mark("text2", drop=5, max_batch=2),
+            ],
+            "chat": [
+                _mark("chat1", max_batch=1, slow_first=True),
+                _Twice(),
+                _mark("chat2", drop=7, max_batch=2, slow_first=True),
+            ],
+            "image": None,
+        },
+        u=_mark("u", max_batch=8, whole_batches=True),
+        j=_mark("j", max_batch=1),
+        parallelism=parallelism,
+    )
+
+
+def _chained_paths() -> list[tuple[int, tuple[str, ...]]]:
+    """What _paths() gives for the records _chained_stage() lets out."""
+    return [
+        (offset, _CHAINED_VIA[_CHAINED_KINDS[offset]])
+        for offset, *_ in _CHAINED_SHAPE
+        if isinstance(offset, int)
+    ]
 
 
 def _split_stages(*, j: bool = True, text: bool = True) -> tuple[Stage, Stage]:
@@ -180,8 +243,12 @@ def _split_stages(*, j: bool = True, text: bool = True) -> tuple[Stage, Stage]:
     return first, second
 
 
-def _failing_stage() -> Stage:
-    """A stage whose text branch op fails on its first call only."""
+def _failing_stage(*, chained: bool = False) -> Stage:
+    """A stage whose text branch op fails on its first call only.
+
+    With ``chained``, that op is the second of the text branch, after one
+    that marks records "first".
+    """
     calls: list[int] = []
 
     def fail_once(payload: dict[str, Any]) -> dict[str, Any]:
@@ -190,9 +257,10 @@ def _failing_stage() -> Stage:
             raise ValueError("branch op failed")
         return {**payload, "path": (*payload["path"], "text")}
 
-    return _branched_stage(
-        {"text": MapTransform(fail_once), "chat": None}, u=_mark("u", max_batch=1)
-    )
+    text: BaseOp | list[BaseOp] = MapTransform(fail_once)
+    if chained:
+        text = [_mark("first"), text]
+    return _branched_stage({"text": text, "chat": None}, u=_mark("u", max_batch=1))
 
 
 def _remember_contexts(

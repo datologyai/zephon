@@ -22,12 +22,15 @@ from typing import Any
 import cloudpickle
 import pytest
 
-from tests.helpers.branching import router
 from tests.zephon._internal.runners._branch_helpers import (
+    _CHAINED_KINDS,
+    _CHAINED_SHAPE,
     _VIA,
     _branch_rec,
     _branch_recs,
     _branched_stage,
+    _chained_paths,
+    _chained_stage,
     _failing_stage,
     _mark,
     _Nothing,
@@ -55,7 +58,7 @@ from tests.zephon._internal.runners._helpers import (
     _ResourceOp,
 )
 from zephon._internal.engine import Engine
-from zephon._internal.graph import Graph, Node, Stage
+from zephon._internal.graph import Node, Stage
 from zephon._internal.ops.delay import DelayById
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners import process as process_mod
@@ -3132,7 +3135,7 @@ def test_process_runner_fails_on_a_merge_error_met_while_a_task_queue_is_full(
         _branched_stage({"text": _Stray(), "chat": None}, u=_mark("u", max_batch=1))
     )
     (point,) = runner._points
-    text = point.ops["text"]
+    text = point.heads["text"]
     send = runner._send_command
     full: list[_FullFor] = []
 
@@ -3228,31 +3231,79 @@ def test_process_runner_closes_cleanly_while_u_waits_for_room(
     assert not any(pump.is_alive() for pump in context.pumps)
 
 
-def test_process_runner_rejects_a_branch_with_two_ops(
-    processes: MakeProcesses, tmp_path: Path
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_process_runner_runs_each_branch_s_ops_in_order(
+    processes: MakeProcesses, deterministic: bool
 ) -> None:
-    # Pipeline.branch() holds one op per branch; a hand-built graph can chain two.
-    graph = Graph()
-    upstream = graph.add("u", _mark("u"))
-    split = graph.add_split("split0", upstream, router("text"))
-    first = graph.add("first", _ResourceOp(tmp_path), split)
-    second = graph.add("second", _mark("second"), first)
-    merge = graph.add_merge("merge0", split, {"text": second})
-    stage = Stage(
-        "s",
-        graph.nodes,
-        "auto",
-        "start",
-        splits=[split],
-        merges=[merge],
-        routes=[split],
+    out = list(
+        processes(_chained_stage(), deterministic=deterministic).run(
+            iter(_branch_recs(_CHAINED_KINDS))
+        )
     )
 
-    with pytest.raises(
-        RuntimeError, match="runs 'first', 'second'; this runner runs at most one op"
-    ):
-        processes(stage)
-    assert not list(tmp_path.glob("*.live"))
+    if deterministic:
+        assert _shape(out) == _CHAINED_SHAPE
+        assert _paths(r for r in out if not r.meta.tombstone) == _chained_paths()
+    else:
+        assert sorted(_shape(out), key=repr) == sorted(_CHAINED_SHAPE, key=repr)
+        data = [r for r in out if not r.meta.tombstone]
+        assert sorted(_paths(data)) == _chained_paths()
+
+
+def test_process_runner_passes_each_sentinel_through_every_op_of_a_branch(
+    processes: MakeProcesses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = _branched_stage(
+        {"text": [_mark("text1"), _mark("text2")], "chat": None},
+        u=_mark("u", max_batch=1),
+    )
+    runner = processes(stage)
+    # The runner clears its ops' notices when its workers stop, so note the
+    # sentinels each branch op takes instead.
+    heard: list[tuple[str, tuple[Any, ...]]] = []
+    take_slice = runner._take_slice
+
+    def spy(state: Any, piece: Any, context: Any) -> Any:
+        for record in piece.records:
+            if record.meta.is_sentinel and not record.meta.tombstone:
+                heard.append((state.node.name, *_shape([record])))
+        return take_slice(state, piece, context)
+
+    monkeypatch.setattr(runner, "_take_slice", spy)
+    inputs = [
+        _branch_rec(0, "text"),
+        Engine._make_flush_sentinel(0, boundary_cid=1),
+        _branch_rec(1, "chat"),
+        Engine._make_source_exhausted_sentinel(0, 0),
+        _branch_rec(2, "text"),
+    ]
+
+    out = list(runner.run(iter(inputs)))
+
+    assert _shape(out) == [(0, ()), ("flush",), (1, ()), ("eod",), (2, ())]
+    assert _paths(r for r in out if not r.meta.is_sentinel) == [
+        (0, ("u", "text1", "text2")),
+        (1, ("u",)),
+        (2, ("u", "text1", "text2")),
+    ]
+    assert sorted(heard) == [
+        ("text_0", ("eod",)),
+        ("text_0", ("flush",)),
+        ("text_1", ("eod",)),
+        ("text_1", ("flush",)),
+    ]
+
+
+def test_process_runner_drops_open_groups_when_a_later_op_of_a_branch_fails(
+    processes: MakeProcesses,
+) -> None:
+    runner = processes(_failing_stage(chained=True))
+
+    with pytest.raises(WorkerCrashed, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
 
 
 @pytest.mark.timeout(60)

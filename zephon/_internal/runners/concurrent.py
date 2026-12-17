@@ -5,11 +5,13 @@
 
 A stage with a branch point runs it on pump threads. U's pump cuts each of
 U's results into groups with the routing edge, registers each group with the
-``BranchAggregator`` and puts each slice on its branch op's queue; when U ran
-in an earlier stage, the feeder does this. Each branch op's pump turns a slice
-into batches and deposits each batch's result as one part. Whichever pump
-completes a group forwards it to the op after the merge (J), or out of the
-stage.
+``BranchAggregator`` and puts each slice on the queue of its branch's first
+op; when U ran in an earlier stage, the feeder does this. Each branch op's
+pump turns a slice into batches. An op that another op of its branch follows
+puts the results of a slice's batches back together into one slice for that
+op; the branch's last op deposits each batch's result as one part. Whichever
+pump completes a group forwards it to the op after the merge (J), or out of
+the stage.
 """
 
 import queue
@@ -200,8 +202,8 @@ class ConcurrentOperatorState(BaseOperatorState):
     """
 
     queue_capacity: int = 1
-    # A branch op reports every batch, even an empty one: the merge waits for
-    # each piece of a slice.
+    # A branch op reports every batch, even an empty one: the next op of its
+    # branch, or the merge after the last one, waits for each piece of a slice.
     in_branch: bool = field(init=False, default=False)
     next_seq: int = field(init=False, default=0)
     emit_seq: int = field(init=False, default=0)
@@ -265,12 +267,47 @@ class ConcurrentRunContext:
     stop_sent: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _BranchLink(Generic[S]):
+    """Where a branch op sends what it returns.
+
+    Attributes:
+        point: The branch point the op runs in.
+        branch: The branch the op is in.
+        next: The op after it in its branch, which takes its output for each
+            group as one slice; None for the branch's last op, whose results
+            go to the aggregator as parts.
+    """
+
+    point: "_BranchPoint[S]"
+    branch: str
+    next: S | None
+
+
+class _Gathering:
+    """The pieces of one group's output a branch op has returned so far."""
+
+    __slots__ = ("count", "pieces")
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.pieces: dict[int, list[SampleRecord]] = {}
+
+
 class _BranchPoint(BranchStep[S], Generic[S]):
     """A branch point whose ops run on pump threads.
 
     The stage is built once; :meth:`reset` builds the routing edge, the
-    aggregator and the table of parts at the start of each run, so group
+    aggregator and the tables of pieces at the start of each run, so group
     numbers restart at 0.
+
+    A branch's ops run in order. The routing edge puts each slice on the
+    queue of the branch's first op, which cuts it into batches, each one
+    piece of the slice's group. An op that another op follows gathers its
+    pieces of a group and, once all are back, sends them on in order as one
+    slice of that group (:meth:`gather`). So every op of a branch takes each
+    group whole, as the first op does, and the group's k travels with it.
+    The branch's last op deposits its pieces into the aggregator.
 
     U's side waits before it opens a group while :meth:`window` groups are
     open, so a slow branch holds U back instead of letting the rest of the
@@ -278,32 +315,30 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     """
 
     def __init__(self, merge: Merge, chains: dict[str, list[S]]) -> None:
-        """Gather ``merge``'s branch ops; each branch has at most one.
-
-        Raises:
-            RuntimeError: If a branch has more than one op.
-                ``Pipeline.branch()`` never builds one.
-        """
+        """Gather ``merge``'s branch ops, in order along each branch."""
         super().__init__(merge, chains)
-        for branch, chain in chains.items():
-            if len(chain) > 1:
-                names = ", ".join(repr(state.node.name) for state in chain)
-                raise RuntimeError(
-                    f"branch {branch!r} of {merge.split.name} runs {names}; "
-                    + "this runner runs at most one op per branch"
-                )
-        # Branch name to its op; a passthrough branch has none.
-        self.ops: dict[str, S] = {
+        # Branch name to its first op, which takes the routing edge's slices;
+        # a passthrough branch has none.
+        self.heads: dict[str, S] = {
             branch: chain[0] for branch, chain in chains.items() if chain
+        }
+        # Each branch op's index to where its output goes.
+        self.links: dict[int, _BranchLink[S]] = {
+            state.op_index: _BranchLink(self, branch, after)
+            for branch, chain in chains.items()
+            for state, after in zip(chain, [*chain[1:], None])
         }
         # The op after the merge, or None when the merge ends the stage.
         self.target: S | None = None
         self.edge = RoutingEdge.for_merge(merge)
-        # Branch name to the group, piece and piece count of each batch its
-        # op runs, by the batch's seq. Only that op's pump reads and writes it.
-        self.parts: dict[str, dict[int, tuple[int, int, int]]] = {
-            branch: {} for branch in self.ops
-        }
+        # A branch op's index to the group, piece and piece count of each
+        # batch it runs, by the batch's seq. Only that op's pump reads and
+        # writes its table.
+        self.parts: dict[int, dict[int, tuple[int, int, int]]] = {}
+        # An op that another op follows: its index to the pieces it has
+        # returned of each group still missing some, by k. Only its pump
+        # reads and writes its table.
+        self.gathering: dict[int, dict[int, _Gathering]] = {}
         # Built by reset(): its forward and forward_stop belong to one run.
         self._aggregator: BranchAggregator | None = None
 
@@ -319,20 +354,55 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         return self._aggregator
 
     def producer(self, branch: str) -> str:
-        """Name branch ``branch``'s op as a producer of the aggregator."""
+        """Name branch ``branch``'s last op as a producer of the aggregator."""
         return f"{self.split.name}.{branch}"
 
     def window(self) -> int:
         """How many groups may be open at once.
 
         As many as the branch ops can hold queued or in flight: each op's
-        queue capacity plus its parallelism. With passthrough branches only,
-        a group completes as it opens, so one is enough.
+        queue capacity plus its parallelism, over every op of every branch.
+        With passthrough branches only, a group completes as it opens, so one
+        is enough.
         """
         held = sum(
-            state.queue_capacity + state.parallelism for state in self.ops.values()
+            state.queue_capacity + state.parallelism
+            for chain in self.chains.values()
+            for state in chain
         )
         return max(1, held)
+
+    def gather(
+        self,
+        op_index: int,
+        k: int,
+        index: int,
+        count: int,
+        records: list[SampleRecord],
+    ) -> Slice | None:
+        """Keep piece ``index`` of ``count`` of an op's output for group ``k``.
+
+        Args:
+            op_index: The op that returned the piece; another op follows it.
+            k: The group the piece belongs to.
+            index: Which piece of the group's output it is.
+            count: How many pieces the op cut the group's slice into.
+            records: The piece's records, in input order.
+
+        Returns:
+            Once every piece of the group is back, the group's slice for the
+            next op: the pieces' records in piece order. None before that.
+        """
+        groups = self.gathering[op_index]
+        gathering = groups.get(k)
+        if gathering is None:
+            gathering = groups[k] = _Gathering(count)
+        gathering.pieces[index] = records
+        if len(gathering.pieces) < gathering.count:
+            return None
+        del groups[k]
+        pieces = gathering.pieces
+        return Slice(k, [record for i in range(count) for record in pieces[i]])
 
     def reset(
         self,
@@ -343,9 +413,15 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     ) -> None:
         """Start a run: group numbers restart at 0 and nothing is pending."""
         self.edge = RoutingEdge.for_merge(self.merge)
-        self.parts = {branch: {} for branch in self.ops}
-        # U's side (its pump, or the feeder) and each branch op send a stop.
-        producers = (self.split.name, *(self.producer(b) for b in self.ops))
+        self.parts = {op_index: {} for op_index in self.links}
+        self.gathering = {
+            op_index: {}
+            for op_index, link in self.links.items()
+            if link.next is not None
+        }
+        # U's side (its pump, or the feeder) and each branch's last op send
+        # a stop.
+        producers = (self.split.name, *(self.producer(b) for b in self.heads))
         self._aggregator = BranchAggregator(
             self.merge.name,
             self.split.router.branches,
@@ -504,14 +580,15 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
 
         A plain op feeds the next op's queue, or the stage output when it is
         last. U feeds its branch point's routing edge, a branch op feeds the
-        aggregator, and the aggregator feeds J's queue or the stage output.
-        The feeder feeds the first step.
+        next op of its branch or, when it is the last, the aggregator, and
+        the aggregator feeds J's queue or the stage output. The feeder feeds
+        the first step.
         """
         self._points: list[_BranchPoint[S]] = []
         # U's op index to the branch point it routes into.
         self._routes_into: dict[int, _BranchPoint[S]] = {}
-        # A branch op's index to its branch point and branch name.
-        self._branch_of: dict[int, tuple[_BranchPoint[S], str]] = {}
+        # A branch op's index to where its output goes.
+        self._branch_of: dict[int, _BranchLink[S]] = {}
         # A plain op's index to the op it feeds, or None for the stage output.
         self._feeds_op: dict[int, S | None] = {}
         steps = self._steps
@@ -523,9 +600,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 # branch point.
                 point.target = cast(S | None, after)
                 self._points.append(point)
-                for branch, state in point.ops.items():
-                    state.in_branch = True
-                    self._branch_of[state.op_index] = (point, branch)
+                for chain in point.chains.values():
+                    for state in chain:
+                        state.in_branch = True
+                self._branch_of.update(point.links)
             elif isinstance(after, BranchStep):
                 self._routes_into[step.op_index] = cast(_BranchPoint[S], after)
             else:
@@ -735,9 +813,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         """Cut one result of U into groups and send each group on its way.
 
         The aggregator gets each header before any part of its group, and the
-        passthrough parts; each slice goes on its branch op's queue. Before
-        each group opens, this waits while the branch point's window is full,
-        and gives up the rest once the run stops.
+        passthrough parts; each slice goes on the queue of its branch's first
+        op. Before each group opens, this waits while the branch point's
+        window is full, and gives up the rest once the run stops.
         """
         aggregator = point.aggregator
         for group in point.edge.route(cast(Sequence[SampleRecord], items)):
@@ -753,7 +831,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             for branch, piece in group.slices.items():
                 # A branch op's queue also carries slices; its pump takes
                 # them apart.
-                queue_ = cast(_QueueLike[Any], point.ops[branch].input_queue)
+                queue_ = cast(_QueueLike[Any], point.heads[branch].input_queue)
                 self._put_into_queue(queue_, piece, context)
 
     def _take_slice(
@@ -763,14 +841,14 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
 
         The slice is flushed, so a group never waits for a later one, and the
         batches get the next seqs. A slice that gives no batch, such as a
-        source-exhaustion notice the op already heard, is an empty part.
+        source-exhaustion notice the op already heard, is one empty piece.
         """
-        point, branch = self._branch_of[state.op_index]
-        ready = state.enqueue(piece.records, force=True)
+        link = self._branch_of[state.op_index]
+        ready = state.enqueue_slice(piece.records)
         if not ready:
-            point.aggregator.put(Part(piece.k, branch, 0, 1, []))
+            self._pass_on(link, state, piece.k, 0, 1, [], context)
             return ready
-        parts = point.parts[branch]
+        parts = link.point.parts[state.op_index]
         for index in range(len(ready)):
             parts[state.next_seq + index] = (piece.k, index, len(ready))
         return ready
@@ -778,23 +856,48 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     def _deposit(
         self, state: S, result: RunnerResult, context: ConcurrentRunContext
     ) -> None:
-        """Give a branch op's result to the aggregator as one part of its group.
+        """Send a branch op's result on as one piece of its group.
 
         Raises:
             RuntimeError: If the result came from no slice.
         """
-        point, branch = self._branch_of[state.op_index]
-        found = point.parts[branch].pop(result.seq, None)
+        link = self._branch_of[state.op_index]
+        found = link.point.parts[state.op_index].pop(result.seq, None)
         if found is None:
             if context.stop_event.is_set():
                 return  # Shutting down: the group will not complete anyway.
             raise RuntimeError(
-                f"{state.node.name!r} in branch {branch!r} of {point.split.name} "
-                + f"returned batch {result.seq}, which came from no slice"
+                f"{state.node.name!r} in branch {link.branch!r} of "
+                + f"{link.point.split.name} returned batch {result.seq}, which "
+                + "came from no slice"
             )
         k, index, count = found
         records = cast(list[SampleRecord], result.payload)
-        point.aggregator.put(Part(k, branch, index, count, records))
+        self._pass_on(link, state, k, index, count, records, context)
+
+    def _pass_on(
+        self,
+        link: _BranchLink[S],
+        state: S,
+        k: int,
+        index: int,
+        count: int,
+        records: list[SampleRecord],
+        context: ConcurrentRunContext,
+    ) -> None:
+        """Send on piece ``index`` of ``count`` of an op's output for group ``k``.
+
+        The branch's last op gives it to the aggregator as a part. Any other
+        op keeps it until the group's other pieces are back, then puts them
+        on the next op's queue as one slice of group ``k``.
+        """
+        if link.next is None:
+            link.point.aggregator.put(Part(k, link.branch, index, count, records))
+            return
+        piece = link.point.gather(state.op_index, k, index, count, records)
+        if piece is not None:
+            queue_ = cast(_QueueLike[Any], link.next.input_queue)
+            self._put_into_queue(queue_, piece, context)
 
     def _record_result_metrics(self, state: S, result: RunnerResult) -> None:
         if not result.collect_metrics or result.error is not None:
@@ -994,16 +1097,24 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         if point is not None:
             self._stop_route(point, context)
         elif state.in_branch:
-            point, branch = self._branch_of[state.op_index]
-            self._stop_producer(point, point.producer(branch), context)
+            link = self._branch_of[state.op_index]
+            if link.next is not None:
+                self._put_into_queue(link.next.input_queue, context.stop_token, context)
+            else:
+                producer = link.point.producer(link.branch)
+                self._stop_producer(link.point, producer, context)
         else:
             self._signal_downstream_stop(next_queue, context)
 
     def _stop_route(
         self, point: _BranchPoint[S], context: ConcurrentRunContext
     ) -> None:
-        """Stop each branch op after its last slice, then U's side of the merge."""
-        for state in point.ops.values():
+        """Stop each branch after its last slice, then U's side of the merge.
+
+        Each op of a branch passes the stop to the next once its work is
+        done, and the last one stops its side of the merge.
+        """
+        for state in point.heads.values():
             self._put_into_queue(state.input_queue, context.stop_token, context)
         self._stop_producer(point, point.split.name, context)
 
