@@ -3,7 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from zephon._internal.io.storage.router import RouterStorageBackend
+from zephon._internal.io.storage import (
+    AzureBackend,
+    GCSBackend,
+    RouterStorageBackend,
+    S3Backend,
+)
+from zephon._internal.io.storage.obstore import ObstoreBackend
 
 
 class _DummyBackend:
@@ -84,11 +90,8 @@ class _NotImplementedRangeBackend(_NoRangeBackend):
 
 def test_router_selects_s3(monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = _DummyBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
     router.exists("s3://bucket/file")
     router.listdir("s3://bucket/")
     assert dummy.calls == [("exists", "s3://bucket/file"), ("listdir", "s3://bucket/")]
@@ -96,13 +99,35 @@ def test_router_selects_s3(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_router_selects_gcs(monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = _DummyBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_gcs_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, GCSBackend, dummy)
     router.stat("gs://bucket/file")
     assert dummy.calls == [("stat", "gs://bucket/file")]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("s3://bucket/file", True),
+        ("gs://bucket/file", True),
+        ("gcs://bucket/file", True),
+        ("az://container/file", True),
+        ("azure://container/file", True),
+        ("abfs://container/file", True),
+        ("abfss://container/file", True),
+        ("hf://org/dataset", False),
+        ("dataset:v1/file", False),
+        ("ftp://host/file", False),
+    ],
+)
+def test_uses_obstore_identifies_routes_without_opening_storage(
+    path: str, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_init(self) -> None:
+        pytest.fail("classifying a path constructed an obstore backend")
+
+    monkeypatch.setattr(ObstoreBackend, "__init__", unexpected_init)
+    assert RouterStorageBackend.uses_obstore(path) is expected
 
 
 def test_router_defaults_to_local(tmp_path: Path) -> None:
@@ -120,9 +145,7 @@ def test_router_local_path_delegates_without_materializing(
     router = RouterStorageBackend(local_root=tmp_path)
     assert router.local_path("part") == tmp_path / "part"
     remote = _DummyBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: remote
-    )
+    monkeypatch.setitem(router._backends, S3Backend, remote)
     assert router.local_path("s3://bucket/part") is None
     assert remote.calls == []
 
@@ -135,13 +158,9 @@ def test_router_delegates_custom_local_path_capability(
             assert path == "s3://bucket/part"
             return tmp_path / "mounted-part"
 
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", MountedBackend
-    )
-    assert (
-        RouterStorageBackend().local_path("s3://bucket/part")
-        == tmp_path / "mounted-part"
-    )
+    router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, MountedBackend())
+    assert router.local_path("s3://bucket/part") == tmp_path / "mounted-part"
 
 
 @pytest.mark.parametrize(
@@ -155,11 +174,8 @@ def test_router_delegates_custom_local_path_capability(
 )
 def test_router_selects_azure(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     dummy = _DummyBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_azure_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, AzureBackend, dummy)
     router.stat(path)
     assert router.is_cloud_path(path) is True
     assert dummy.calls == [("stat", path)]
@@ -191,10 +207,8 @@ def test_router_read_range_uses_backend_when_supported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dummy = _RangeCapableBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
 
     out = router.read_range("s3://bucket/file.bin", 2, length=4)
 
@@ -206,10 +220,8 @@ def test_router_read_range_falls_back_when_method_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dummy = _NoRangeBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
 
     out = router.read_range("s3://bucket/payload.bin", 3, length=3)
 
@@ -221,10 +233,8 @@ def test_router_read_range_falls_back_when_not_implemented(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dummy = _NotImplementedRangeBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
 
     out = router.read_range("s3://bucket/payload2.bin", 4, end=8)
 
@@ -234,10 +244,8 @@ def test_router_read_range_falls_back_when_not_implemented(
 
 def test_router_read_range_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = _RangeCapableBackend()
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
 
     with pytest.raises(ValueError, match="start must be non-negative"):
         router.read_range("s3://bucket/file.bin", -1, length=2)
@@ -252,11 +260,8 @@ def test_router_read_range_validation(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_router_walk_delegates_to_s3(monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = _DummyBackend()
     dummy.walk_yields = [("tokenizer.json", 8), ("config.json", 4)]
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
     out = list(router.walk("s3://bucket/tok/"))
 
     assert out == [("tokenizer.json", 8), ("config.json", 4)]
@@ -266,11 +271,8 @@ def test_router_walk_delegates_to_s3(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_router_walk_delegates_to_gcs(monkeypatch: pytest.MonkeyPatch) -> None:
     dummy = _DummyBackend()
     dummy.walk_yields = [("file.json", 12)]
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_gcs_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, GCSBackend, dummy)
     assert list(router.walk("gs://bucket/dir/")) == [("file.json", 12)]
     assert dummy.calls == [("walk", "gs://bucket/dir/")]
 
@@ -307,11 +309,8 @@ def test_router_walk_is_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
 
     dummy = _DummyBackend()
     dummy.walk = slow_walk.__get__(dummy, _DummyBackend)  # type: ignore[method-assign]
-    monkeypatch.setattr(
-        "zephon._internal.io.storage.router._make_s3_backend", lambda: dummy
-    )
-
     router = RouterStorageBackend()
+    monkeypatch.setitem(router._backends, S3Backend, dummy)
     it = router.walk("s3://bucket/p/")
 
     assert next(it) == ("a", 1)

@@ -1005,6 +1005,11 @@ class TestFeederErrorDetection:
         q = self._make_queue(maxsize=10, transport=transport)
         try:
             q.put("before")
+            # Wait for the feeder thread to finish writing "before" to the
+            # transport before invoking _on_queue_feeder_error from the test
+            # thread; otherwise _frame_writer.clear() races with the active
+            # frame write on socketpair (especially under free-threaded 3.14t).
+            assert q._reader.poll(5.0)
 
             try:
                 raise RuntimeError("test_interleave")
@@ -1028,6 +1033,11 @@ class TestFeederErrorDetection:
         q = self._make_queue(maxsize=1, transport=transport)
         try:
             q.put("fill")  # fills the single slot
+            # Wait for the feeder thread to finish writing "fill" to the
+            # transport before invoking _on_queue_feeder_error from the test
+            # thread; otherwise _frame_writer.clear() races with the active
+            # frame write on socketpair (especially under free-threaded 3.14t).
+            assert q._reader.poll(5.0)
 
             # Monkey-patch _FEEDER_SHORT_TIMEOUT and _FEEDER_LONG_TIMEOUT
             # to avoid waiting 125s in a test.
@@ -2452,6 +2462,20 @@ def test_failed_start_removes_pre_registered_endpoint(
             control_runner._start_worker(proc, 17)
     assert not control_runner._service_responses and not control_runner._service_pending
     close.assert_called_once_with(response, hard=True)
+
+
+def test_unsafe_worker_start_never_launches_process(
+    control_runner: ProcessStageRunner,
+) -> None:
+    proc = Mock()
+    with patch(
+        "zephon._internal.runners.process.protect_fork",
+        side_effect=RuntimeError("unsafe fork"),
+    ) as guard:
+        with pytest.raises(RuntimeError, match="unsafe fork"):
+            control_runner._start_worker(proc, 17)
+    guard.assert_called_once_with(control_runner._mp_context)
+    proc.start.assert_not_called()
 
 
 def test_retired_worker_request_cannot_reply_to_replacement(

@@ -138,12 +138,15 @@ def test_all_graph_mutating_methods_invalidate_plan() -> None:
             "preflight_tokenizers",
             "inflight_summary",
             "mtp_queue_stats",
+            # Startup preserves the configured graph.
+            "start",
             # Runtime cleanup leaves the graph and compiled plan intact.
             "close",
             # Adapters — return a wrapper object, do not mutate the graph
             "to_torch_dataset",
             "to_indexable_torch_dataset",
             # Configuration-only: mutates _options/_runtime_spec, not the graph
+            "collate",  # Final output conversion is outside the operator graph.
             "options",
             "enable_observability",
             # Transparent delegation: calls fetch_parallelism() which invalidates

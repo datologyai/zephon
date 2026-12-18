@@ -441,8 +441,8 @@ def test_shuffle_cross_chunk_data_correctness_after_checkpoint(
     """
     ds = mk_dataset("shuf", {0: 12})
 
-    # -- baseline: full run without checkpoint ---------------------------------
-    baseline_pipe = _make_shuffle_pipeline(ds, runner=runner_kind)
+    # -- baseline: full run without checkpoint (inline reference) --------------
+    baseline_pipe = _make_shuffle_pipeline(ds, runner="inline")
     baseline_texts: list[str] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
@@ -450,44 +450,34 @@ def test_shuffle_cross_chunk_data_correctness_after_checkpoint(
 
     assert len(baseline_texts) == 12, f"Expected 12 records, got {len(baseline_texts)}"
 
-    # -- run 1: consume until cursor references evicted chunk ------------------
-    # With atomic eviction the cursor never lands on an evicted chunk.
-    # We iterate the full stream: if no eviction-triggered checkpoint fires,
-    # we checkpoint after the last record instead.
+    # -- run 1: verify cursor never references an evicted chunk & checkpoint ---
+    # Capture a mid-stream checkpoint at record 6 during the same pass so we
+    # don't need a second full pipeline startup when atomic eviction succeeds.
     pipe1 = _make_shuffle_pipeline(ds, runner=runner_kind)
     it = iter(pipe1)
+    seen_texts: list[str] = []
     prefix_texts: list[str] = []
     ckpt: dict[str, Any] | None = None
     try:
         for rec in it:
             assert isinstance(rec, SampleRecord)
-            prefix_texts.append(rec.payload["text"])
+            seen_texts.append(rec.payload["text"])
 
             eng = pipe1._engine
             assert eng is not None
             lane_cursor = eng._lane_last_cursor.get(0)
             inflight = eng.inflight_chunks_per_lane.get(0, {})
             if lane_cursor is not None and lane_cursor.chunk_id not in inflight:
+                prefix_texts = list(seen_texts)
                 ckpt = pipe1.checkpoint()
                 break
+            if len(seen_texts) == 6:
+                prefix_texts = list(seen_texts)
+                ckpt = pipe1.checkpoint()
     finally:
         it.close()
 
-    if ckpt is None:
-        # Atomic eviction prevented the cursor from ever referencing an
-        # evicted chunk — this is the expected (fixed) behavior.  Checkpoint
-        # mid-stream instead to verify restore correctness.
-        pipe1b = _make_shuffle_pipeline(ds, runner=runner_kind)
-        it2 = iter(pipe1b)
-        prefix_texts = []
-        try:
-            for _ in range(6):
-                rec = next(it2)
-                assert isinstance(rec, SampleRecord)
-                prefix_texts.append(rec.payload["text"])
-            ckpt = pipe1b.checkpoint()
-        finally:
-            it2.close()
+    assert ckpt is not None
 
     # -- run 2: restore and drain ----------------------------------------------
     pipe2 = _make_shuffle_pipeline(ds, runner=runner_kind)
@@ -537,10 +527,8 @@ def test_shuffle_mid_stream_eviction_after_checkpoint(runner_kind: str) -> None:
     ds = mk_dataset("shms", {0: 32})
     total_chunks = 32 // 4  # 8
 
-    # -- baseline: full run without checkpoint ---------------------------------
-    baseline_pipe = _make_shuffle_pipeline(
-        ds, flush_every_k_chunks=2, runner=runner_kind
-    )
+    # -- baseline: full run without checkpoint (inline reference) --------------
+    baseline_pipe = _make_shuffle_pipeline(ds, flush_every_k_chunks=2, runner="inline")
     baseline_texts: list[str] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
@@ -643,10 +631,8 @@ def test_flush_cadence_change_across_checkpoint(runner_kind: str) -> None:
     """
     ds = mk_dataset("cadence", {0: 64})
 
-    # -- baseline: full run with K=2 ------------------------------------------
-    baseline_pipe = _make_shuffle_pipeline(
-        ds, flush_every_k_chunks=2, runner=runner_kind
-    )
+    # -- baseline: full run with K=2 (inline reference) -----------------------
+    baseline_pipe = _make_shuffle_pipeline(ds, flush_every_k_chunks=2, runner="inline")
     baseline_texts: list[str] = []
     for rec in baseline_pipe:
         assert isinstance(rec, SampleRecord)
@@ -734,7 +720,7 @@ def test_block_warmup_checkpoint_reconstructs_baseline(runner_kind: str) -> None
     ds = mk_dataset("bwck", {0: 32})
 
     baseline_pipe = _make_shuffle_pipeline(
-        ds, flush_every_k_chunks=2, runner=runner_kind, algorithm="block_warmup"
+        ds, flush_every_k_chunks=2, runner="inline", algorithm="block_warmup"
     )
     baseline_texts = [rec.payload["text"] for rec in baseline_pipe]
     assert len(baseline_texts) == 32

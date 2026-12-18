@@ -5,7 +5,8 @@
 
 import multiprocessing as mp
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from multiprocessing.context import BaseContext
+from typing import Literal
 
 from zephon._internal.utils.ipc import (
     DEFAULT_IPC_BUFFER_BYTES,
@@ -62,7 +63,9 @@ class RuntimeOptions:
     per_stage_runner: dict[int, str] = field(
         default_factory=dict
     )  # Manual override for runner per-stage. Mostly useful for debugging and advanced usage.
-    mp_context: Any = mp.get_context("spawn")
+    mp_context: BaseContext | str | None = mp.get_context("spawn")
+    # None inherits the worker context, including explicit non-default settings.
+    mtp_mp_context: BaseContext | str | None = field(default=None, kw_only=True)
     # "autotune" is reserved for a future probe-based tuner; passing it today
     # raises NotImplementedError in resolve_runtime_spec.
     worker_allocation: Literal[
@@ -228,6 +231,25 @@ class RuntimeOptions:
     # each runner decide: on for runners that ship payloads across process or
     # host boundaries (process, remote), off for in-process runners.
     measure_bytes: bool | None = None
+    #: Pin CPU tensors in record payloads or in the result of ``collate()`` on
+    #: the trainer's MTP prefetch thread. Requires CUDA, MTP in a non-daemon
+    #: process, and a positive or automatic MTP prefetch depth.
+    #: Select the rank's CUDA device before
+    #: calling ``start()`` or beginning iteration, whichever comes first.
+    #:
+    #: Zephon traverses dicts, lists, tuples, named tuples, other built-in
+    #: optree nodes, and fields on dataclasses, attrs classes and Pydantic v2
+    #: models. A custom batch can override traversal with ``pin_memory()`` and
+    #: return its pinned form. Use this hook for optree nodes registered in a
+    #: custom namespace, cyclic references or private model state.
+    #: Repeated references to a tensor or hook share its result
+    #: within one delivered item. NumPy arrays and bytes pass through unchanged.
+    #:
+    #: A pageable tensor received through shared memory gets a separate pinned
+    #: copy. The original storage stays shared while references to it exist.
+    #: Expanded or widely strided views get compact storage. Stacking or
+    #: casting pinned tensors later can allocate pageable memory.
+    pin_memory: bool = False
 
 
 __all__ = [

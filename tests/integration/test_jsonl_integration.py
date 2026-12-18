@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from typing import Iterable
@@ -446,3 +447,115 @@ def test_jsonl_emits_partial_final_chunk_xfail(tmp_path: Path) -> None:
     # And the last even (256) should be present.
     values = [v for _, v in out]
     assert 256 in values, "final remainder sample (256) should not be dropped"
+
+
+def test_pipeline_reads_dataset_created_after_configuration(tmp_path: Path) -> None:
+    root = tmp_path / "events"
+    dataset = Dataset.from_path("events", str(root))
+    source = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    pipeline = (
+        PublicPipeline(source).decode_text().options(runner="inline", mtp_mode=False)
+    )
+    root.mkdir()
+    (root / "0.jsonl").write_text('{"text":"ready"}\n')
+    assert [row.payload["text"] for row in pipeline] == ["ready"]
+
+
+def test_mtp_restore_keeps_discovered_dataset_when_symlink_moves(
+    tmp_path: Path,
+) -> None:
+    for name in ("A", "B"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "records.jsonl").write_text(
+            "".join(json.dumps({"text": f"{name}{i}"}) + "\n" for i in range(3))
+        )
+    alias = tmp_path / "current"
+    alias.symlink_to(tmp_path / "A", target_is_directory=True)
+    dataset = Dataset.from_path("events", str(alias))
+    work = StaticMixtureWorkSource(
+        [dataset],
+        {"events": 1.0},
+        chunk_size=1,
+        shuffle_shards=False,
+        shuffle_within_shard=False,
+    )
+    pipeline = (
+        PublicPipeline(work)
+        .decode_text()
+        .options(runner="inline", mtp_mode=True, mp_context="spawn")
+    )
+    it = iter(pipeline)
+    try:
+        assert next(it).payload["text"] == "A0"
+        checkpoint = pipeline.checkpoint()
+    finally:
+        it.close()
+    alias.unlink()
+    alias.symlink_to(tmp_path / "B", target_is_directory=True)
+    pipeline.restore(checkpoint)
+    assert [record.payload["text"] for record in pipeline] == ["A1", "A2"]
+    assert dataset.path == str((tmp_path / "A").resolve())
+
+    renamed = replace(dataset, name="renamed")
+    assert len(renamed) == 3
+    copied_pipeline = (
+        PublicPipeline(
+            StaticMixtureWorkSource(
+                [renamed],
+                {"renamed": 1.0},
+                chunk_size=1,
+                shuffle_shards=False,
+                shuffle_within_shard=False,
+            )
+        )
+        .decode_text()
+        .options(runner="inline", mtp_mode=False)
+    )
+    assert [record.payload["text"] for record in copied_pipeline] == ["A0", "A1", "A2"]
+
+
+def test_mtp_length_reuses_child_catalog_after_eager_count(tmp_path: Path) -> None:
+    source = tmp_path / "data"
+    source.mkdir()
+    shard = source / "records.jsonl"
+    shard.write_text('{"text":"one"}\n{"text":"two"}\n')
+    dataset = Dataset.from_path("events", str(source))
+    assert len(dataset) == 2
+    pipe = (
+        PublicPipeline(
+            StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+        )
+        .decode_text()
+        .options(
+            runner="inline",
+            mtp_mode=True,
+            mp_context="spawn",
+            io_options={
+                "cache": {"root": str(tmp_path / "cache"), "limit_bytes": 1 << 20}
+            },
+        )
+    )
+    assert sorted(row.payload["text"] for row in pipe) == ["one", "two"]
+    # The trainer can read the child's catalog even when the source is unavailable.
+    shard.unlink()
+    assert len(dataset) == 2
+
+
+def test_mtp_rejects_shard_growth_after_mixture_planning(tmp_path: Path) -> None:
+    shard = tmp_path / "records.jsonl"
+    shard.write_text('{"text":"one"}\n{"text":"two"}\n')
+    dataset = Dataset.from_path("events", str(tmp_path))
+    work = StaticMixtureWorkSource([dataset], {"events": 1.0}, chunk_size=1)
+    pipe = (
+        PublicPipeline(work)
+        .decode_text()
+        .options(runner="inline", mtp_mode=True, mp_context="spawn")
+    )
+    assert len(pipe.ws) == 2
+    with shard.open("a") as out:
+        out.write('{"text":"three"}\n')
+
+    with pytest.raises(RuntimeError, match="changed during catalog discovery"):
+        next(iter(pipe))
+    assert len(dataset) == len(pipe.ws) == 2

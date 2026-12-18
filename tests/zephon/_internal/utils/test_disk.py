@@ -269,3 +269,15 @@ def test_nested_budgets_walk_only_the_outer_root(tmp_path: Path) -> None:
         patch("zephon._internal.utils.disk.dir_usage_bytes", side_effect=dir_usage),
     ):
         check_cache_disk_budgets([(raw_root, 8 * GiB), (decoded_root, 4 * GiB)])
+
+
+def test_cache_space_error_round_trips_from_helper(tmp_path: Path) -> None:
+    import pickle
+
+    error = InsufficientCacheSpaceError(
+        root=tmp_path, limit_bytes=10, free_bytes=3, existing_bytes=1, device_total=20
+    )
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is InsufficientCacheSpaceError
+    assert vars(restored) == vars(error)
+    assert str(restored) == str(error)

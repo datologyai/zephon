@@ -11,6 +11,7 @@ import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import cloudpickle
 import numpy as np
@@ -813,6 +814,25 @@ def test_prime_token_ratios_float_primer_pins_all_without_io():
     )
 
 
+def test_prime_token_ratios_measures_only_unpinned_datasets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZEPHON_CATALOG_DIR", str(tmp_path))
+    datasets = [make_inmem_dataset(name, 4, 3) for name in ("a", "b")]
+
+    census = Mock(return_value={"b": _DatasetMeasurement(TokenRatio(0.4, "measured"))})
+    monkeypatch.setattr(token_estimation, "_run_census", census)
+    ratios = prime_token_ratios(
+        datasets=datasets,
+        dataset_ids={"a": 0, "b": 1},
+        estimation=TokenEstimation(primer={"a": 0.3}),
+        counting_spec=None,
+    )
+    census.assert_called_once()
+    assert census.call_args.args[0] == {1: datasets[1]}
+    assert ratios == {"a": TokenRatio(0.3, "pinned"), "b": TokenRatio(0.4, "measured")}
+
+
 def test_prime_token_ratios_rejects_unknown_pins():
     with pytest.raises(ValueError, match="unknown datasets"):
         prime_token_ratios(
@@ -1304,3 +1324,22 @@ def test_prime_token_ratios_measure_callable_skips_replay(
     )
     assert ratios["b"].source == "measured"
     assert seen["pre_tokenize_replay"] is None
+
+
+def test_census_propagates_start_guard_instead_of_falling_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from multiprocessing.context import BaseContext
+
+    from zephon.io import StoreOptions
+
+    def reject(ctx: BaseContext) -> None:
+        assert ctx.get_start_method() == "spawn"
+        raise token_estimation.UnsafeForkError("unsafe start")
+
+    monkeypatch.setattr(token_estimation, "protect_fork", reject)
+    ds = make_inmem_dataset("tiny", 1, 1)
+    with pytest.raises(RuntimeError, match="unsafe start"):
+        token_estimation._run_census(
+            {0: ds}, StoreOptions(), TokenEstimation(), None, 0, "spawn"
+        )

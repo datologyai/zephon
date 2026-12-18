@@ -28,10 +28,10 @@ for where to find its shards:
 ```
 
 The `name` is how you refer to the `Dataset` later when you are constructing a mixture for
-the run via a `WorkSource`. When the `Dataset` is constructed, Zephon collects the
-metadata that the `WorkSource` will need to plan the training run, including the shards
-and how many records each shard contains, without necessarily reading the individual shard
-files themselves.
+the run via a `WorkSource`. `Dataset.from_path()` records the location. When the pipeline
+starts, Zephon looks up the shards and their sample counts. Asking for the number of
+samples with `len(dataset)` reads that information earlier. If the path is missing,
+Zephon reports it when it first looks for the shards.
 
 Zephon can read this metadata from an `index.json` file stored alongside the shards, for
 every supported data format. Some formats, such as

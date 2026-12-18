@@ -5,7 +5,6 @@
 
 import logging
 import math
-import threading
 from bisect import bisect_right
 from collections.abc import Mapping
 from typing import Any, Literal, NamedTuple, Protocol
@@ -27,9 +26,6 @@ from zephon.work.static_mixture import (
 from zephon.work.token_estimation import TokenEstimation
 
 _logger = logging.getLogger(__name__)
-
-# Module-level, so sources stay picklable: binding is rare and cheap to serialize.
-_BIND_LOCK = threading.Lock()
 
 
 class _TokenRound(NamedTuple):
@@ -432,10 +428,11 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
             "chunk_size": self._alloc_config.chunk_size,
             "canonical_replicas": canonical_replicas,
         }
+        self._ensure_cursors()
         # Engines may bind one source concurrently: the first binding compiles,
         # validates and then publishes rounds and layout together; any other
         # layout is rejected.
-        with _BIND_LOCK:
+        with self._init_lock:
             if self._compiled_for is not None:
                 if self._compiled_for != layout:
                     raise RuntimeError(
@@ -674,6 +671,7 @@ class ScheduledMixtureWorkSource(_MixtureWorkSource):
     @property
     def total_samples(self) -> int | float:
         """``float("inf")`` when unbounded; otherwise undefined for a schedule."""
+        self._ensure_cursors()
         if self._total_samples is None or not self._repeat_covers_remaining_schedule():
             raise RuntimeError(
                 "total_samples is unavailable for a scheduled work source: its "

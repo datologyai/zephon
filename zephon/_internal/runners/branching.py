@@ -10,10 +10,11 @@ A branch point runs in three places:
   wherever U runs, even when U is the fetch op or runs in an earlier stage
   than the branch ops.
 - U's routing edge (:class:`RoutingEdge`), on a pump thread, reads and
-  removes those indexes and cuts each result of U into a group: a
-  :class:`GroupHeader` for the aggregator, a :class:`Slice` for each branch
-  op, and a finished :class:`Part` for each passthrough branch. Nothing after
-  the edge sees the index.
+  removes those indexes and cuts each result of U into groups, one per run
+  of records from one lane, with each flush or end-of-data sentinel on its
+  own. A group is a :class:`GroupHeader` for the aggregator, a
+  :class:`Slice` for each branch op, and a finished :class:`Part` for each
+  passthrough branch. Nothing after the edge sees the index.
 - The :class:`BranchAggregator` collects each branch's parts, rebuilds every
   group in input order and forwards it to the op after the branches (J).
 
@@ -33,7 +34,7 @@ from typing import NamedTuple
 
 from zephon._internal.branching import Router
 from zephon._internal.graph import Merge
-from zephon.types import SampleBatch, SampleCursor, SampleMeta, SampleRecord
+from zephon.types import LaneId, SampleBatch, SampleCursor, SampleMeta, SampleRecord
 
 BRANCH_TAG = "_branch"
 """Metadata tag that carries a record's branch index from U's worker to U's edge."""
@@ -115,7 +116,7 @@ class GroupHeader:
     """What the aggregator needs to rebuild group ``k`` in input order.
 
     Attributes:
-        k: Group number, in the order U emitted its results.
+        k: Group number, in the order the routing edge cut U's results.
         entries: The group's inputs in input order: an :class:`Input` for each
             data record, or a tombstone record, which goes out unchanged.
         expected: Branches that return a part for this group, in the router's
@@ -174,11 +175,13 @@ class RoutedGroup:
 class RoutingEdge:
     """Cuts U's results into groups for one split, on U's pump.
 
-    Each result becomes group k, numbered in the order U emits results, so k
-    is deterministic when U emits in seq order. The edge reads the branch index
-    that :func:`tag_branches` wrote on each record and removes it, touching
-    only metadata: branch ops, the aggregator and J see each record's original
-    tags, and a payload is never read.
+    Each result becomes one group per run of records from one lane (see
+    :meth:`route`), numbered k in the order U emits them. The cuts depend on
+    the result alone, so k is deterministic when U emits in seq order. The
+    edge reads the branch index that :func:`tag_branches` wrote on each
+    record and removes it, touching only metadata: branch ops, the
+    aggregator and J see each record's original tags, and a payload is never
+    read.
     """
 
     def __init__(
@@ -217,10 +220,19 @@ class RoutingEdge:
     def route(self, items: Sequence[SampleRecord | SampleBatch]) -> list[RoutedGroup]:
         """Cut one result of U into groups.
 
-        A result is one group. A flush or end-of-data sentinel is a group of
-        its own that goes to every branch op, so a result holding one is cut
-        around it. Tombstones stay in the header in input order. An empty
-        result makes no group.
+        A group is a run of data records from one lane, so a result whose
+        lanes all match is one group. A new group starts wherever the lane
+        changes: a branch op's accumulator batches by lane, and a forced
+        flush emits lane by lane, so a slice holding lane 0, lane 1, then
+        lane 0 again would come back out of input order. A flush or
+        end-of-data sentinel is a group of its own that goes to every branch
+        op, so a result holding one is cut around it.
+
+        Tombstones stay in the header of the group they fall in, in input
+        order, and their lane neither starts a group nor sets one. No branch
+        op sees a tombstone, so its lane cannot reorder a slice, and the
+        aggregator puts it back where it was; cutting there would only make
+        smaller slices. An empty result makes no group.
 
         Raises:
             TypeError: If an item is not a ``SampleRecord``.
@@ -228,18 +240,27 @@ class RoutingEdge:
         """
         groups: list[RoutedGroup] = []
         run: list[SampleRecord] = []
+        # The lane of the run's data records; None until the run has one.
+        lane: LaneId | None = None
         for item in items:
             if not isinstance(item, SampleRecord):
                 raise TypeError(
                     f"{self._split} routes single records, got {type(item).__name__}"
                 )
-            if _is_control(item.meta):
+            meta = item.meta
+            if _is_control(meta):
                 if run:
                     groups.append(self._data_group(run))
                     run = []
+                    lane = None
                 groups.append(self._sentinel_group(item))
-            else:
-                run.append(item)
+                continue
+            if not meta.tombstone:
+                if lane is not None and meta.lane_id != lane:
+                    groups.append(self._data_group(run))
+                    run = []
+                lane = meta.lane_id
+            run.append(item)
         if run:
             groups.append(self._data_group(run))
         return groups

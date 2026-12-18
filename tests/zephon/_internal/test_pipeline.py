@@ -1,9 +1,12 @@
 """Unit tests for pipeline options and output notification."""
 
 import gc
+import inspect
 import multiprocessing
 import pickle
+import threading
 from collections.abc import Generator, Iterator
+from functools import wraps
 from typing import Any
 from unittest.mock import Mock, patch
 from weakref import ref
@@ -15,7 +18,7 @@ from zephon._internal import pipeline as pipeline_module
 from zephon._internal.graph import Merge, Plan, Split
 from zephon._internal.pipeline import Pipeline
 from zephon._internal.record_ops import Branch
-from zephon.types import SampleMeta, SampleRecord
+from zephon.types import SampleBatch, SampleMeta, SampleRecord, StreamItem
 
 
 def test_checkpoint_encoding_wraps_the_collected_state() -> None:
@@ -32,6 +35,29 @@ def test_checkpoint_encoding_wraps_the_collected_state() -> None:
     assert pipe._checkpoint_state.call_count == 2
 
 
+@pytest.mark.parametrize("world_size", [1, 2])
+@pytest.mark.parametrize("iterating", [False, True], ids=["warmup", "consuming"])
+def test_mtp_checkpoint_with_a_pending_restore(
+    iterating: bool, world_size: int
+) -> None:
+    pipe = Pipeline(Mock()).options(mtp_mode=True, world_size=world_size)
+    pending = {"position": 1}
+    child = Mock()
+    child.checkpoint.return_value = {"position": 2}
+    pipe._sp = child
+    pipe._pending_restore = pending
+    pipe._iterating = iterating
+
+    checkpoint = pipe.checkpoint()
+
+    if iterating or world_size > 1:
+        child.checkpoint.assert_called_once_with()
+        assert checkpoint == {"position": 2}
+    else:
+        child.checkpoint.assert_not_called()
+        assert checkpoint == pending and checkpoint is not pending
+
+
 def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
     pipe = object.__new__(Pipeline)
     pipe._engine = None
@@ -45,6 +71,25 @@ def test_invalid_checkpoint_bytes_do_not_start_a_runtime() -> None:
         decode.assert_called_once_with(b"invalid")
     assert pipe._engine is None
     assert pipe._pending_restore is None
+
+
+@pytest.mark.parametrize("completed_round", [None, "round-2"])
+def test_close_warmed_mtp_preserves_restore_and_completed_round(
+    completed_round: str | None,
+) -> None:
+    pipe = Pipeline(Mock())
+    saved = {"last_round_id": "round-1", "position": 1}
+    pipe._pending_restore = saved
+    child = pipe._sp = Mock(last_round_id=completed_round)
+
+    pipe.close()
+
+    child.close.assert_called_once_with()
+    if completed_round is None:
+        assert pipe._pending_restore is saved
+    else:
+        assert pipe._pending_restore == {"last_round_id": "round-2", "position": 1}
+        assert saved == {"last_round_id": "round-1", "position": 1}
 
 
 def test_close_unstarted_iterator_preserves_pending_restore() -> None:
@@ -232,7 +277,7 @@ def test_controls_do_not_notify_delivery_or_escape_the_tail(use_monotone: bool) 
             )
         yield record
 
-    iterator = pipe._yield_while_notifying(source())
+    iterator = pipe._yield_while_notifying(source(), pipeline_module._raw_item)
     try:
         assert next(iterator) is record
         engine.record_delivery.assert_called_once_with(0)
@@ -247,6 +292,51 @@ def test_controls_do_not_notify_delivery_or_escape_the_tail(use_monotone: bool) 
     finally:
         # Leave end-of-stream cleanup to integration tests.
         iterator.close()
+
+
+@pytest.mark.parametrize("upstream_error", [False, True])
+def test_inline_collation_failure_closes_prefetch_with_live_traceback(
+    monkeypatch: pytest.MonkeyPatch, upstream_error: bool
+) -> None:
+    data = make_inmem_dataset("tiny", [{"x": i} for i in range(5)])
+    pipe = (
+        Pipeline(FakeIndexableWorkSource(data))
+        .batch(1)
+        .options(
+            runner="inline", mtp_mode=False, prefetch_batches=1, canonical_replicas=1
+        )
+    )
+    build = pipeline_module.Engine.build_iter
+    full = threading.Event()
+    producer: threading.Thread | None = None
+
+    def batches(engine: pipeline_module.Engine) -> Iterator[StreamItem]:
+        nonlocal producer
+        producer = threading.current_thread()
+        for index, batch in enumerate(build(engine)):
+            if index == 2:
+                # The consumer has batch one and the only queue slot holds batch two.
+                full.set()
+                if upstream_error:
+                    raise RuntimeError("later producer failure")
+            yield batch
+
+    def fail(batch: SampleBatch) -> None:
+        assert full.wait(timeout=5)
+        raise ValueError("bad training batch")
+
+    monkeypatch.setattr(pipeline_module.Engine, "build_iter", batches)
+    try:
+        with pytest.raises(ValueError, match="bad training batch") as error:
+            next(iter(pipe.collate(fail)))
+    finally:
+        pipe.close()
+    assert producer is not None
+    producer.join(timeout=2)
+    assert not producer.is_alive()
+    assert error.value.__traceback__ is not None
+    if upstream_error:
+        assert "later producer failure" in error.value.__notes__[0]
 
 
 @pytest.fixture
@@ -275,15 +365,17 @@ def test_inline_gc_freeze_policy_and_close(
 
     engine.close.side_effect = gc_freeze_guard.return_value.close.assert_not_called
     monkeypatch.setattr(pipe, "_build_raw_iter", build)
-    monkeypatch.setattr(pipe, "_yield_while_notifying", lambda iterator: iterator)
+    monkeypatch.setattr(
+        pipe, "_yield_while_notifying", lambda iterator, convert: iterator
+    )
     if daemon_fallback:
         monkeypatch.setattr(
             multiprocessing, "current_process", lambda: Mock(daemon=True)
         )
         with pytest.warns(RuntimeWarning, match="Falling back"):
-            assert list(pipe._iter_body()) == [1, 2]
+            assert list(pipe._iter_body(pipeline_module._raw_item)) == [1, 2]
     else:
-        assert list(pipe._iter_inline()) == [1, 2]
+        assert list(pipe._iter_inline(pipeline_module._raw_item)) == [1, 2]
     engine.close.assert_called_once_with()
     gc_freeze_guard.return_value.close.assert_called_once_with()
 
@@ -297,7 +389,7 @@ def test_inline_releases_gc_freeze_when_engine_construction_fails(
         pipe, "_build_raw_iter", Mock(side_effect=RuntimeError("build"))
     )
     with pytest.raises(RuntimeError, match="build"):
-        next(pipe._iter_inline())
+        next(pipe._iter_inline(pipeline_module._raw_item))
     gc_freeze_guard.assert_called_once_with(True)
     gc_freeze_guard.return_value.close.assert_called_once_with()
 
@@ -321,7 +413,7 @@ def test_mtp_cleanup_captures_local_progress(
     child.checkpoint.return_value = terminal_state
     monkeypatch.setattr("zephon._internal.mtp.MTPPipeline", Mock(return_value=child))
 
-    iterator = pipe._iter_mtp()
+    iterator = pipe._iter_mtp(pipeline_module._raw_item)
     assert next(iterator) == 1
     if termination == "failed":
         with pytest.raises(RuntimeError, match="source failed"):
@@ -402,7 +494,7 @@ def test_mtp_without_final_snapshot_requires_checkpoint_before_exhaustion(
         pipe, "_ensure", Mock(side_effect=AssertionError("fresh engine"))
     )
 
-    iterator = pipe._iter_mtp()
+    iterator = pipe._iter_mtp(pipeline_module._raw_item)
     assert next(iterator) == 1
     assert pipe.checkpoint() == {"live": True}
     assert list(iterator) == []
@@ -446,7 +538,7 @@ def test_inline_checkpoint_after_exhaustion_ignores_mtp_auto_checkpoint(
     )
     monkeypatch.setattr(pipe, "_yield_while_notifying", Mock(return_value=iter([1])))
 
-    assert list(pipe._iter_inline()) == [1]
+    assert list(pipe._iter_inline(pipeline_module._raw_item)) == [1]
     assert pipe.checkpoint() == {"final": True}
     engine.close.assert_called_once_with()
 
@@ -647,3 +739,211 @@ def test_branch_invalidates_the_cached_plan() -> None:
     pipe.branch(_route, {"text": lambda b: b})
 
     assert pipe._plan is None
+
+
+def test_collate_defaults_to_sample_batch_to_training() -> None:
+    assert (
+        inspect.signature(Pipeline.collate).parameters["fn"].default
+        is SampleBatch.to_training
+    )
+
+
+def test_collate_checks_batch_and_keywords_without_mutating_the_builder() -> None:
+    pipe = Pipeline(FakeIndexableWorkSource(make_inmem_dataset("tiny", [{"x": 1}])))
+    with pytest.raises(ValueError, match="preceding batch"):
+        pipe.collate()
+    pipe.batch(2).map_batch(lambda batch: batch)
+    with pytest.raises(TypeError, match="return_lables"):
+        pipe.collate(return_lables=True)
+    training = pipe.collate()
+    lengths = pipe.collate(lambda batch: len(batch.records))
+    assert training.pipeline is lengths.pipeline is pipe
+    assert lengths.options(mtp_prefetch=1) is lengths
+    assert pipe.map_batch(lambda batch: batch) is pipe
+
+
+def test_collate_validates_decorated_callable_before_iteration() -> None:
+    pipe = Pipeline(
+        FakeIndexableWorkSource(make_inmem_dataset("tiny", [{"x": 1}]))
+    ).batch(1)
+
+    def prepare(batch: SampleBatch, *, limit: int) -> int:
+        return min(len(batch.records), limit)
+
+    @wraps(prepare)
+    def decorated(*args: Any, **kwargs: Any) -> int:
+        return prepare(*args, **kwargs)
+
+    with pytest.raises(TypeError, match="limti"):
+        pipe.collate(decorated, limit=2, limti=2)
+    with pytest.raises(TypeError, match="limit"):
+        pipe.collate(decorated)
+    pipe.collate(decorated, limit=2)
+
+
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx", "expect_discovery"),
+    [
+        ("fork", "spawn", True),
+        ("spawn", "fork", True),
+        ("spawn", "forkserver", False),
+    ],
+)
+def test_cloud_preparation_precedes_token_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str,
+    expect_discovery: bool,
+) -> None:
+    work = Mock(requires_token_priming=True, datasets_by_id={})
+    pipe = Pipeline(work).options(
+        mtp_mode=True, mp_context=worker_ctx, mtp_mp_context=mtp_ctx
+    )
+    calls: list[str] = []
+    work.prime.side_effect = lambda **kwargs: calls.append("prime")
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork",
+        lambda datasets, options, *, fork_required: calls.append("discover"),
+    )
+    pipe._prime_worksource()
+    assert calls == (["discover", "prime"] if expect_discovery else ["prime"])
+
+
+@pytest.mark.parametrize(
+    ("runner", "launch_mtp", "mtp_ctx", "entry", "fork_required"),
+    [
+        ("inline", False, None, "iteration", None),
+        ("process", False, None, "iteration", True),
+        ("process", True, "spawn", "iteration", None),
+        ("inline", True, None, "iteration", True),
+        ("process", True, "spawn", "checkpoint", False),
+    ],
+)
+def test_cloud_preparation_for_pinned_mixture(
+    runner: str,
+    launch_mtp: bool,
+    mtp_ctx: str | None,
+    entry: pipeline_module._StartupEntry,
+    fork_required: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(_priming_may_start_workers=False)).options(
+        runner=runner, mp_context="fork", mtp_mp_context=mtp_ctx
+    )
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    pipe._prepare_cloud_for_startup(launch_mtp=launch_mtp, entry=entry)
+    if fork_required is not None:
+        prepare.assert_called_once_with(
+            pipe.ws.datasets_by_id,
+            pipe._options.io_options,
+            fork_required=fork_required,
+        )
+    else:
+        prepare.assert_not_called()
+
+
+def test_iteration_checks_for_fork_before_reusing_checkpoint_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = _branch_pipeline().options(runner="process", mp_context="fork")
+    engine = Mock(_closed=False)
+    pipe._engine = engine
+    guard = Mock(side_effect=RuntimeError("unsafe fork"))
+    monkeypatch.setattr(pipeline_module, "check_obstore_before_fork", guard)
+    with pytest.raises(RuntimeError, match="unsafe fork"):
+        pipe._build_raw_iter()
+    engine.build_iter.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("worker_ctx", "mtp_ctx"), [("fork", "spawn"), ("spawn", "fork")]
+)
+def test_torch_wrapper_does_not_commit_the_trainer_to_a_fork(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_ctx: str,
+    mtp_ctx: str,
+) -> None:
+    pytest.importorskip("torch")
+    work = Mock(
+        requires_token_priming=True, _priming_may_start_workers=True, datasets_by_id={}
+    )
+    pipe = Pipeline(work).options(
+        runner="process", mtp_mode=True, mp_context=worker_ctx, mtp_mp_context=mtp_ctx
+    )
+    prepare = Mock()
+    monkeypatch.setattr(
+        "zephon._internal.pipeline.prepare_cloud_catalogs_for_fork", prepare
+    )
+    pipe.to_torch_dataset()
+    prepare.assert_called_once_with({}, pipe._options.io_options, fork_required=False)
+    work.prime.assert_called_once()
+
+
+def test_start_requires_mtp() -> None:
+    with pytest.raises(RuntimeError, match="mtp_mode=True"):
+        Pipeline(Mock()).options(mtp_mode=False).start()
+
+
+def test_start_reuses_runtime_and_blocks_live_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = Mock()
+    monkeypatch.setattr("zephon._internal.mtp.MTPPipeline", factory)
+    work = Mock(requires_token_priming=False)
+    pipe = Pipeline(work).options(mtp_mode=True, auto_validation="off")
+    factory.return_value.convert = pipeline_module._raw_item
+    pipe.start()
+    pipe.start()
+    assert factory.call_count == 1
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.options(max_workers=2)
+    with pytest.raises(RuntimeError, match="Close"):
+        pipe.enable_observability()
+    pipe.close()
+    pipe.close()
+    factory.return_value.close.assert_called_once_with()
+    assert pipe.mtp_queue_stats() is None
+
+
+def test_failed_mtp_launch_preserves_saved_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(requires_token_priming=False)).options(
+        mtp_mode=True, auto_validation="off"
+    )
+    checkpoint = {"completed": True}
+    pipe._last_state = checkpoint
+    pipe._mtp_started = True
+    monkeypatch.setattr(
+        "zephon._internal.mtp.MTPPipeline", Mock(side_effect=OSError("launch failed"))
+    )
+    with pytest.raises(OSError, match="launch failed"):
+        pipe.start()
+    assert pipe.checkpoint() is checkpoint
+
+
+def test_checkpoint_timeout_allows_warmup_to_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pipe = Pipeline(Mock(requires_token_priming=False)).options(
+        mtp_mode=True, auto_validation="off"
+    )
+    first, second = Mock(_closed=False), Mock()
+
+    def timeout():
+        first._closed = True
+        raise RuntimeError("Checkpoint timed out")
+
+    first.checkpoint.side_effect = timeout
+    monkeypatch.setattr(
+        "zephon._internal.mtp.MTPPipeline", Mock(side_effect=[first, second])
+    )
+    pipe.start()
+    with pytest.raises(RuntimeError, match="timed out"):
+        pipe.checkpoint()
+    pipe.start()
+    assert pipe._sp is second
+    pipe.close()

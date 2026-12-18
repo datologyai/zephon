@@ -633,7 +633,9 @@ class _PlainWorkSource(WorkSource):
 
 
 def test_worksource_requires_token_priming_defaults_false():
-    assert _PlainWorkSource().requires_token_priming is False
+    ws = _PlainWorkSource()
+    assert ws.requires_token_priming is False
+    assert ws._priming_may_start_workers is False
 
 
 def test_worksource_prime_is_a_noop_accepting_keyword_context():
