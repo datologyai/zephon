@@ -23,17 +23,30 @@ import cloudpickle
 import pytest
 
 from tests.zephon._internal.runners._branch_helpers import (
+    _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
+    _HOLDING_OPS,
     _VIA,
+    _WINDOW_NAMES,
+    _ab_inputs,
+    _ab_stage,
+    _assert_window_names,
     _branch_rec,
     _branch_recs,
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _closed,
     _failing_midway_stage,
     _failing_stage,
+    _held_chain_inputs,
+    _held_chain_stage,
+    _held_record_list,
+    _held_reference_stage,
     _mark,
+    _merged_stage,
+    _names,
     _Nothing,
     _paths,
     _records,
@@ -43,6 +56,8 @@ from tests.zephon._internal.runners._branch_helpers import (
     _Stray,
     _Twice,
     _unreleased,
+    _window_inputs,
+    _window_stages,
 )
 
 # ``ZEPHON_WATCHDOG_POLL_S`` is tightened in
@@ -69,6 +84,7 @@ from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     RunnerResult,
     WorkerCrashed,
+    _BranchPoint,
 )
 from zephon._internal.runners.process import ProcessStageRunner, _WorkerCommand
 from zephon._internal.stream import LazyPayload
@@ -3414,3 +3430,66 @@ def test_process_runner_posts_a_dropped_branch_batch_again_when_a_worker_dies(
         (i, ("u", "text")) for i in range(24) if i != 3
     ]
     assert [r.meta.chunk_offset for r in out if r.meta.tombstone] == [3]
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("flush", [False, True], ids=["end", "flush"])
+def test_process_runner_puts_a_held_record_where_the_input_that_released_it_was(
+    processes: MakeProcesses, flush: bool
+) -> None:
+    out = list(processes(_ab_stage()).run(iter(_ab_inputs(flush=flush))))
+
+    assert _names(out) == _AB_NAMES + (["F"] if flush else [])
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("holding", list(_HOLDING_OPS))
+def test_process_runner_runs_a_branch_that_holds_records_as_one_op_would(
+    processes: MakeProcesses, holding: str, deterministic: bool
+) -> None:
+    make = _HOLDING_OPS[holding]
+    reference = processes(_held_reference_stage(make()))
+    expected = list(reference.run(iter(_held_chain_inputs())))
+    runner = processes(
+        _held_chain_stage(make(), parallelism=3), deterministic=deterministic
+    )
+
+    out = list(runner.run(iter(_held_chain_inputs())))
+
+    if deterministic:
+        assert _held_record_list(out) == _held_record_list(expected)
+    else:
+        assert _closed(out) == _closed(expected)
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("algorithm", list(_WINDOW_NAMES))
+def test_process_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
+    processes: MakeProcesses,
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str,
+    deterministic: bool,
+) -> None:
+    # One group open at a time, and b0 and b5 are slow.
+    monkeypatch.setattr(_BranchPoint, "window", lambda self: 1)
+    first, second = _window_stages(algorithm)
+    tagged = processes(first, stage_output_mode="microbatches").run(
+        iter(_window_inputs())
+    )
+
+    out = list(processes(second, deterministic=deterministic).run(tagged))
+
+    _assert_window_names(_names(out), algorithm, deterministic=deterministic)
+
+
+@pytest.mark.timeout(120)
+def test_process_runner_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart(
+    processes: MakeProcesses,
+) -> None:
+    with pytest.raises(RuntimeError, match="branch ops must be record-local"):
+        list(processes(_merged_stage()).run(iter(_ab_inputs(flush=False))))

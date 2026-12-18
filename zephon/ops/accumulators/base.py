@@ -102,6 +102,22 @@ class Accumulator(ABC, Generic[T]):
         """
         return False
 
+    @property
+    def holds_per_lane(self) -> bool:
+        """Whether its op may hold records as the last op of a ``branch()`` branch.
+
+        A branch op runs record by record: its outputs normally descend from
+        one input each. An op whose accumulator holds records across pushes
+        and combines them, such as a packer, may still end a branch when this
+        returns True. Its branch then pushes one record at a time and places
+        each batch the accumulator releases at the record whose push released
+        it. Return True only if the accumulator keeps everything it holds per
+        lane, a mid-stream ``flush(reset=True, lane_id=...)`` emits and fully
+        resets that lane, and its output does not depend on how many records
+        each ``push_many()`` call gets. Default False.
+        """
+        return False
+
     def has_pending_data(self, lane_id: int | None = None) -> bool:
         """Return True if buffered data would be emitted on flush().
 

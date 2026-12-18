@@ -19,7 +19,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from zephon.ops.accumulators import CountingAccumulator, PassthroughAccumulator
+from zephon._internal.ops.batch import Batch
+from zephon._internal.ops.ensure_mixture import EnsureMixture
+from zephon._internal.ops.map_transform import MapBatchTransform
+from zephon._internal.ops.pack_sequences import PackSequences
+from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
+from zephon.ops.accumulators import (
+    Accumulator,
+    CountingAccumulator,
+    PassthroughAccumulator,
+)
+from zephon.ops.base import BaseOp
 from zephon.types import SamplePayload
 
 if TYPE_CHECKING:
@@ -96,14 +106,14 @@ class Router:
         )
 
 
-def stateless_violation(node: "Node[Any]") -> str | None:
-    """Return why ``node`` cannot run inside a branch, or ``None`` if it can.
+def record_local_violation(node: "Node[Any]") -> str | None:
+    """Return why ``node`` cannot run inside a branch record by record, or ``None``.
 
-    A branch op must give the same output however the runner cuts its input
-    into batches, because the runner flushes it after every slice: every
-    output descends from one input in input order, its traits do not depend
-    on batch shape or serial state, and its accumulator only sets batch
-    boundaries.
+    A record-local branch op must give the same output however the runner
+    cuts its input into batches, because the runner flushes it after every
+    slice: every output descends from one input in input order, its traits
+    do not depend on batch shape or serial state, and its accumulator only
+    sets batch boundaries. Every branch op but the last runs this way.
     """
     traits = node.op.traits()
     if not traits.preserves_cursor_order:
@@ -112,10 +122,9 @@ def stateless_violation(node: "Node[Any]") -> str | None:
         return "its output depends on batch shape (batch_shape_sensitive=True)"
     if traits.requires_serial_state:
         return "it keeps serial state across calls (requires_serial_state=True)"
-    try:
-        accumulator = node.op.accumulator(deterministic=True, ctx={})
-    except Exception as exc:  # noqa: BLE001 - report any construction failure
-        return f"its accumulator could not be built at plan time ({exc!r})"
+    accumulator = _plan_accumulator(node.op)
+    if isinstance(accumulator, str):
+        return accumulator
     if type(accumulator) not in _BATCHING_ONLY_ACCUMULATORS:
         return (
             f"its accumulator {type(accumulator).__name__} may hold records "
@@ -123,3 +132,68 @@ def stateless_violation(node: "Node[Any]") -> str | None:
             "PassthroughAccumulator"
         )
     return None
+
+
+def holds_records(op: BaseOp, accumulator: Accumulator[Any] | None = None) -> bool:
+    """Whether ``op`` asks to hold records across groups at the end of a branch.
+
+    ``PackSequences`` does, and so does an op whose accumulator sets
+    :attr:`~zephon.ops.accumulators.Accumulator.holds_per_lane`. Such an op
+    runs in holding mode when it is the last op of its branch (see
+    :func:`holding_violation`).
+
+    Args:
+        op: The op.
+        accumulator: The op's accumulator when the caller already built it;
+            otherwise one is built as the planner does.
+    """
+    if isinstance(op, PackSequences):
+        return True
+    if accumulator is None:
+        built = _plan_accumulator(op)
+        if isinstance(built, str):
+            return False
+        accumulator = built
+    return accumulator.holds_per_lane
+
+
+def holding_violation(node: "Node[Any]") -> str | None:
+    """Return why ``node`` cannot hold records as a branch's last op, or ``None``.
+
+    A holding op keeps its branch's records in its accumulator across groups,
+    and the merge places each batch it releases at the record whose push
+    released it. That matches one op that holds one branch's records and
+    passes the others through only if the accumulator's output does not
+    depend on how many records each push brings, its state is per lane, and
+    it emits records. ``PackSequences`` qualifies without a shuffle; a custom
+    op opts in with its accumulator's ``holds_per_lane``.
+    """
+    op = node.op
+    if isinstance(op, PackSequences) and op.shuffle_strategy is not None:
+        return (
+            f"PackSequences with shuffle_strategy={op.shuffle_strategy!r} reorders "
+            "each batch pushed into it, and a branch pushes one record at a time; "
+            "use shuffle_strategy=None"
+        )
+    if isinstance(op, (ShuffleBuffer, EnsureMixture)):
+        return f"{type(op).__name__} reorders records across groups"
+    if isinstance(op, (Batch, MapBatchTransform)):
+        return "it outputs SampleBatch, and a branch merges single records"
+    if op.traits().requires_serial_state:
+        return "it keeps serial state across calls (requires_serial_state=True)"
+    if not holds_records(op):
+        accumulator = _plan_accumulator(op)
+        if isinstance(accumulator, str):
+            return accumulator
+        return (
+            f"its accumulator {type(accumulator).__name__} does not set holds_per_lane"
+        )
+    return None
+
+
+def _plan_accumulator(op: BaseOp) -> Accumulator[Any] | str:
+    """Build ``op``'s accumulator as the planner sees it, or say why it failed."""
+    try:
+        return op.accumulator(deterministic=True, ctx={})
+    except Exception as exc:  # noqa: BLE001 - report any construction failure
+        return f"its accumulator could not be built at plan time ({exc!r})"

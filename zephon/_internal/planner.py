@@ -5,7 +5,11 @@
 
 import dataclasses
 
-from zephon._internal.branching import stateless_violation
+from zephon._internal.branching import (
+    holding_violation,
+    holds_records,
+    record_local_violation,
+)
 from zephon._internal.graph import Graph, Merge, Node, Plan, Split, Stage, Vertex
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
@@ -47,7 +51,7 @@ class Planner:
         branch_ops = self._branch_ops(graph)
         nodes = self._with_replay_filters(graph)
         self._validate_map_batch_ordering(nodes)
-        self._validate_branch_ops(graph.merges, branch_ops)
+        holding = self._validate_branch_ops(graph.merges, branch_ops)
         branch_placement = self._branch_placements(graph.merges, branch_ops)
 
         stages: list[Stage] = []
@@ -92,7 +96,10 @@ class Planner:
         self._place_branch_points(stages, graph.merges, branch_ops)
 
         indexable = True
-        preserves_cursor_order = True
+        # An op that holds a branch's records lets the merge emit later
+        # records of other branches first, whatever its traits say. Flush
+        # sentinels must bound what it holds, so the plan is not monotone.
+        preserves_cursor_order = not holding
         records_changed_by: list[str] = []
         records_undeclared_by: list[str] = []
         for stage in stages:
@@ -293,24 +300,43 @@ class Planner:
     @staticmethod
     def _validate_branch_ops(
         merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
-    ) -> None:
-        """Reject branch ops that are not stateless and record-local.
+    ) -> bool:
+        """Reject branch ops that can run neither record by record nor holding.
 
-        The runner flushes a branch op after every slice of the split's
-        output, so its output must not depend on how its input is cut into
-        batches.
+        The runner flushes a record-local branch op after every slice of the
+        split's output, so its output must not depend on how its input is cut
+        into batches. A branch's last op may instead hold records across
+        groups, as ``PackSequences`` does; the ops before it stay
+        record-local.
+
+        Returns:
+            Whether any branch's last op holds records.
         """
+        holding = False
         for merge in merges:
             for branch, chain in branch_ops[id(merge)].items():
-                for node in chain:
-                    reason = stateless_violation(node)
+                for node, after in zip(chain, [*chain[1:], None]):
+                    holds = holds_records(node.op)
+                    if holds and after is None:
+                        reason = holding_violation(node)
+                        holding = True
+                    elif holds:
+                        reason = (
+                            "it holds records across groups, which only the last "
+                            "op of a branch may do"
+                        )
+                    else:
+                        reason = record_local_violation(node)
                     if reason is not None:
                         raise ValueError(
                             f"op {node.name!r} in branch {branch!r} of "
                             f"{merge.split.name} cannot run in a branch: {reason}. "
-                            "Branches take only stateless, record-local ops; add "
-                            "this op after the branch() call."
+                            "Branches take stateless, record-local ops, and as "
+                            "their last op one that holds records per lane "
+                            "(PackSequences, or an op whose accumulator sets "
+                            "holds_per_lane); add this op after the branch() call."
                         )
+        return holding
 
     @staticmethod
     def _branch_placements(

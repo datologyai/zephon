@@ -19,7 +19,9 @@ from tests.fuzzing.checkpoint_oracle import (
     assert_source_ids_delivered_once,
     consume_windows,
 )
+from tests.helpers.holding import Combine
 from zephon import Dataset, InMemoryShard, Pipeline
+from zephon.pipeline import Branch
 from zephon.work import StaticMixtureWorkSource
 
 pytestmark = [
@@ -53,6 +55,9 @@ class CheckpointScenario:
     shuffle_buffer: int
     seed: int
     runners: tuple[Runner, ...]
+    # The branch of even samples ends in an op that holds records, joining
+    # every two of a lane into one.
+    branch_holds: bool = False
 
 
 @st.composite
@@ -61,6 +66,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
     sample_count = draw(st.integers(min_value=16, max_value=48))
     output_shape = draw(st.sampled_from(["records", "batch", "pack"]))
     with_shuffle = draw(st.booleans())
+    with_branch = draw(st.booleans())
     return CheckpointScenario(
         sample_count=sample_count,
         chunk_size=draw(st.sampled_from([1, 2, 4, 8])),
@@ -69,7 +75,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
         stage_prefetch=draw(st.sampled_from([0, 1, 2, 4])),
         final_prefetch=draw(st.sampled_from([0, 1, 4, 8])),
         queue_capacity=draw(st.sampled_from([1, 2, 4, 8])),
-        with_branch=draw(st.booleans()),
+        with_branch=with_branch,
         batch_size=(
             draw(st.integers(min_value=2, max_value=8))
             if output_shape == "batch"
@@ -94,6 +100,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
                 )
             )
         ),
+        branch_holds=with_branch and draw(st.booleans()),
     )
 
 
@@ -110,16 +117,14 @@ def _make_pipeline(scenario: CheckpointScenario, *, runner: Runner) -> Pipeline:
     )
     pipeline = Pipeline(work).decode_text(parallelism=scenario.max_workers)
     if scenario.with_branch:
-        # Even samples go through an op; odd ones pass through.
-        pipeline = pipeline.branch(
-            _parity,
-            {
-                "even": lambda b: b.map_transform(
-                    _shout, parallelism=scenario.max_workers
-                ),
-                "odd": lambda b: b,
-            },
-        )
+        # Even samples go through an op, or two; odd ones pass through.
+        def even(branch: Branch) -> Branch:
+            branch.map_transform(_shout, parallelism=scenario.max_workers)
+            if scenario.branch_holds:
+                branch.add_op(Combine(2, join=_join_texts))
+            return branch
+
+        pipeline = pipeline.branch(_parity, {"even": even, "odd": lambda b: b})
     if scenario.pack_max_length is not None:
         pipeline = pipeline.map_transform(_add_token_ids)
     if scenario.shuffle_algorithm is not None:
@@ -178,6 +183,11 @@ def _shout(payload: dict) -> dict:
     return {**payload, "text": payload["text"].upper()}
 
 
+def _join_texts(payloads: list[dict]) -> dict:
+    """One payload whose text ends with the last sample's index."""
+    return {"text": "+".join(payload["text"] for payload in payloads)}
+
+
 def _add_token_ids(payload: dict) -> dict:
     """Attach deterministic variable-length tokens for generated pack cases."""
     index = int(payload["text"].rsplit("-", 1)[1])
@@ -189,7 +199,7 @@ def _assert_source_coverage(
     scenario: CheckpointScenario,
 ) -> None:
     expected = _expected_sample_ids(scenario)
-    if scenario.pack_max_length is None:
+    if scenario.pack_max_length is None and not scenario.branch_holds:
         assert_source_ids_delivered_once(windows, expected)
     else:
         assert_source_contributors_closed_once(windows, expected)
@@ -372,3 +382,40 @@ def test_repeated_checkpoint_restores_tail_round_robin_pointer() -> None:
     final, _ = consume_windows(final_pipeline)
 
     assert first + second + final == baseline
+
+
+@pytest.mark.parametrize("pack_max_length", [None, 8], ids=["records", "pack"])
+def test_a_branch_that_holds_records_replays_exactly(
+    pack_max_length: int | None,
+) -> None:
+    """A checkpoint while the branch holds an even sample resumes exactly."""
+    scenario = CheckpointScenario(
+        sample_count=32,
+        chunk_size=2,
+        canonical_replicas=2,
+        max_workers=2,
+        stage_prefetch=1,
+        final_prefetch=1,
+        queue_capacity=2,
+        with_branch=True,
+        batch_size=None,
+        pack_max_length=pack_max_length,
+        shuffle_algorithm=None,
+        shuffle_buffer=2,
+        seed=0,
+        runners=("threads", "inline"),
+        branch_holds=True,
+    )
+    baseline, _ = consume_windows(_make_pipeline(scenario, runner="inline"))
+    _assert_source_coverage(baseline, scenario)
+
+    for limit in (3, 7):
+        prefix, checkpoint = consume_windows(
+            _make_pipeline(scenario, runner="threads"), limit=limit, checkpoint=True
+        )
+        assert checkpoint is not None
+        resumed_pipeline = _make_pipeline(scenario, runner="inline")
+        resumed_pipeline.restore(deepcopy(checkpoint))
+        suffix, _ = consume_windows(resumed_pipeline)
+
+        assert prefix + suffix == baseline
