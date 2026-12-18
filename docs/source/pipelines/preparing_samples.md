@@ -33,9 +33,9 @@ storage, also copy the model's `config.json` from the same revision. If that fil
 is present, Zephon uses the tokenizer as loaded by Transformers. Without it,
 Transformers 5 can split text differently, so Zephon compares token IDs for a few
 examples against `tokenizer.json`. Zephon warns if it fixes a mismatch and raises
-an error if it can't do so safely. This check can flag intentional changes or
-miss differences on other inputs. Call `pipeline.preflight_tokenizers()` to
-catch loading errors before training.
+an error if it can't do so safely. This check can flag intentional post-hoc
+changes to the JSON files or miss differences on other inputs. Call
+`pipeline.preflight_tokenizers()` to catch loading errors before training.
 
 For higher text-tokenization throughput, you can use `tokenizers` v1. It follows the
 configuration files shipped with the tokenizer in its Hugging Face repository or
