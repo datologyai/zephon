@@ -601,7 +601,7 @@ class _RecordOps:
 
 @dataclass(frozen=True)
 class _BranchOp:
-    """The op a `Branch` holds until ``Pipeline.branch()`` adds it."""
+    """An op a `Branch` holds until ``Pipeline.branch()`` adds it."""
 
     name: str
     op: BaseOp
@@ -612,20 +612,20 @@ class _BranchOp:
 class Branch(_RecordOps):
     """Builds one branch of ``Pipeline.branch()``.
 
-    A branch function receives an empty ``Branch`` and returns it. Call one
-    record-level method on it to add that branch's op, or none to pass records
-    through. A branch holds at most one op for now; steps that follow go on
-    the pipeline after the ``branch()`` call.
+    A branch function receives an empty ``Branch`` and returns it. Each
+    record-level method called on it adds an op to the end of the branch, so
+    ``b.decode_text().tokenize(...)`` decodes, then tokenizes, the records
+    routed to it. Calling none passes records through.
     """
 
     def __init__(self, name: str) -> None:
         """Start an empty branch called ``name``."""
         self._name = name
-        self._held: _BranchOp | None = None
+        self._held: list[_BranchOp] = []
 
     def __repr__(self) -> str:
-        """Describe the branch and the op it holds."""
-        held = self._held.name if self._held is not None else "passthrough"
+        """Describe the branch and the ops it holds, in order."""
+        held = " -> ".join(op.name for op in self._held) or "passthrough"
         return f"Branch({self._name!r}, {held})"
 
     def _invalidate_plan(self) -> None:
@@ -639,10 +639,5 @@ class Branch(_RecordOps):
         placement: str,
         parallelism: Optional[int],
     ) -> None:
-        if self._held is not None:
-            raise ValueError(
-                f"branch {self._name!r} already holds {self._held.name!r}; a "
-                "branch holds at most one op for now, so add later steps after "
-                "the branch() call"
-            )
-        self._held = _BranchOp(name, op, placement, parallelism)
+        """Add ``op`` to the end of the branch."""
+        self._held.append(_BranchOp(name, op, placement, parallelism))

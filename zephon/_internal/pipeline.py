@@ -381,12 +381,14 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         """Route each record to one branch, then merge the branches back.
 
         ``by`` picks a branch for each record from its payload. Each branch
-        holds at most one stateless, record-local op (``map_transform``,
+        holds a chain of stateless, record-local ops (``map_transform``,
         ``add_op``, ``decode_text``, ``tokenize``, ``tokenize_chat`` or
-        ``expand_chat``); ``lambda b: b`` is a passthrough branch with no op,
-        whose records go straight to the merge.
+        ``expand_chat``), which its records go through in the order they were
+        added, as in ``lambda b: b.decode_text().tokenize(...)``;
+        ``lambda b: b`` is a passthrough branch with no op, whose records go
+        straight to the merge.
         The branches merge back in input order before the next op, so the
-        output is the same as a chain whose op picks per record with an
+        output is the same as a chain whose ops pick per record with an
         if/else. Branches route records, so call ``branch()`` before
         ``batch()``. The branch ops run in one stage, so they all take the
         placement any of them asks for; two different placements raise. The op
@@ -404,7 +406,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
                 process and Ray runners send it to their workers with
                 cloudpickle, as they do ops, so a lambda works.
             branches: Branch name to a function that receives an empty
-                `Branch` and returns it, with at most one op added.
+                `Branch` and returns it, with the branch's ops added in order.
             default: Branch for keys that name no branch. Without it, an
                 unknown key raises while the pipeline runs.
 
@@ -413,8 +415,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
 
         Raises:
             ValueError: On an empty or invalid branch name, an unknown
-                ``default``, a branch with more than one op, or a ``branch()``
-                right after another one.
+                ``default``, or a ``branch()`` right after another one.
             TypeError: If ``by`` is not callable or a branch function does not
                 return the `Branch` it was given.
 
@@ -422,7 +423,9 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
             >>> pipeline.branch(
             ...     by=lambda p: "chat" if "messages" in p else "text",
             ...     branches={
-            ...         "text": lambda b: b.tokenize(tokenizer_id="gpt2", field="text"),
+            ...         "text": lambda b: b.decode_text().tokenize(
+            ...             tokenizer_id="gpt2", field="text"
+            ...         ),
             ...         "chat": lambda b: b.tokenize_chat(tokenizer_id="gpt2"),
             ...     },
             ... )
@@ -450,7 +453,7 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         # Build every branch before touching the graph, so a failing branch
         # function leaves the pipeline as it was.
         index = len(self._graph.splits)
-        held: dict[str, _BranchOp | None] = {}
+        held: dict[str, list[_BranchOp]] = {}
         for name, build in branches.items():
             builder = Branch(name)
             if build(builder) is not builder:
@@ -458,23 +461,25 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
                     f"branch {name!r} of split{index}: the function must return "
                     "the Branch it received, e.g. `lambda b: b.tokenize(...)`"
                 )
-            held[name] = builder._held
+            held[name] = list(builder._held)
         router = Router(by=by, branches=tuple(held), default=default)
         split = self._graph.add_split(f"split{index}", upstream, router)
-        # A passthrough branch has no op, so the merge reads the split for it.
-        branch_ops: dict[str, Node[Any] | Split] = {
-            name: split
-            if op is None
-            else self._graph.add(
-                op.name,
-                op.op,
-                split,
-                placement=op.placement,
-                parallelism=op.parallelism,
-            )
-            for name, op in held.items()
-        }
-        self._tail = self._graph.add_merge(f"merge{index}", split, branch_ops)
+        # Each branch's first op reads the split and each later op the one
+        # before it. The merge reads each branch's last op, or the split for
+        # a passthrough branch, which has none.
+        tails: dict[str, Node[Any] | Split] = {}
+        for name, chain in held.items():
+            tail: Node[Any] | Split = split
+            for op in chain:
+                tail = self._graph.add(
+                    op.name,
+                    op.op,
+                    tail,
+                    placement=op.placement,
+                    parallelism=op.parallelism,
+                )
+            tails[name] = tail
+        self._tail = self._graph.add_merge(f"merge{index}", split, tails)
         return self
 
     @_mutates_graph

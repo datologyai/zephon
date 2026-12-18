@@ -8,10 +8,15 @@ from typing import Any
 import pytest
 
 from tests.zephon._internal.runners._branch_helpers import (
+    _CHAINED_KINDS,
+    _CHAINED_SHAPE,
     _VIA,
     _branch_rec,
     _branch_recs,
     _branched_stage,
+    _chained_paths,
+    _chained_stage,
+    _failing_midway_stage,
     _failing_stage,
     _mark,
     _Nothing,
@@ -22,6 +27,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _split_stages,
     _Stray,
     _Twice,
+    _unreleased,
 )
 from tests.zephon._internal.runners._helpers import (
     _ctx_services,
@@ -285,6 +291,93 @@ def test_ray_runner_drops_open_groups_when_a_branch_op_fails(
 
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_ray_runner_runs_each_branch_s_ops_in_order(
+    remote: MakeRemote, deterministic: bool
+) -> None:
+    # Two actors per branch op keep actor startup short.
+    out = list(
+        remote(_chained_stage(parallelism=2), deterministic=deterministic).run(
+            iter(_branch_recs(_CHAINED_KINDS))
+        )
+    )
+
+    if deterministic:
+        assert _shape(out) == _CHAINED_SHAPE
+        assert _paths(r for r in out if not r.meta.tombstone) == _chained_paths()
+    else:
+        assert sorted(_shape(out), key=repr) == sorted(_CHAINED_SHAPE, key=repr)
+        data = [r for r in out if not r.meta.tombstone]
+        assert sorted(_paths(data)) == _chained_paths()
+
+
+def test_ray_runner_passes_each_sentinel_through_every_op_of_a_branch(
+    remote: MakeRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = _branched_stage(
+        {"text": [_mark("text1"), _mark("text2")], "chat": None},
+        u=_mark("u", max_batch=1),
+    )
+    runner = remote(stage)
+    heard: list[tuple[str, tuple[Any, ...]]] = []
+    take_slice = runner._take_slice
+
+    def spy(state: Any, piece: Any, context: Any) -> Any:
+        for record in piece.records:
+            if record.meta.is_sentinel and not record.meta.tombstone:
+                heard.append((state.node.name, *_shape([record])))
+        return take_slice(state, piece, context)
+
+    monkeypatch.setattr(runner, "_take_slice", spy)
+    inputs = [
+        _branch_rec(0, "text"),
+        Engine._make_flush_sentinel(0, boundary_cid=1),
+        _branch_rec(1, "chat"),
+        Engine._make_source_exhausted_sentinel(0, 0),
+        _branch_rec(2, "text"),
+    ]
+
+    out = list(runner.run(iter(inputs)))
+
+    assert _shape(out) == [(0, ()), ("flush",), (1, ()), ("eod",), (2, ())]
+    assert _paths(r for r in out if not r.meta.is_sentinel) == [
+        (0, ("u", "text1", "text2")),
+        (1, ("u",)),
+        (2, ("u", "text1", "text2")),
+    ]
+    assert sorted(heard) == [
+        ("text_0", ("eod",)),
+        ("text_0", ("flush",)),
+        ("text_1", ("eod",)),
+        ("text_1", ("flush",)),
+    ]
+
+
+def test_ray_runner_drops_open_groups_when_a_later_op_of_a_branch_fails(
+    remote: MakeRemote,
+) -> None:
+    runner = remote(_failing_stage(chained=True))
+
+    with pytest.raises(WorkerCrashed, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text", "chat"]))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+
+def test_ray_runner_lets_go_of_a_group_an_op_failed_partway_through(
+    remote: MakeRemote,
+) -> None:
+    runner = remote(_failing_midway_stage())
+
+    with pytest.raises(WorkerCrashed, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text"] * 4))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
 
 
 class _TouchWhenParked(dict[int, RunnerResult]):

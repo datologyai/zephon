@@ -11,7 +11,8 @@ The rows mix texts, chats and images. Texts go through a map that drops some
 of them. Chats go through a map that counts answers, or through
 ``expand_chat()``, which gives a chat one child per answer and drops a chat
 with none. Images name no branch, so ``default=`` sends them to a passthrough
-branch, which has no op.
+branch, which has no op. Some tests give each branch a chain of ops instead,
+such as a map, ``expand_chat()`` and another map for chats.
 """
 
 import json
@@ -26,6 +27,7 @@ from typing import Any
 import cloudpickle
 import pytest
 
+from tests.helpers.tokenizers import write_wordlevel_tokenizer
 from zephon import Pipeline
 from zephon.io import Dataset, InMemoryShard
 from zephon.pipeline import Branch
@@ -185,6 +187,30 @@ def _common_or_slow(payload: Any) -> Any:
     return _slow(payload) if _rare(payload) == "rare" else _seen_by_j(payload)
 
 
+def _exclaim(payload: Any) -> Any:
+    return {**payload, "text": payload["text"] + "!"}
+
+
+def _pair_answers(payload: Any) -> Any:
+    return {**payload, "pairs": payload["answers"] // 2}
+
+
+def _either_then(payload: Any) -> Any:
+    """One map that does what the second op of each branch does."""
+    kind = _route(payload)
+    if kind == "text":
+        return _exclaim(payload)
+    return _pair_answers(payload) if kind == "chat" else payload
+
+
+def _seen(payload: Any) -> Any:
+    return {**payload, "seen": True}
+
+
+def _count_messages(payload: Any) -> Any:
+    return {**payload, "count": len(payload["messages"])}
+
+
 def _prepared_rows() -> list[dict[str, Any]]:
     """The rows as ``_prepare`` leaves them."""
     return [row for row in map(_prepare, _rows()) if row is not None]
@@ -242,13 +268,13 @@ def _pipeline(
 ) -> Pipeline:
     """Return a pipeline up to the op before the branches (U).
 
-    U is the fetch from memory, ``decode_text()`` on JSONL files, or
-    ``_prepare``. A fetch takes four rows at a time, so later work is still
-    pending while the first records come out. An endless source starts over
-    each time it runs out.
+    U is the fetch from memory or, for "fetch-jsonl", from JSONL files,
+    ``decode_text()`` on JSONL files, or ``_prepare``. A fetch takes four rows
+    at a time, so later work is still pending while the first records come
+    out. An endless source starts over each time it runs out.
     """
     work = StaticMixtureWorkSource(
-        [_dataset(u == "decode", tmp_path)],
+        [_dataset(u in ("decode", "fetch-jsonl"), tmp_path)],
         {"mixed": 1.0},
         chunk_size=4,
         seed=3,
@@ -287,6 +313,30 @@ def _branch(
 def _expanded(pipe: Pipeline) -> Pipeline:
     """Branches whose chat side gives children."""
     return _branch(pipe, lambda b: b.expand_chat())
+
+
+def _chained(pipe: Pipeline) -> Pipeline:
+    """Branches of several ops whose chat side gives children.
+
+    Texts are shouted, which drops some, then exclaimed, so the second op
+    takes a tombstone for each one the first dropped. Chats are marked, give
+    a child per answer, and each child counts its messages. ``_expected``
+    describes what comes out, as it does for ``_expanded``.
+    """
+    return pipe.branch(
+        _route,
+        {
+            "text": lambda b: b.map_transform(_shout).map_transform(_exclaim),
+            "chat": lambda b: (
+                b.map_transform(_seen).expand_chat().map_transform(_count_messages)
+            ),
+            "other": lambda b: b,
+        },
+        default="other",
+    )
+
+
+_BRANCHES = {"one-op": _expanded, "chained": _chained}
 
 
 def _finish(pipe: Pipeline, after: str) -> Pipeline:
@@ -467,6 +517,53 @@ def _check_like_one_if_else_map(
         assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
 
 
+@pytest.mark.parametrize(
+    ("runner", "after"),
+    [
+        *(
+            pytest.param(runner, after, id=f"{after}-{runner}")
+            for after in ("map", "shuffle", "batch")
+            for runner in RUNNERS
+        ),
+        pytest.param(
+            "remote", "shuffle", id="shuffle-remote", marks=pytest.mark.requires_ray
+        ),
+    ],
+)
+def test_branch_chains_match_one_if_else_chain(
+    runner: str, after: str, tmp_path: Path
+) -> None:
+    def build(with_branches: bool, *, use_runner: str = runner) -> Pipeline:
+        pipe = _pipeline(use_runner, tmp_path, prefetch=_PREFETCHES["prefetch"])
+        if with_branches:
+            pipe.branch(
+                _route,
+                {
+                    "text": lambda b: b.map_transform(_shout).map_transform(_exclaim),
+                    "chat": lambda b: b.map_transform(_count_answers).map_transform(
+                        _pair_answers
+                    ),
+                    "other": lambda b: b,
+                },
+                default="other",
+            )
+        else:
+            pipe.map_transform(_either).map_transform(_either_then)
+        return _finish(pipe, after)
+
+    rows = _prepared_rows()
+    kept = [row["id"] for row in rows if _either(row) is not None]
+    cut = _cut(len(kept), after, 0.5, 2) if after == "shuffle" else None
+
+    branched, with_branches = _run(build(with_branches=True), cut)
+    chained, without = _run(build(with_branches=False, use_runner="inline"), cut)
+
+    assert branched == chained
+    assert [record_id for record_id, _, _ in _summary(branched)] == kept
+    if after == "shuffle":
+        assert _oldest_in_flight(with_branches) == _oldest_in_flight(without)
+
+
 @_runner_and_prefetch()
 @pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
 @pytest.mark.parametrize(
@@ -496,9 +593,30 @@ def test_branches_resume_from_a_checkpoint(
     _check_resume(runner, after, fraction, ahead, prefetch, tmp_path)
 
 
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("after", ["map", "shuffle", "batch"])
+def test_branch_chains_resume_from_a_checkpoint(
+    runner: str, after: str, tmp_path: Path
+) -> None:
+    _check_resume(
+        runner, after, 0.5, 0, _PREFETCHES["prefetch"], tmp_path, add=_chained
+    )
+
+
 @pytest.mark.requires_ray
-def test_branches_on_ray_resume_from_a_checkpoint(tmp_path: Path) -> None:
-    _check_resume("remote", "shuffle", 0.25, 0, _PREFETCHES["prefetch"], tmp_path)
+@pytest.mark.parametrize("branches", list(_BRANCHES))
+def test_branches_on_ray_resume_from_a_checkpoint(
+    branches: str, tmp_path: Path
+) -> None:
+    _check_resume(
+        "remote",
+        "shuffle",
+        0.25,
+        0,
+        _PREFETCHES["prefetch"],
+        tmp_path,
+        add=_BRANCHES[branches],
+    )
 
 
 def _check_resume(
@@ -508,12 +626,17 @@ def _check_resume(
     ahead: int,
     prefetch: tuple[int, int],
     tmp_path: Path,
+    *,
+    add: Callable[[Pipeline], Pipeline] = _expanded,
 ) -> None:
-    """Check that a run restored from a checkpoint gives the rest of the run."""
+    """Check that a run restored from a checkpoint gives the rest of the run.
+
+    ``add`` adds the branches.
+    """
 
     def build() -> Pipeline:
         pipe = _pipeline(runner, tmp_path, prefetch=prefetch)
-        return _finish(_expanded(pipe), after)
+        return _finish(add(pipe), after)
 
     expected = _expected(_prepared_rows())
     cut = _cut(len(expected), after, fraction, 2) + ahead
@@ -528,12 +651,16 @@ def _check_resume(
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
-@pytest.mark.parametrize("ranks", [2, 4])
+@pytest.mark.parametrize(
+    ("ranks", "branches"), [(2, "one-op"), (4, "one-op"), (2, "chained")]
+)
 def test_branches_continue_on_more_ranks(
-    runner: str, ranks: int, tmp_path: Path
+    runner: str, ranks: int, branches: str, tmp_path: Path
 ) -> None:
+    add = _BRANCHES[branches]
+
     def build(*, use_runner: str = runner, **options: Any) -> Pipeline:
-        pipe = _finish(_expanded(_pipeline(use_runner, tmp_path, lanes=4)), "map")
+        pipe = _finish(add(_pipeline(use_runner, tmp_path, lanes=4)), "map")
         return pipe.options(**options)
 
     def by_lane(*runs: Iterable[Any]) -> dict[int, list[tuple[Any, ...]]]:
@@ -687,3 +814,61 @@ def test_a_slow_rare_branch_holds_up_nothing_with_queues_of_one(
 
     assert branched == _identities(build(with_branches=False, use_runner="inline"))
     assert len(branched) == _ROWS
+
+
+@pytest.mark.parametrize("runner", WITH_RAY)
+def test_a_branch_decodes_then_tokenizes_texts(runner: str, tmp_path: Path) -> None:
+    pytest.importorskip("tokenizers")
+    # A saved tokenizer that knows each word of the texts. The built-in stub
+    # hashes words with hash(), which differs between processes.
+    folder = tmp_path / "tokenizer"
+    folder.mkdir()
+    words = ["text", *map(str, range(_ROWS))]
+    tokenizer_id = str(write_wordlevel_tokenizer(folder, extra_words=words))
+
+    def decode_and_tokenize(pipe: Any) -> Any:
+        return pipe.decode_text().tokenize(
+            tokenizer_id=tokenizer_id, field="text", preserve_upstream_payload=True
+        )
+
+    pipe = _pipeline(runner, tmp_path, u="fetch-jsonl", prefetch=(4, 16))
+    pipe.branch(
+        _route,
+        {
+            "text": decode_and_tokenize,
+            "chat": lambda b: b.map_transform(_count_answers),
+            "other": lambda b: b,
+        },
+        default="other",
+    )
+    # The same texts, alone, through decode_text() and tokenize().
+    texts = [row for row in _rows() if _route(row) == "text"]
+    alone = Pipeline(
+        StaticMixtureWorkSource(
+            [Dataset.from_dict("texts", {0: InMemoryShard(texts)})],
+            {"texts": 1.0},
+            chunk_size=4,
+            seed=3,
+        )
+    ).fetch(max_batch=4)
+    alone = _options(decode_and_tokenize(alone), "inline", 1, (0, 0))
+
+    out = [record.payload for item in pipe for record in _records(item)]
+
+    tokens = {
+        record.payload["id"]: list(record.payload["input_ids"])
+        for item in alone
+        for record in _records(item)
+    }
+    assert sorted(tokens) == [row["id"] for row in texts]
+    # Each text gets its own ids: no word is unknown.
+    assert len({tuple(ids) for ids in tokens.values()}) == len(texts)
+    for payload in out:
+        if "text" in payload:
+            assert list(payload["input_ids"]) == tokens[payload["id"]]
+        else:
+            assert "input_ids" not in payload
+    # Only the chats that end unanswered are dropped.
+    assert sorted(payload["id"] for payload in out) == [
+        row["id"] for row in _rows() if _either(row) is not None or "text" in row
+    ]

@@ -425,6 +425,38 @@ class BaseOperatorState:
 
         return ready
 
+    def enqueue_slice(
+        self, records: Sequence[RunnerStreamIn]
+    ) -> list[tuple[list[RunnerStreamIn], int]]:
+        """Cut a branch op's slice into batches whose outputs keep input order.
+
+        The whole slice is flushed, so its group never waits for a later one.
+        A tombstone passes the accumulator at once, ahead of the records it
+        holds, so the records before each tombstone are flushed first. The
+        first op of a branch sees no tombstone; a later op sees one for each
+        record an op before it dropped.
+
+        Args:
+            records: The slice's records, in input order.
+
+        Returns:
+            List of (batch, wait_ns) tuples ready for worker dispatch, whose
+            outputs, taken in order, follow the slice's order.
+        """
+        ready: list[tuple[list[RunnerStreamIn], int]] = []
+        run: list[RunnerStreamIn] = []
+        for record in records:
+            if isinstance(record, SampleRecord) and record.meta.tombstone:
+                if run:
+                    ready.extend(self.enqueue(run, force=True))
+                    run = []
+                ready.extend(self.enqueue([record], force=True))
+            else:
+                run.append(record)
+        if run or not ready:
+            ready.extend(self.enqueue(run, force=True))
+        return ready
+
 
 StateT = TypeVar("StateT", bound=BaseOperatorState)
 

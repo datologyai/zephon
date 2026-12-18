@@ -6,13 +6,20 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 
 def write_wordlevel_tokenizer(
-    folder: Path, *, model_max_length: int | None = None
+    folder: Path,
+    *,
+    model_max_length: int | None = None,
+    extra_words: Iterable[str] = (),
 ) -> Path:
-    """Write a complete tokenizer with BOS, EOS, PAD and a small vocabulary."""
+    """Write a complete tokenizer with BOS, EOS, PAD and a small vocabulary.
+
+    ``extra_words`` join the vocabulary after the fixed words, in order.
+    """
     vocabulary = {
         "<bos>": 0,
         "<eos>": 1,
@@ -24,6 +31,8 @@ def write_wordlevel_tokenizer(
         "loader": 7,
         "!": 8,
     }
+    for word in extra_words:
+        vocabulary.setdefault(word, len(vocabulary))
     tokenizer = {
         "version": "1.0",
         "truncation": None,

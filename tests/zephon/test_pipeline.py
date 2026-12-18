@@ -861,6 +861,50 @@ def test_branched_pipeline_runs_like_an_if_else_chain(runner: str) -> None:
     ]
 
 
+def _exclaim(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "text": payload["text"] + "!"}
+
+
+def _halve_turns(payload: dict[str, Any]) -> dict[str, Any]:
+    return {**payload, "pairs": payload["turns"] // 2}
+
+
+@pytest.mark.parametrize("runner", _BRANCH_RUNNERS)
+def test_branched_pipeline_runs_each_branch_s_ops_like_an_if_else_chain(
+    runner: str,
+) -> None:
+    # The chat branch's first op drops the chat without turns, so its second
+    # op takes a tombstone between the chats it runs.
+    branched = _mixed_pipeline(runner).branch(
+        _route_by_shape,
+        {
+            "text": lambda b: b.map_transform(_upper_text).map_transform(_exclaim),
+            "chat": lambda b: b.map_transform(_count_turns).map_transform(_halve_turns),
+        },
+    )
+    chained = (
+        _mixed_pipeline(runner)
+        .map_transform(
+            lambda p: (
+                _upper_text(p) if _route_by_shape(p) == "text" else _count_turns(p)
+            )
+        )
+        .map_transform(
+            lambda p: _exclaim(p) if _route_by_shape(p) == "text" else _halve_turns(p)
+        )
+    )
+
+    payloads = [record.payload for record in branched]
+
+    assert payloads == [record.payload for record in chained]
+    assert payloads == [
+        {"text": "A!"},
+        {"messages": ["hi", "hello"], "turns": 2, "pairs": 1},
+        {"text": "B!"},
+        {"messages": ["bye"], "turns": 1, "pairs": 0},
+    ]
+
+
 def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> None:
     pipe = _mixed_pipeline("inline").branch(
         _route_by_shape,

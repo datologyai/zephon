@@ -611,6 +611,33 @@ def test_branch_adds_each_held_op_with_its_arguments() -> None:
     assert (chat.name, chat.placement, chat.parallelism) == ("custom", "local", 2)
 
 
+def test_branch_chains_each_branch_s_ops_in_the_order_they_were_added() -> None:
+    pipe = _branch_pipeline().branch(
+        _route,
+        {
+            "text": lambda b: b.decode_text().map_transform(_identity, parallelism=3),
+            "chat": lambda b: b.map_transform(_identity).expand_chat(),
+        },
+    )
+    (split,) = pipe._graph.splits
+    (merge,) = pipe._graph.merges
+
+    _, decode, text_map, chat_map, expand = pipe._graph.nodes
+    assert _names([decode, text_map, chat_map, expand]) == [
+        "decode_text",
+        "map_transform",
+        "map_transform",
+        "expand_chat",
+    ]
+    # Each branch's first op reads the split and each later op the one
+    # before; the merge reads each branch's last op.
+    assert decode.inputs == [split] and text_map.inputs == [decode]
+    assert chat_map.inputs == [split] and expand.inputs == [chat_map]
+    assert text_map.parallelism == 3
+    assert merge.branches == {"text": text_map, "chat": expand}
+    assert pipe._tail is merge
+
+
 def test_branch_hands_each_function_its_own_branch() -> None:
     seen: dict[str, Branch] = {}
 
@@ -684,17 +711,6 @@ def test_every_branch_may_be_a_passthrough() -> None:
             {"by": _route, "branches": {"chat": lambda b: None}},
             TypeError,
             "must return the Branch it received",
-        ),
-        (
-            {
-                "by": _route,
-                "branches": {
-                    "text": lambda b: b.decode_text(),
-                    "chat": lambda b: b.expand_chat().map_transform(_identity),
-                },
-            },
-            ValueError,
-            "at most one op",
         ),
     ],
 )

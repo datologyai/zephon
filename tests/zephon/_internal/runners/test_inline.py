@@ -5,10 +5,14 @@ from typing import Any, Iterable
 import pytest
 
 from tests.zephon._internal.runners._branch_helpers import (
+    _CHAINED_KINDS,
+    _CHAINED_SHAPE,
     _VIA,
     _branch_rec,
     _branch_recs,
     _branched_stage,
+    _chained_paths,
+    _chained_stage,
     _failing_stage,
     _mark,
     _paths,
@@ -386,6 +390,40 @@ def test_inline_keeps_drops_and_children_of_a_branch_in_input_order() -> None:
         (3, (0,)),
         (3, (1,)),
     ]
+
+
+def test_inline_runs_each_branch_s_ops_in_order() -> None:
+    out = list(_inline(_chained_stage()).run(iter(_branch_recs(_CHAINED_KINDS))))
+
+    assert _shape(out) == _CHAINED_SHAPE
+    assert _paths(r for r in out if not r.meta.tombstone) == _chained_paths()
+
+
+def test_inline_passes_each_sentinel_through_every_op_of_a_branch() -> None:
+    stage = _branched_stage(
+        {"text": [_mark("text1"), _mark("text2")], "chat": None},
+        u=_mark("u", max_batch=1),
+    )
+    runner = _inline(stage)
+    inputs = [
+        _branch_rec(0, "text"),
+        Engine._make_flush_sentinel(0, boundary_cid=1),
+        _branch_rec(1, "chat"),
+        Engine._make_source_exhausted_sentinel(0, 0),
+        _branch_rec(2, "text"),
+    ]
+
+    out = list(runner.run(iter(inputs)))
+
+    assert _shape(out) == [(0, ()), ("flush",), (1, ()), ("eod",), (2, ())]
+    assert _paths(r for r in out if not r.meta.is_sentinel) == [
+        (0, ("u", "text1", "text2")),
+        (1, ("u",)),
+        (2, ("u", "text1", "text2")),
+    ]
+    _, first, second = runner.ops
+    assert first._get_source_exhaustion(0).exhausted == {0}
+    assert second._get_source_exhaustion(0).exhausted == {0}
 
 
 def test_inline_sends_each_sentinel_once_after_every_branch_op_saw_it() -> None:

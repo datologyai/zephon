@@ -183,7 +183,14 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         *,
         force: bool,
     ) -> Microbatch:
-        ready = state.enqueue(inputs, force=force)
+        return self._run_batches(state, state.enqueue(inputs, force=force))
+
+    def _run_batches(
+        self,
+        state: _InlineOperatorState,
+        ready: list[tuple[list[RunnerStreamIn], int]],
+    ) -> Microbatch:
+        """Run each ready batch through ``state``'s op and join the outputs."""
         outputs: Microbatch = []
         for batch, wait_ns in ready:
             # Sentinel batches bypass process_many — they are control signals
@@ -266,9 +273,11 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
     ) -> Microbatch:
         """Route U's output, run each slice through its branch, and rebuild it.
 
-        Each slice is flushed through its branch's ops, so a group never waits
-        for a later one. The planner admits only branch ops whose output does
-        not depend on how their input is cut into batches.
+        Each slice goes through its branch's ops in order, each op taking the
+        previous op's whole output for the group, and is flushed through
+        each, so a group never waits for a later one. The planner admits only
+        branch ops whose output does not depend on how their input is cut
+        into batches.
         """
         aggregator = point.aggregator
         try:
@@ -280,7 +289,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
                 for branch, piece in group.slices.items():
                     current: Sequence[RunnerStreamIn] = piece.records
                     for state in point.chains[branch]:
-                        current = self._apply_operator_state(state, current, force=True)
+                        current = self._run_batches(state, state.enqueue_slice(current))
                     outputs = cast(list[SampleRecord], current)
                     aggregator.put(Part(group.header.k, branch, 0, 1, outputs))
         except BaseException:
