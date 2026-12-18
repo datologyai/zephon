@@ -16,6 +16,8 @@ and isolate HF's compiled-template caches between threads.
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import sys
 import threading
@@ -285,9 +287,9 @@ def load_hf_tokenizer(
     if the tokenizer class rejects the kwarg. ``eos_token`` is forwarded to
     ``from_pretrained``; HF derives ``eos_token_id`` from that string. Direct
     tokenizers v1 support is selected when Transformers cannot import, including
-    when its dependency check rejects the installed tokenizers version. A local
-    folder whose Transformers class ignores its ``tokenizer.json`` is reloaded so
-    tokens match that file.
+    when its dependency check rejects the installed tokenizers version.
+    For tokenizer-only mirrors, restore any lost text splitting rules on
+    Transformers 5 before returning the tokenizer.
     """
     # Before importing hf tokenizers we tell it we handle the parallelism and
     # not hf tokenizers. This avoids unforeseen effects when running multiple
@@ -363,90 +365,90 @@ def load_hf_tokenizer(
             tokenizer = _load_with_retry(load_id, **kwargs)
         else:
             raise
-    if uses_transformers:
-        tokenizer = _honor_tokenizer_json(tokenizer, load_id, eos_token=eos_token)
+    if uses_transformers and load_id is not None and use_fast is not False:
+        _restore_mirror_splitting(tokenizer, Path(load_id), eos_token)
     return cast(TokenizerLike, tokenizer)
 
 
-# Covers the pieces pre-tokenizers disagree on: blank lines, domains, digit runs,
-# repeated spaces, tabs and non-Latin scripts.
-_PIPELINE_PROBE = "Hello, world.\n\nSee example.org: 12345 items  café\t中文!\n"
+# Keep boundary cases separate. Llama and Phi-3 can agree on internal spaces
+# but drop the first one, while OLMo and Phi-4 split domains and digit runs.
+_PROBES = (
+    "Hello, world.\n\nSee example.org: 12345 items  café\t中文!\n",
+    " Hello",
+    "  Hello",
+    "Hello ",
+    "e\u0301",
+    "Ａ１２３",
+    "a\u00a0b",
+    "Hello\r\n\r\nworld",
+)
 
 
-def _honor_tokenizer_json(
-    tokenizer: Any, load_id: str | None, *, eos_token: str | None
-) -> Any:
-    """Reload from ``tokenizer.json`` when Transformers rebuilt a different pipeline.
+def _probe_ids(backend: Any) -> list[list[int]]:
+    """Compare content only, without changing how the live tokenizer runs."""
+    dropout = getattr(backend.model, "dropout", None)
+    if backend.padding or backend.truncation or dropout:
+        backend = copy.deepcopy(backend)
+        backend.no_padding()
+        backend.no_truncation()
+        if dropout:
+            backend.model.dropout = None
+    return [backend.encode(text, add_special_tokens=False).ids for text in _PROBES]
 
-    Transformers 5 maps ``tokenizer_class`` names such as ``GPT2Tokenizer`` to
-    classes that rebuild the pre-tokenizer from vocab and merges. Without a model
-    ``config.json`` to pick a better class, a saved ``tokenizer.json`` with a
-    different pre-tokenizer (OLMo 3's dolma2 among them) is ignored, silently.
-    """
-    folder = Path(load_id) if load_id is not None else None
-    if folder is None or not (folder / "tokenizer.json").is_file():
-        return tokenizer
+
+def _restore_mirror_splitting(
+    tokenizer: Any, folder: Path, eos_token: str | None
+) -> None:
+    """Restore text splitting lost when Transformers 5 rebuilds a fast tokenizer."""
+    path = folder / "tokenizer.json"
     backend = getattr(tokenizer, "backend_tokenizer", None)
-    if backend is None:
-        return tokenizer
+    if (
+        backend is None
+        or not path.is_file()
+        or (folder / "config.json").is_file()
+        or int(version("transformers").split(".")[0]) < 5
+    ):
+        return
 
     from tokenizers import Tokenizer
-    from transformers import PreTrainedTokenizerFast
 
-    expected = _content_ids(Tokenizer.from_file(str(folder / "tokenizer.json")))
-    if _content_ids(backend) == expected:
-        return tokenizer
-
-    # Keep the special tokens Transformers chose (class defaults included) so only
-    # the pre-tokenizer changes.
-    special = {
-        role: getattr(tokenizer, role, None)
-        for role in ("bos_token", "eos_token", "pad_token", "unk_token")
-    }
+    saved = Tokenizer.from_file(str(path))
     if eos_token is not None:
-        special["eos_token"] = eos_token
-    reloaded = PreTrainedTokenizerFast.from_pretrained(
-        str(folder), **{role: token for role, token in special.items() if token}
-    )
-    actual = _content_ids(reloaded.backend_tokenizer)
-    wrapping = _special_wrapping(tokenizer), _special_wrapping(reloaded)
-    if actual != expected or wrapping[0] != wrapping[1]:
+        # The loader registered this token even for add_special_tokens=False.
+        saved.add_special_tokens([eos_token])
+    expected = _probe_ids(saved)
+    if _probe_ids(backend) == expected:
+        return
+
+    # An explicit override can legitimately change IDs. Don't guess which file wins.
+    config = folder / "tokenizer_config.json"
+    # Only a top-level ByteLevel exposes this setting to Transformers.
+    prefix = getattr(saved.pre_tokenizer, "add_prefix_space", None)
+    if prefix is not None and config.is_file():
+        requested = json.loads(config.read_bytes()).get("add_prefix_space")
+        if requested is not None and requested != prefix:
+            raise ValueError(
+                f"{config} and {path} disagree on add_prefix_space. "
+                "Align the two settings or pass the intended tokenizer explicitly."
+            )
+
+    # Keep the original class, special-token processing and padding defaults.
+    backend.normalizer = saved.normalizer
+    backend.pre_tokenizer = saved.pre_tokenizer
+    # tokenizers 0.22 caches matches for added tokens under the old normalizer.
+    backend.add_tokens(list(backend.get_added_tokens_decoder().values()))
+    if _probe_ids(backend) != expected:
         raise ValueError(
-            f"{type(tokenizer).__name__} loaded from {folder} does not encode like "
-            f"its tokenizer.json, and reloading it as PreTrainedTokenizerFast "
-            f"changes its encoding or added special tokens {wrapping}; add the "
-            f"model's config.json to the tokenizer folder"
+            f"{type(tokenizer).__name__} still disagrees with {path} after restoring "
+            "its text splitting rules. Include the model's config.json in the "
+            "mirror or pass the intended tokenizer explicitly."
         )
     logging.getLogger(__name__).warning(
-        "%s loaded from %s ignores the pre-tokenizer in its tokenizer.json; "
-        "using PreTrainedTokenizerFast so tokens match tokenizer.json. Add the "
-        "model's config.json to the folder to silence this.",
+        "%s loaded from %s tokenized text differently. Restored the normalizer "
+        "and pre-tokenizer from tokenizer.json.",
         type(tokenizer).__name__,
         folder,
     )
-    return reloaded
-
-
-def _content_ids(backend: Any) -> list[int]:
-    """Encode the probe without special tokens, padding or truncation."""
-    from tokenizers import Tokenizer
-
-    # A copy, so a saved fixed-length padding or truncation (sentence-transformers
-    # ships both) neither skews the comparison nor is lost from the live tokenizer.
-    probe = Tokenizer.from_str(backend.to_str())
-    probe.no_padding()
-    probe.no_truncation()
-    return probe.encode(_PIPELINE_PROBE, add_special_tokens=False).ids
-
-
-def _special_wrapping(tokenizer: Any) -> tuple[list[int], list[int]]:
-    """Return the special-token ids ``tokenizer`` adds before and after content."""
-    content = tokenizer(_PIPELINE_PROBE, add_special_tokens=False)["input_ids"]
-    full = list(tokenizer(_PIPELINE_PROBE)["input_ids"])
-    for start in range(len(full) - len(content) + 1):
-        if full[start : start + len(content)] == list(content):
-            return full[:start], full[start + len(content) :]
-    raise ValueError(f"{type(tokenizer).__name__} splits content around special tokens")
 
 
 def _tokenizers_v1_installed() -> bool:
