@@ -67,6 +67,26 @@ def _make_six_record_pipe(*, mtp: bool) -> PublicPipeline:
     )
 
 
+def test_torch_adapters_check_pinning_before_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_torch_stubs(monkeypatch)
+    pipe = _make_six_record_pipe(mtp=False)
+    indexed = pipe.to_indexable_torch_dataset()
+    pipe.options(pin_memory=True)
+    monkeypatch.setattr(pipe, "_prime_worksource", lambda: pytest.fail("primed source"))
+    with pytest.raises(ValueError, match="mtp_mode=True"):
+        pipe.to_torch_dataset()
+    with pytest.raises(ValueError, match="mtp_mode=True"):
+        pipe.batch(2).collate().to_torch_dataset()
+
+    pipe.options(mtp_mode=True)
+    with pytest.raises(ValueError, match="iterable pipeline"):
+        pipe.to_indexable_torch_dataset()
+    with pytest.raises(ValueError, match="iterable pipeline"):
+        indexed[0]
+
+
 @pytest.mark.parametrize("mtp", [False, True])
 def test_stateful_torch_dataset_state_dict_after_exhaustion(
     monkeypatch: pytest.MonkeyPatch, mtp: bool
@@ -136,7 +156,15 @@ def test_to_indexable_torch_dataset_with_indexable_pipeline(
     assert isinstance(_payload_dict(item0).get("input_ids"), list)
 
 
-@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
+@pytest.mark.parametrize(
+    "runner",
+    [
+        "inline",
+        "threads",
+        "process",
+        pytest.param("remote", marks=pytest.mark.requires_ray),
+    ],
+)
 def test_to_indexable_torch_dataset_takes_each_records_branch(
     monkeypatch: pytest.MonkeyPatch, runner: str
 ) -> None:

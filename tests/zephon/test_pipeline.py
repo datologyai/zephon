@@ -767,6 +767,15 @@ def test_preflight_tokenizers_lenient_returns_report(
     assert report.issues[0].code == "TOKENIZER_PREFLIGHT_FAILED"
 
 
+# The remote runner's cases run in CI's Ray job, which selects ``requires_ray``.
+_BRANCH_RUNNERS = [
+    "inline",
+    "threads",
+    "process",
+    pytest.param("remote", marks=pytest.mark.requires_ray),
+]
+
+
 def _route_by_shape(payload: Any) -> str:
     return "chat" if "messages" in payload else "text"
 
@@ -792,16 +801,13 @@ def test_branch_builder_is_exported_from_zephon_pipeline() -> None:
     assert pickle.loads(pickle.dumps(Branch)) is Branch
 
 
-def test_branched_pipeline_explains_but_the_ray_runner_cannot_run_it_yet() -> None:
+def test_branched_pipeline_explains_each_branch_op_under_its_split() -> None:
     pipe = _branch_source_pipeline().branch(
         _route_by_shape,
         {"text": lambda b: b.decode_text(), "chat": lambda b: b.expand_chat()},
     )
 
     assert "'[split0.chat] expand_chat@p" in pipe.explain()
-    pipe.options(runner="remote")
-    with pytest.raises(NotImplementedError, match="'remote' runner cannot run yet"):
-        next(iter(pipe))
 
 
 def _upper_text(payload: dict[str, Any]) -> dict[str, Any]:
@@ -831,7 +837,7 @@ def _mixed_pipeline(runner: str) -> PublicPipeline:
     )
 
 
-@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
+@pytest.mark.parametrize("runner", _BRANCH_RUNNERS)
 def test_branched_pipeline_runs_like_an_if_else_chain(runner: str) -> None:
     branched = _mixed_pipeline(runner).branch(
         _route_by_shape,
@@ -872,7 +878,7 @@ def test_branched_pipeline_explains_each_branch_under_its_split_at_runtime() -> 
     )
 
 
-@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
+@pytest.mark.parametrize("runner", _BRANCH_RUNNERS)
 def test_branched_pipeline_batches_the_merged_records(runner: str) -> None:
     # batch() starts a stage of its own, whose first op reads the merge.
     pipe = (

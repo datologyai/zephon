@@ -953,8 +953,8 @@ class TestFeederErrorDetection:
             q.put("_start")
             assert q.get(timeout=5) == "_start"
 
-            # Simulate a non-SHM serialization failure (e.g. unpicklable object).
-            # The serializer handles SHM pressure before this hook runs.
+            # Exercise the fallback hook directly. The serializer normally
+            # retries SHM pressure or encodes the error in the original slot.
             try:
                 raise TypeError("cannot pickle 'generator' object")
             except TypeError as e:

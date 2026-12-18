@@ -11,13 +11,13 @@ to the consumer as :class:`QueueFeederError`.
 
 from __future__ import annotations
 
-import errno
 import os
 import socket
 import struct
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 from multiprocessing import queues as mp_queues
 from multiprocessing.context import BaseContext
@@ -237,15 +237,9 @@ class _FrameWriter(_SocketWriter):
         try:
             self.pending = EncodedMessage(value)
         except BaseException as exc:
-            # Stock _feed exits before its error hook for these failures.
-            if (
-                not isinstance(exc, Exception)
-                or getattr(exc, "errno", None) == errno.EPIPE
-            ):
+            # A fatal exit skips the feeder's exception handling entirely.
+            if not isinstance(exc, Exception):
                 self.abort()
-            elif isinstance(exc, IndexError):
-                # Stock _feed reads IndexError as "buffer empty" and would drop the item.
-                raise RuntimeError("Queue serialization failed") from exc
             raise
         # _feed hands this placeholder to send(); the real frame is self.pending.
         return b""
@@ -297,6 +291,7 @@ class _FeederGlobals:
     """
 
     def __init__(self, name: str, writer: _FrameWriter | None) -> None:
+        self._name = name
         self._label = f"Queue '{name}'"
         self._encode: Callable[[object], bytes | memoryview] = (
             writer.dumps
@@ -310,7 +305,7 @@ class _FeederGlobals:
         return _with_globals(getattr(mp_queues.Queue, "_feed"), _ForkingPickler=self)
 
     def dumps(self, value: object) -> bytes | memoryview:
-        """Retry serialization while the item still owns its queue slot."""
+        """Retry or encode an error while the item still owns its queue slot."""
         waits: int | None = None
         while True:
             try:
@@ -318,7 +313,11 @@ class _FeederGlobals:
                 break
             except Exception as exc:
                 if not is_shm_error(exc):
-                    raise
+                    # Send the failure in this slot. Re-enqueueing it from the
+                    # error hook could let later data or end-of-stream pass it.
+                    return self._encode(
+                        FeederError(self._name, traceback.format_exc(), shm_usage_str())
+                    )
             # CPython releases the slot before calling its error hook. If a
             # later put takes it, this feeder can neither requeue the failed
             # item nor send the later one. Wait outside the exception handler
@@ -375,8 +374,9 @@ class NamedQueue(mp_queues.Queue):
     The feeder retries shared-memory allocation failures indefinitely with
     exponential backoff and jitter. Keeping the item's slot applies backpressure
     to producers when the queue fills. An abort interrupts a Linux socketpair
-    feeder's wait. Other serialization failures go through the error hook,
-    which enqueues a :class:`FeederError` sentinel for the consumer's ``get()``.
+    feeder's wait. On a permanent serialization failure, the feeder sends a
+    :class:`FeederError` in the same slot so ``get()`` raises :class:`QueueFeederError`
+    in producer order.
 
     ``transport="socketpair"`` (default) swaps the stock ``os.pipe()`` for an
     AF_UNIX socketpair carrying ``buffer_bytes`` of kernel buffering (see
@@ -471,7 +471,7 @@ class NamedQueue(mp_queues.Queue):
     # -- Feeder error detection ---------------------------------------------
 
     def _enqueue_sentinel(self, tb_str: str) -> None:
-        """Enqueue a :class:`FeederError` sentinel with escalating timeouts.
+        """Try to report a feeder failure that escaped in-place error handling.
 
         Uses a 3-stage strategy to get the sentinel into the queue so that the
         consumer's ``get()`` override can raise :class:`QueueFeederError`:
@@ -538,9 +538,7 @@ class NamedQueue(mp_queues.Queue):
         CPython may already have replaced the object with its encoded bytes
         here. Only the serializer retries shared-memory allocation.
         """
-        import traceback as tb_mod
-
-        tb_str = tb_mod.format_exc()
+        tb_str = traceback.format_exc()
         if self._transport_state is not None:
             assert self._frame_writer is not None
             self._frame_writer.clear()
@@ -575,7 +573,7 @@ class NamedQueue(mp_queues.Queue):
         if isinstance(item, FeederError):
             raise QueueFeederError(
                 f"Queue '{item.queue_name}' feeder thread failed to serialize "
-                f"or send an item. The item was dropped. "
+                f"or send an item. "
                 f"{item.shm_usage}\n\n"
                 f"Original traceback from feeder thread:\n{item.traceback}"
             )

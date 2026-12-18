@@ -21,9 +21,11 @@ from tests.zephon._internal.runners._branch_helpers import (
     _paths,
     _records,
     _remember_contexts,
+    _Same,
     _shape,
     _split_stages,
     _Stray,
+    _texts_from,
     _Twice,
 )
 from tests.zephon._internal.runners._helpers import (
@@ -1039,6 +1041,19 @@ def test_thread_runner_rebuilds_slices_cut_into_batches_that_finish_out_of_order
     )
 
     assert _paths(out) == [(i, _VIA[kind]) for i, kind in enumerate(kinds)]
+
+
+def test_thread_runner_cuts_a_group_where_the_lane_changes_in_a_result_of_u(
+    threads: MakeThreads,
+) -> None:
+    # U keeps the default passthrough accumulator, so its one result is the
+    # whole microbatch, lanes 0, 1, 0. As one group, the text op, which
+    # batches by lane, would return record 2 before record 1.
+    stage = _branched_stage({"text": _mark("text"), "chat": None}, u=_Same())
+
+    out = list(threads(stage).run(iter([_texts_from([0, 1, 0])])))
+
+    assert _paths(out) == [(i, ("text",)) for i in range(3)]
 
 
 def test_thread_runner_without_determinism_gives_every_record_once(

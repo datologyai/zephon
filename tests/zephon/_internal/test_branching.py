@@ -1,7 +1,7 @@
 # Copyright 2026 DatologyAI
 # SPDX-License-Identifier: Apache-2.0
 
-"""Router, stateless rule and runner check for branches."""
+"""Router and stateless rule for branches."""
 
 from __future__ import annotations
 
@@ -9,14 +9,8 @@ from typing import Any, Callable
 
 import pytest
 
-from tests.helpers.branching import branch_point
-from zephon._internal.branching import (
-    Router,
-    require_runner_support,
-    stateless_violation,
-)
-from zephon._internal.graph import Graph, Stage
-from zephon._internal.ops.delay import DelayById
+from zephon._internal.branching import Router, stateless_violation
+from zephon._internal.graph import Graph
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
 from zephon.ops.accumulators import (
@@ -163,51 +157,3 @@ def test_stateless_rule_names_why_an_op_cannot_run_in_a_branch(
     node = Graph().add("op", op)
 
     assert stateless_violation(node) == reason
-
-
-def _branched_stages() -> tuple[Stage, Stage]:
-    graph = Graph()
-    upstream = graph.add("u", DelayById())
-    split, merge = branch_point(graph, upstream, {"a": DelayById()})
-    upstream_only = Stage(
-        name="u",
-        nodes=[upstream],
-        placement="auto",
-        break_reason="start",
-        routes=[split],
-    )
-    with_branch = Stage(
-        name="a",
-        nodes=graph.nodes[1:],
-        placement="auto",
-        break_reason="end",
-        splits=[split],
-        merges=[merge],
-    )
-    return upstream_only, with_branch
-
-
-def test_runner_check_rejects_stages_that_route_or_hold_a_split() -> None:
-    upstream_only, with_branch = _branched_stages()
-    plain = Stage(
-        name="p", nodes=list(upstream_only.nodes), placement="auto", break_reason="s"
-    )
-
-    require_runner_support(plain, "remote")
-    # U's workers run the router even when U ends an earlier stage.
-    with pytest.raises(NotImplementedError, match="stage 'u' uses Pipeline.branch"):
-        require_runner_support(upstream_only, "remote")
-    with pytest.raises(NotImplementedError, match="'remote' runner cannot run yet"):
-        require_runner_support(with_branch, "remote")
-
-
-@pytest.mark.parametrize("runner", ["inline", "threads", "process"])
-def test_runner_check_passes_the_runners_that_run_branches(runner: str) -> None:
-    upstream_only, with_branch = _branched_stages()
-
-    require_runner_support(upstream_only, runner)
-    require_runner_support(with_branch, runner)
-    with pytest.raises(
-        NotImplementedError, match=r"supported runners: inline, process, threads\)"
-    ):
-        require_runner_support(with_branch, "remote")

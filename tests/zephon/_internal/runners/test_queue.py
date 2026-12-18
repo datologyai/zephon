@@ -162,6 +162,53 @@ class _ReducerFailure:
         raise self.error
 
 
+@pytest.mark.parametrize("transport", ["pipe", "socketpair"])
+@pytest.mark.parametrize(
+    "retry_first", [False, True], ids=["permanent", "after-shm-retry"]
+)
+def test_serialization_error_keeps_its_queue_position(
+    transport: IpcTransport, retry_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exercise the FD-aware socket serializer on macOS as well as Linux.
+    monkeypatch.setattr(queue, "_use_socket_transport", lambda t: t == "socketpair")
+    monkeypatch.setattr(
+        "zephon._internal.utils.shm.shm_has_free_space", lambda threshold: True
+    )
+    q = NamedQueue(
+        "ordered-error", maxsize=3, ctx=mp.get_context("spawn"), transport=transport
+    )
+    release = threading.Event()
+
+    class BadResult:
+        attempts = 0
+
+        def __reduce__(self) -> tuple:
+            assert release.wait(5)
+            self.attempts += 1
+            if retry_first and self.attempts == 1:
+                # CPython would stop the feeder if this wrapped ENOSPC escaped.
+                raise BrokenPipeError(errno.EPIPE, "reducer failed") from OSError(
+                    errno.ENOSPC, "injected SHM exhaustion"
+                )
+            raise TypeError("unpicklable batch")
+
+    value = BadResult()
+    try:
+        q.put("before")
+        q.put(value)
+        q.put("after")
+        release.set()
+        assert q.get(timeout=5) == "before"
+        with pytest.raises(queue.QueueFeederError, match="unpicklable batch"):
+            q.get(timeout=5)
+        assert value.attempts == (2 if retry_first else 1)
+        assert q.get(timeout=5) == "after"
+    finally:
+        release.set()
+        q.close()
+        q.join_thread()
+
+
 def test_index_error_in_reducer_is_reported(framed_queue):
     framed_queue.put(_ReducerFailure(IndexError("injected reducer failure")))
     with pytest.raises(queue.QueueFeederError, match="injected reducer failure"):
@@ -170,16 +217,14 @@ def test_index_error_in_reducer_is_reported(framed_queue):
     assert framed_queue.get(timeout=5) == "after-error"
 
 
-def test_epipe_in_reducer_aborts_instead_of_leaving_a_dead_feeder(framed_queue):
+def test_epipe_in_reducer_is_reported_before_the_next_item(framed_queue):
     framed_queue.put(
         _ReducerFailure(BrokenPipeError(errno.EPIPE, "injected reducer failure"))
     )
-    with pytest.raises(queue.QueueTransportError):
+    framed_queue.put("after-error")
+    with pytest.raises(queue.QueueFeederError, match="injected reducer failure"):
         framed_queue.get(timeout=5)
-    framed_queue._thread.join(3)
-    assert not framed_queue._thread.is_alive()
-    with pytest.raises(queue.QueueTransportError):
-        framed_queue.put("after-abort")
+    assert framed_queue.get(timeout=5) == "after-error"
 
 
 def test_pickler_isolation_for_unrelated_and_nested_pickles(framed_queue):
