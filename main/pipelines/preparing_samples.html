@@ -403,6 +403,14 @@ on Hugging Face tokenizers to tokenize regular text strings:</p>
 </pre></div>
 </div>
 </div>
+<p>When you use <code class="docutils literal notranslate"><span class="pre">save_pretrained()</span></code> to mirror a fast tokenizer locally or in cloud
+storage, also copy the model’s <code class="docutils literal notranslate"><span class="pre">config.json</span></code> from the same revision. If it specifies
+a <code class="docutils literal notranslate"><span class="pre">model_type</span></code>, Zephon uses the tokenizer as loaded by Transformers. Otherwise,
+Transformers 5 can split text differently, so Zephon compares token IDs for a few
+examples against <code class="docutils literal notranslate"><span class="pre">tokenizer.json</span></code>. Zephon warns if it fixes a mismatch and raises
+an error if it can’t do so safely. This check can flag intentional post-hoc
+changes to the JSON files or miss differences on other inputs. Call
+<code class="docutils literal notranslate"><span class="pre">pipeline.preflight_tokenizers()</span></code> to catch loading errors before training.</p>
 <p>For higher text-tokenization throughput, you can use <code class="docutils literal notranslate"><span class="pre">tokenizers</span></code> v1. It follows the
 configuration files shipped with the tokenizer in its Hugging Face repository or
 local directory, so tokenization and padding can differ from Transformers defaults.
