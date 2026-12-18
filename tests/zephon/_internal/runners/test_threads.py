@@ -5,16 +5,19 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
     _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _CHILDREN_NAMES,
     _HOLDING_OPS,
+    _MODE_MISMATCHES,
+    _REBUILT_REFUSED,
     _VIA,
     _WINDOW_NAMES,
     _ab_inputs,
@@ -33,8 +36,10 @@ from tests.zephon._internal.runners._branch_helpers import (
     _held_chain_stage,
     _held_record_list,
     _held_reference_stage,
+    _HoldsOnce,
     _mark,
     _merged_stage,
+    _mode_stage,
     _names,
     _Nothing,
     _packable,
@@ -1574,6 +1579,30 @@ def test_thread_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_e
     _assert_window_names(_names(out), algorithm, deterministic=deterministic)
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+
+@pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
+def test_thread_runner_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
+    threads: MakeThreads, holds: Literal["at_plan", "at_run"], plan: str
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op 'a': the plan says it {plan}, but .*holds_per_lane the "
+        r"same at plan time",
+    ):
+        threads(_mode_stage(Hold(2, holds=holds)))
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_thread_runner_checks_the_accumulator_each_run_builds_before_any_data(
+    threads: MakeThreads, deterministic: bool
+) -> None:
+    runner = threads(_mode_stage(_HoldsOnce()), deterministic=deterministic)
+    outputs = runner.run(iter([[_packable(0, "a"), _packable(1, "b")]]))
+
+    with pytest.raises(RuntimeError, match=_REBUILT_REFUSED):
+        next(outputs)
 
 
 @pytest.mark.parametrize("deterministic", [True, False])

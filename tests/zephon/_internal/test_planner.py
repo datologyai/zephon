@@ -3,7 +3,7 @@ from typing import Any, Callable
 import pytest
 
 from tests.helpers.branching import branch_point, router
-from tests.helpers.holding import Combine
+from tests.helpers.holding import Combine, Hold
 from zephon._internal.graph import Graph, Node, Split
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.delay import DelayById
@@ -408,30 +408,58 @@ class _SerialCombine(Combine):
 
 @pytest.mark.parametrize(
     "holding",
-    [PackSequences(10, num_bins=1), Combine(2), Combine(2, keeps_order=True)],
-    ids=["pack-sequences", "opted-in", "opted-in-claims-order"],
+    [
+        PackSequences(10, num_bins=1),
+        Combine(2),
+        Combine(2, keeps_order=True),
+        Hold(2),
+        Hold(2, holds="at_plan"),
+    ],
+    ids=[
+        "pack-sequences",
+        "opted-in",
+        "opted-in-claims-order",
+        "opted-in-indexable",
+        "holds-at-plan-time",
+    ],
 )
 def test_planner_lets_a_branch_end_in_an_op_that_holds_records(
     holding: BaseOp,
 ) -> None:
     graph = Graph()
     branch_point(
-        graph, graph.add("u", DelayById()), {"a": [DelayById(), holding], "b": None}
+        graph,
+        graph.add("u", DelayById()),
+        {"a": [DelayById(), holding], "b": None, "c": DelayById()},
     )
 
     plan = Planner().make_plan(graph)
 
     # The merge puts a held record where the input that released it was,
-    # after inputs that came later, so the plan cannot keep cursor order,
-    # whatever the op claims.
+    # after inputs that came later, so the plan cannot keep cursor order or
+    # read a record by its position, whatever the op claims.
     assert plan.preserves_cursor_order is False
+    assert plan.indexable is False
+    # The runner runs branch a's last op in holding mode, as the plan does.
+    assert [stage.holding for stage in plan.stages] == [{"merge0": ("a",)}]
 
 
-def test_planner_keeps_cursor_order_when_no_branch_holds_records() -> None:
+@pytest.mark.parametrize(
+    "op",
+    [DelayById(), Hold(2, holds="at_run")],
+    ids=["record-local", "holds-at-run-time"],
+)
+def test_planner_keeps_cursor_order_when_no_branch_holds_records(op: BaseOp) -> None:
     graph = Graph()
-    branch_point(graph, graph.add("u", DelayById()), {"a": DelayById(), "b": None})
+    branch_point(graph, graph.add("u", DelayById()), {"a": op, "b": None})
 
-    assert Planner().make_plan(graph).preserves_cursor_order is True
+    plan = Planner().make_plan(graph)
+
+    # The plan goes by the accumulator it builds with an empty ctx; a runner
+    # refuses an op whose run-time accumulator answers otherwise.
+    assert plan.preserves_cursor_order is True
+    assert plan.indexable is True
+    assert [stage.holding for stage in plan.stages] == [{}]
 
 
 def test_planner_rejects_an_op_that_holds_records_before_its_branch_s_last() -> None:

@@ -1,15 +1,18 @@
 import threading
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
     _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _CHILDREN_NAMES,
     _HOLDING_OPS,
+    _MODE_MISMATCHES,
+    _REBUILT_REFUSED,
     _VIA,
     _WINDOW_NAMES,
     _ab_inputs,
@@ -26,8 +29,10 @@ from tests.zephon._internal.runners._branch_helpers import (
     _held_chain_stage,
     _held_record_list,
     _held_reference_stage,
+    _HoldsOnce,
     _mark,
     _merged_stage,
+    _mode_stage,
     _names,
     _packable,
     _paths,
@@ -618,6 +623,26 @@ def test_inline_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
     out = list(_inline(second).run(tagged))
 
     _assert_window_names(_names(out), algorithm)
+
+
+@pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
+def test_inline_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
+    holds: Literal["at_plan", "at_run"], plan: str
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op 'a': the plan says it {plan}, but .*holds_per_lane the "
+        r"same at plan time",
+    ):
+        _inline(_mode_stage(Hold(2, holds=holds)))
+
+
+def test_inline_checks_the_accumulator_each_run_builds_before_any_data() -> None:
+    runner = _inline(_mode_stage(_HoldsOnce()))
+    outputs = runner.run(iter([[_packable(0, "a"), _packable(1, "b")]]))
+
+    with pytest.raises(RuntimeError, match=_REBUILT_REFUSED):
+        next(outputs)
 
 
 def test_inline_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart() -> (

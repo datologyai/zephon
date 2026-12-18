@@ -5,6 +5,10 @@ Public API only, so tests outside ``tests/zephon/_internal`` can use them:
 - :class:`Combine` is an n:1 op that opts in to holding mode: its accumulator
   holds ``size`` records per lane, and ``process_many`` merges each batch it
   releases into one record.
+- :class:`Hold` passes records on unchanged but holds ``size`` per lane, so
+  in a branch the merge still emits later records of other branches first.
+  It can also answer ``holds_per_lane`` differently at plan time and at run
+  time, which a runner must refuse.
 - :class:`PassOthers` is the single-op reference a holding branch must
   match: it holds the records one branch takes in that branch's op's
   accumulator and passes every other record straight through.
@@ -13,7 +17,7 @@ Public API only, so tests outside ``tests/zephon/_internal`` can use them:
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
@@ -113,6 +117,44 @@ class Combine(BaseOp):
 
     def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
         return [combine(elems, self.join)]
+
+
+class Hold(BaseOp):
+    """Passes records on unchanged, ``size`` of a lane at a time.
+
+    It keeps cursor order and is indexable, yet in a branch its accumulator
+    holds records per lane, so the merge emits B1 before a held A1.
+
+    Args:
+        size: How many records of a lane each batch takes.
+        holds: When its accumulator sets ``holds_per_lane``: ``"always"``,
+            or, misbehaving on purpose, only ``"at_plan"``, when built with
+            the planner's empty ``ctx``, or only ``"at_run"``.
+    """
+
+    def __init__(
+        self, size: int, *, holds: Literal["always", "at_plan", "at_run"] = "always"
+    ) -> None:
+        super().__init__()
+        self.size = size
+        self.holds = holds
+
+    def traits(self) -> OpTraits:
+        return OpTraits(
+            preserves_cursor_order=True, preserves_records=True, indexable=True
+        )
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[SampleRecord]:
+        at_run = bool(ctx)
+        holding = {"always": True, "at_plan": not at_run, "at_run": at_run}
+        if holding[self.holds]:
+            return HoldingCounting(self.size)
+        return CountingAccumulator(self.size)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        return list(elems)
 
 
 class _OnlyTaken(Accumulator[SampleRecord]):

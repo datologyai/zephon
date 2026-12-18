@@ -17,16 +17,18 @@ from dataclasses import dataclass
 from multiprocessing.connection import wait
 from multiprocessing.reduction import ForkingPickler
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import cloudpickle
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
     _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _HOLDING_OPS,
+    _MODE_MISMATCHES,
     _VIA,
     _WINDOW_NAMES,
     _ab_inputs,
@@ -46,6 +48,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _held_reference_stage,
     _mark,
     _merged_stage,
+    _mode_stage,
     _names,
     _Nothing,
     _paths,
@@ -3485,6 +3488,19 @@ def test_process_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_
     out = list(processes(second, deterministic=deterministic).run(tagged))
 
     _assert_window_names(_names(out), algorithm, deterministic=deterministic)
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
+def test_process_runner_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
+    processes: MakeProcesses, holds: Literal["at_plan", "at_run"], plan: str
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op 'a': the plan says it {plan}, but .*holds_per_lane the "
+        r"same at plan time",
+    ):
+        processes(_mode_stage(Hold(2, holds=holds)))
 
 
 @pytest.mark.timeout(120)

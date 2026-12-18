@@ -115,6 +115,11 @@ class Accumulator(ABC, Generic[T]):
         lane, a mid-stream ``flush(reset=True, lane_id=...)`` emits and fully
         resets that lane, and its output does not depend on how many records
         each ``push_many()`` call gets. Default False.
+
+        The answer must not depend on the ``ctx`` the op's ``accumulator()``
+        gets: the planner asks an accumulator built with ``ctx={}`` and plans
+        checkpoints by it, and a runner refuses to run a branch op whose
+        run-time accumulator answers otherwise.
         """
         return False
 

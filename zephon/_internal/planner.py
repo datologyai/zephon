@@ -44,7 +44,8 @@ class Planner:
 
         After staging we derive two bits of runtime metadata: a readable
         `explain` string describing each stage and an `indexable` flag that
-        stays `True` only when every op advertises `traits().indexable`. The
+        stays `True` only when every op advertises `traits().indexable` and
+        no branch holds records. The
         `Engine` consumes these annotations to pick stage runners and expose
         diagnostics for the data-loading plan.
         """
@@ -93,13 +94,16 @@ class Planner:
         flush("end")
 
         stages = self._split_batch_stages(stages)
-        self._place_branch_points(stages, graph.merges, branch_ops)
+        self._place_branch_points(stages, graph.merges, branch_ops, holding)
 
-        indexable = True
         # An op that holds a branch's records lets the merge emit later
         # records of other branches first, whatever its traits say. Flush
-        # sentinels must bound what it holds, so the plan is not monotone.
-        preserves_cursor_order = not holding
+        # sentinels must bound what it holds, so the plan is not monotone,
+        # and the merged stream's positions are not its inputs' positions,
+        # which an indexed read (run_one) would assume.
+        held = any(holding.values())
+        indexable = not held
+        preserves_cursor_order = not held
         records_changed_by: list[str] = []
         records_undeclared_by: list[str] = []
         for stage in stages:
@@ -300,7 +304,7 @@ class Planner:
     @staticmethod
     def _validate_branch_ops(
         merges: list[Merge], branch_ops: dict[int, dict[str, list[Node]]]
-    ) -> bool:
+    ) -> dict[int, tuple[str, ...]]:
         """Reject branch ops that can run neither record by record nor holding.
 
         The runner flushes a record-local branch op after every slice of the
@@ -310,16 +314,19 @@ class Planner:
         record-local.
 
         Returns:
-            Whether any branch's last op holds records.
+            For each merge, by ``id()``: the branches whose last op holds
+            records, in the router's order. The runner runs them in holding
+            mode and checks that each op's accumulator agrees.
         """
-        holding = False
+        holding: dict[int, tuple[str, ...]] = {}
         for merge in merges:
+            held: list[str] = []
             for branch, chain in branch_ops[id(merge)].items():
                 for node, after in zip(chain, [*chain[1:], None]):
                     holds = holds_records(node.op)
                     if holds and after is None:
                         reason = holding_violation(node)
-                        holding = True
+                        held.append(branch)
                     elif holds:
                         reason = (
                             "it holds records across groups, which only the last "
@@ -336,6 +343,7 @@ class Planner:
                             "(PackSequences, or an op whose accumulator sets "
                             "holds_per_lane); add this op after the branch() call."
                         )
+            holding[id(merge)] = tuple(b for b in merge.branches if b in held)
         return holding
 
     @staticmethod
@@ -392,12 +400,14 @@ class Planner:
         stages: list[Stage],
         merges: list[Merge],
         branch_ops: dict[int, dict[str, list[Node]]],
+        holding: dict[int, tuple[str, ...]],
     ) -> None:
         """Put each split and merge in the stage that runs their branch ops.
 
         When every branch is a passthrough, that is the stage of the op the
         split reads. Each split also goes in ``routes`` of the stage that runs
-        that op, U, because U's workers call the split's router.
+        that op, U, because U's workers call the split's router. A merge with
+        branches that hold records names them in its stage's ``holding``.
         """
         stage_of = {id(node): stage for stage in stages for node in stage.nodes}
         for merge in merges:
@@ -421,6 +431,8 @@ class Planner:
                 )
             first.splits.append(merge.split)
             first.merges.append(merge)
+            if holding[id(merge)]:
+                first.holding[merge.name] = holding[id(merge)]
 
     def _validate_map_batch_ordering(self, nodes: list[Node]) -> None:
         """Ensure map operators appear on the correct side of Batch."""

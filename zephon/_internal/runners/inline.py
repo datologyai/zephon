@@ -19,7 +19,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Generator, Iterable, Iterator, Literal, Sequence, cast
 
-from zephon._internal.branching import holds_records
 from zephon._internal.flush_context import shutdown_flush
 from zephon._internal.graph import Merge, Node, Stage
 from zephon._internal.notify import is_sentinel
@@ -70,15 +69,12 @@ class _BranchPoint(BranchStep[_InlineOperatorState]):
     """
 
     def __init__(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
+        self,
+        merge: Merge,
+        chains: dict[str, list[_InlineOperatorState]],
+        holding: tuple[str, ...],
     ) -> None:
-        super().__init__(merge, chains)
-        # Branches whose last op holds records across groups, in order.
-        self.holding: tuple[str, ...] = tuple(
-            branch
-            for branch, chain in chains.items()
-            if chain and holds_records(chain[-1].node.op, chain[-1].accumulator_impl)
-        )
+        super().__init__(merge, chains, holding)
         self._rebuilt: list[SampleRecord] = []
         self.edge, self.aggregator = self._join()
 
@@ -147,9 +143,12 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         self._points = [step for step in self._steps if isinstance(step, _BranchPoint)]
 
     def _branch_step(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
+        self,
+        merge: Merge,
+        chains: dict[str, list[_InlineOperatorState]],
+        holding: tuple[str, ...],
     ) -> _BranchPoint:
-        return _BranchPoint(merge, chains)
+        return _BranchPoint(merge, chains, holding)
 
     def _make_operator_state(
         self,
@@ -421,6 +420,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
 
                 for state in self.ops:
                     state.reset_buffers()
+                    state.check_holding_mode()
                 for point in self._points:
                     point.reset()
 

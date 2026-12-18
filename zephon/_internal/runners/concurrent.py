@@ -38,7 +38,6 @@ from typing import (
     cast,
 )
 
-from zephon._internal.branching import holds_records
 from zephon._internal.flush_context import shutdown_flush
 from zephon._internal.graph import Merge
 from zephon._internal.observability.size_estimator import metric_bytes
@@ -349,20 +348,19 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     stream pile up in the merge.
     """
 
-    def __init__(self, merge: Merge, chains: dict[str, list[S]]) -> None:
+    def __init__(
+        self,
+        merge: Merge,
+        chains: dict[str, list[S]],
+        holding: tuple[str, ...],
+    ) -> None:
         """Gather ``merge``'s branch ops, in order along each branch."""
-        super().__init__(merge, chains)
+        super().__init__(merge, chains, holding)
         # Branch name to its first op, which takes the routing edge's slices;
         # a passthrough branch has none.
         self.heads: dict[str, S] = {
             branch: chain[0] for branch, chain in chains.items() if chain
         }
-        # Branches whose last op holds records across groups, in order.
-        self.holding: tuple[str, ...] = tuple(
-            branch
-            for branch, chain in chains.items()
-            if chain and holds_records(chain[-1].node.op, chain[-1].accumulator_impl)
-        )
         # Each branch op's index to where its output goes.
         self.links: dict[int, _BranchLink[S]] = {
             state.op_index: _BranchLink(
@@ -649,8 +647,13 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     # Set by subclasses (thread/process/ray runners) before _create_context().
     _queue_capacity: int
 
-    def _branch_step(self, merge: Merge, chains: dict[str, list[S]]) -> _BranchPoint[S]:
-        return _BranchPoint(merge, chains)
+    def _branch_step(
+        self,
+        merge: Merge,
+        chains: dict[str, list[S]],
+        holding: tuple[str, ...],
+    ) -> _BranchPoint[S]:
+        return _BranchPoint(merge, chains, holding)
 
     def _wire_steps(self) -> None:
         """Connect each step of the stage to the next.
@@ -1134,6 +1137,8 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         self._on_pump_started(state)
 
         try:
+            # The accumulator this run uses is new: check it before any data.
+            state.check_holding_mode()
             while True:
                 self._drain_results(state, next_queue, context)
                 self._maybe_flush_pump_timer(state)

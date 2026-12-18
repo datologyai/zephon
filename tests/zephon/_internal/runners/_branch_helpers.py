@@ -12,9 +12,10 @@ from typing import Any, Literal
 import pytest
 
 from tests.helpers.branching import branch_point
-from tests.helpers.holding import Combine, PassOthers, combine
+from tests.helpers.holding import Combine, Hold, HoldingCounting, PassOthers, combine
+from zephon._internal.branching import holds_records
 from zephon._internal.engine import Engine
-from zephon._internal.graph import Graph, Stage
+from zephon._internal.graph import Graph, Merge, Node, Stage
 from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.concurrent import (
@@ -140,6 +141,20 @@ class _Nothing(BaseOp):
         return []
 
 
+def planned_holding(merge: Merge) -> dict[str, tuple[str, ...]]:
+    """``Stage.holding`` for a hand-built stage that runs ``merge``.
+
+    As the planner does, it names the branches whose last op holds records
+    (``holds_records``), in the router's order; empty when none does.
+    """
+    held = tuple(
+        branch
+        for branch, tail in merge.branches.items()
+        if isinstance(tail, Node) and holds_records(tail.op)
+    )
+    return {merge.name: held} if held else {}
+
+
 def _branched_stage(
     branches: dict[str, BaseOp | Sequence[BaseOp] | None],
     *,
@@ -169,6 +184,7 @@ def _branched_stage(
         splits=[split],
         merges=[merge],
         routes=[split],
+        holding=planned_holding(merge),
     )
 
 
@@ -577,6 +593,45 @@ def _merged_stage() -> Stage:
     return _branched_stage({"a": _Merged(), "b": None}, u=_Same())
 
 
+class _HoldsOnce(Hold):
+    """Holds per lane at plan time and in its first run-time accumulator only.
+
+    A runner builds the op's accumulator again when a run starts. That one
+    does not hold, and the runner must refuse it before the op takes data.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(2)
+        self.run_builds = 0
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[SampleRecord]:
+        if ctx:
+            self.run_builds += 1
+            if self.run_builds > 1:
+                return CountingAccumulator(self.size)
+        return HoldingCounting(self.size)
+
+
+def _mode_stage(op: BaseOp) -> Stage:
+    """U passes each microbatch whole, and branch a is ``op`` alone."""
+    return _branched_stage({"a": op, "b": None}, u=_Same())
+
+
+# For each Hold(holds=...) that answers holds_per_lane otherwise at run time,
+# what the plan says the op does.
+_MODE_MISMATCHES = [
+    pytest.param("at_plan", "holds records across groups", id="holds-only-at-plan"),
+    pytest.param("at_run", "runs record by record", id="holds-only-at-run"),
+]
+_REBUILT_REFUSED = (
+    r"branch op 'a': the plan says it holds records across groups, but the "
+    r"accumulator CountingAccumulator it built for this run does not set "
+    r"holds_per_lane"
+)
+
+
 # The holding ops the reference tests run, by test id: PackSequences, and an
 # op that opts in, which also releases what a lane holds when its source runs
 # out. (A wrapping packer slices every field of a payload, so it cannot pack
@@ -625,6 +680,7 @@ def _window_stages(algorithm: Literal["first_fit", "wrap"]) -> tuple[Stage, Stag
         "placement-hint",
         splits=[split],
         merges=[merge],
+        holding=planned_holding(merge),
     )
     return first, second
 
