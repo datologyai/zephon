@@ -945,7 +945,7 @@
 
 <span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">_BranchOp</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""The op a `Branch` holds until ``Pipeline.branch()`` adds it."""</span>
+<span class="w">    </span><span class="sd">"""An op a `Branch` holds until ``Pipeline.branch()`` adds it."""</span>
 
     <span class="n">name</span><span class="p">:</span> <span class="nb">str</span>
     <span class="n">op</span><span class="p">:</span> <span class="n">BaseOp</span>
@@ -956,10 +956,10 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">Branch</span><span class="p">(</span><span class="n">_RecordOps</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Builds one branch of ``Pipeline.branch()``.</span>
 
-<span class="sd">    A branch function receives an empty ``Branch`` and returns it. Call one</span>
-<span class="sd">    record-level method on it to add that branch's op, or none to pass records</span>
-<span class="sd">    through. A branch holds at most one op for now; steps that follow go on</span>
-<span class="sd">    the pipeline after the ``branch()`` call.</span>
+<span class="sd">    A branch function receives an empty ``Branch`` and returns it. Each</span>
+<span class="sd">    record-level method called on it adds an op to the end of the branch, so</span>
+<span class="sd">    ``b.decode_text().tokenize(...)`` decodes, then tokenizes, the records</span>
+<span class="sd">    routed to it. Calling none passes records through.</span>
 <span class="sd">    """</span>
 
 <div class="viewcode-block" id="Branch.__init__">
@@ -967,12 +967,12 @@
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Start an empty branch called ``name``."""</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_name</span> <span class="o">=</span> <span class="n">name</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="p">:</span> <span class="n">_BranchOp</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></div>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">_BranchOp</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__repr__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Describe the branch and the op it holds."""</span>
-        <span class="n">held</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="o">.</span><span class="n">name</span> <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"passthrough"</span>
+<span class="w">        </span><span class="sd">"""Describe the branch and the ops it holds, in order."""</span>
+        <span class="n">held</span> <span class="o">=</span> <span class="s2">" -&gt; "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">op</span><span class="o">.</span><span class="n">name</span> <span class="k">for</span> <span class="n">op</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="p">)</span> <span class="ow">or</span> <span class="s2">"passthrough"</span>
         <span class="k">return</span> <span class="sa">f</span><span class="s2">"Branch(</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_name</span><span class="si">!r}</span><span class="s2">, </span><span class="si">{</span><span class="n">held</span><span class="si">}</span><span class="s2">)"</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_invalidate_plan</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -986,13 +986,8 @@
         <span class="n">placement</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
         <span class="n">parallelism</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">],</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"branch </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_name</span><span class="si">!r}</span><span class="s2"> already holds </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="o">.</span><span class="n">name</span><span class="si">!r}</span><span class="s2">; a "</span>
-                <span class="s2">"branch holds at most one op for now, so add later steps after "</span>
-                <span class="s2">"the branch() call"</span>
-            <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span> <span class="o">=</span> <span class="n">_BranchOp</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">)</span>
+<span class="w">        </span><span class="sd">"""Add ``op`` to the end of the branch."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_held</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">_BranchOp</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">op</span><span class="p">,</span> <span class="n">placement</span><span class="p">,</span> <span class="n">parallelism</span><span class="p">))</span>
 </pre></div>
         </article>
       </div>
