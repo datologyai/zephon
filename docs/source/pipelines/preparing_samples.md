@@ -28,11 +28,14 @@ on Hugging Face tokenizers to tokenize regular text strings:
 :caption: examples/guide/pipelines/tokenize_text.py
 ```
 
-If you use `save_pretrained()` to copy a fast tokenizer to a local or cloud folder,
-call `pipeline.preflight_tokenizers()` before training. Transformers 5 can split
-text differently when the folder lacks the model's `config.json`. Zephon checks
-a few examples and warns if it corrects a mismatch. If it cannot safely correct
-the mismatch, it raises an error.
+When you use `save_pretrained()` to mirror a fast tokenizer locally or in cloud
+storage, also copy the model's `config.json` from the same revision. If that file
+is present, Zephon uses the tokenizer as loaded by Transformers. Without it,
+Transformers 5 can split text differently, so Zephon compares token IDs for a few
+examples against `tokenizer.json`. Zephon warns if it fixes a mismatch and raises
+an error if it can't do so safely. This check can flag intentional changes or
+miss differences on other inputs. Call `pipeline.preflight_tokenizers()` to
+catch loading errors before training.
 
 For higher text-tokenization throughput, you can use `tokenizers` v1. It follows the
 configuration files shipped with the tokenizer in its Hugging Face repository or
