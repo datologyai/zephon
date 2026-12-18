@@ -16,6 +16,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _failing_midway_stage,
     _failing_stage,
     _mark,
     _Nothing,
@@ -26,6 +27,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _split_stages,
     _Stray,
     _Twice,
+    _unreleased,
 )
 from tests.zephon._internal.runners._helpers import (
     _ctx_services,
@@ -363,6 +365,19 @@ def test_ray_runner_drops_open_groups_when_a_later_op_of_a_branch_fails(
 
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+
+
+def test_ray_runner_lets_go_of_a_group_an_op_failed_partway_through(
+    remote: MakeRemote,
+) -> None:
+    runner = remote(_failing_midway_stage())
+
+    with pytest.raises(WorkerCrashed, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text"] * 4))))
+
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
 
 
 class _TouchWhenParked(dict[int, RunnerResult]):

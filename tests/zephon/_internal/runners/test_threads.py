@@ -18,6 +18,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _failing_midway_stage,
     _failing_stage,
     _mark,
     _Nothing,
@@ -30,6 +31,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _Stray,
     _texts_from,
     _Twice,
+    _unreleased,
 )
 from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
@@ -1409,6 +1411,23 @@ def test_thread_runner_drops_the_group_a_later_op_of_a_branch_failed(
     out = list(runner.run(iter(_branch_recs(["text", "chat"]))))
 
     assert _paths(out) == [(0, ("u", "first", "text")), (1, ("u",))]
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_thread_runner_lets_go_of_a_group_an_op_failed_partway_through(
+    threads: MakeThreads, deterministic: bool
+) -> None:
+    runner = threads(_failing_midway_stage(), deterministic=deterministic)
+    with pytest.raises(ValueError, match="branch op failed"):
+        list(runner.run(iter(_branch_recs(["text"] * 4))))
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
+
+    out = list(runner.run(iter(_branch_recs(["text"] * 4))))
+
+    assert sorted(_paths(out)) == [(i, ("u", "first", "second")) for i in range(4)]
+    assert _unreleased(point) == {}
 
 
 @pytest.mark.timeout(60)

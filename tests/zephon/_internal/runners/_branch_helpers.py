@@ -17,6 +17,7 @@ from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     ConcurrentStageRunner,
+    _BranchPoint,
 )
 from zephon.ops.base import BaseOp
 from zephon.ops.children import spawn_child
@@ -261,6 +262,41 @@ def _failing_stage(*, chained: bool = False) -> Stage:
     if chained:
         text = [_mark("first"), text]
     return _branched_stage({"text": text, "chat": None}, u=_mark("u", max_batch=1))
+
+
+def _failing_midway_stage() -> Stage:
+    """A stage whose text branch fails partway through a group, once.
+
+    U passes four records at a time, so four text records make one group.
+    The branch's first op takes them one at a time and fails on the fourth
+    the first time it sees it, after the group's first three pieces are
+    back. A second op, which marks records "second", follows it.
+    """
+    calls: list[int] = []
+
+    def fail_on_fourth(payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append(payload["id"])
+        if payload["id"] == 3 and calls.count(3) == 1:
+            time.sleep(0.05)  # Let the pieces before it come back first.
+            raise ValueError("branch op failed")
+        return {**payload, "path": (*payload["path"], "first")}
+
+    text = [MapTransform(fail_on_fourth, max_batch=1), _mark("second")]
+    return _branched_stage(
+        {"text": text, "chat": None},
+        u=_mark("u", max_batch=4, whole_batches=True),
+        parallelism=1,
+    )
+
+
+def _unreleased(point: _BranchPoint[Any]) -> dict[str, dict[int, dict[int, Any]]]:
+    """The tables of ``point``'s branch ops that still hold something."""
+    tables = {"parts": point.parts, "gathering": point.gathering}
+    return {
+        name: {index: held for index, held in table.items() if held}
+        for name, table in tables.items()
+        if any(table.values())
+    }
 
 
 def _remember_contexts(

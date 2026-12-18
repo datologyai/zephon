@@ -404,6 +404,19 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         pieces = gathering.pieces
         return Slice(k, [record for i in range(count) for record in pieces[i]])
 
+    def tables(self, op_index: int) -> list[dict[int, Any]]:
+        """The current run's tables that branch op ``op_index``'s pump keeps.
+
+        Its parts and, when another op follows it, its gathering. The pump
+        empties them when it exits: after an error or a close, groups still
+        missing pieces never complete, and their records would stay live as
+        long as the runner.
+        """
+        tables: list[dict[int, Any]] = [self.parts[op_index]]
+        if self.links[op_index].next is not None:
+            tables.append(self.gathering[op_index])
+        return tables
+
     def reset(
         self,
         *,
@@ -971,6 +984,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     def _operator_loop(self, idx: int, context: ConcurrentRunContext) -> None:
         state = self.ops[idx]
         next_queue = self._next_queue_for(state)
+        # Taken now, so a pump that outlives its run empties its own run's
+        # tables, never those a later run's reset built.
+        link = self._branch_of.get(state.op_index)
+        tables = [] if link is None else link.point.tables(state.op_index)
 
         state.reset_buffers()
         state.pump_timer.start_window()
@@ -1065,6 +1082,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             self._record_error(context, exc)
             return
         finally:
+            # This pump deposits nothing more, so the pieces it holds of
+            # groups that will never complete can go.
+            for table in tables:
+                table.clear()
             self._flush_pump_timer(state)
 
     def _maybe_flush_pump_timer(self, state: S) -> None:
