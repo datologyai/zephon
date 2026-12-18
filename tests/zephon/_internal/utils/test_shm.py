@@ -1,4 +1,4 @@
-"""Tests for /dev/shm error classification."""
+"""Tests for /dev/shm error classification and allocation backoff."""
 
 from __future__ import annotations
 
@@ -46,8 +46,9 @@ def test_unrelated_errors_not_matched() -> None:
     assert not is_shm_error(OSError(errno.EMFILE, "Too many open files"))
 
 
-def test_backoff_can_be_cancelled_before_shared_memory_recovers(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("previous_waits", [None, 0], ids=["low-space", "retry-failed"])
+def test_backoff_can_be_cancelled(
+    monkeypatch: pytest.MonkeyPatch, previous_waits: int | None
 ) -> None:
     now, sleeps = [0.0], []
     cancelled = RuntimeError("queue aborted")
@@ -60,14 +61,20 @@ def test_backoff_can_be_cancelled_before_shared_memory_recovers(
         if len(sleeps) == 2:
             raise cancelled
 
-    monkeypatch.setattr(shm, "shm_has_free_space", lambda threshold: False)
+    monkeypatch.setattr(
+        shm, "shm_has_free_space", lambda threshold: previous_waits is not None
+    )
     monkeypatch.setattr(shm, "shm_usage_str", lambda: "full")
     monkeypatch.setattr(shm._random, "uniform", lambda *args: 0)
     monkeypatch.setattr(
         shm, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
     )
     with pytest.raises(RuntimeError) as caught:
-        shm.wait_for_shm_space("cancelled queue", check_cancelled=check_cancelled)
+        shm.wait_for_shm_space(
+            "cancelled queue",
+            previous_waits=previous_waits,
+            check_cancelled=check_cancelled,
+        )
     assert caught.value is cancelled
     assert sleeps == [0.1, 0.1]
 
@@ -83,3 +90,16 @@ def test_backoff_without_cancellation_retains_retry_count(
     monkeypatch.setattr(shm, "time", SimpleNamespace(sleep=sleeps.append))
     assert shm.wait_for_shm_space("recovering queue") == 2
     assert sleeps == [shm._SHM_RETRY_BASE_BACKOFF, 2 * shm._SHM_RETRY_BASE_BACKOFF]
+
+
+def test_backoff_stays_capped_during_prolonged_pressure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(shm, "shm_has_free_space", lambda threshold: True)
+    monkeypatch.setattr(shm, "_SHM_RETRY_MAX_JITTER", 0)
+    monkeypatch.setattr(shm, "time", SimpleNamespace(sleep=sleeps.append))
+    # A long outage must not overflow the exponential term or reset the log cadence.
+    assert shm.wait_for_shm_space("test", previous_waits=1099) == 1100
+    assert sleeps == [shm._SHM_RETRY_MAX_BACKOFF]
+    assert "wait 1100" in capsys.readouterr().err

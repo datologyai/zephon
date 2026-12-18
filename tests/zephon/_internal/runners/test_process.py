@@ -954,7 +954,7 @@ class TestFeederErrorDetection:
             assert q.get(timeout=5) == "_start"
 
             # Simulate a non-SHM serialization failure (e.g. unpicklable object).
-            # SHM errors now enter the retry loop instead of creating a sentinel.
+            # The serializer handles SHM pressure before this hook runs.
             try:
                 raise TypeError("cannot pickle 'generator' object")
             except TypeError as e:
@@ -1196,6 +1196,7 @@ class TestShmBackpressureRetry:
             with pytest.raises(QueueFeederError) as exc_info:
                 q.get(timeout=5)
             assert "shm=" in str(exc_info.value)
+            assert "likely /dev/shm exhaustion" not in str(exc_info.value)
         finally:
             q.close()
 
@@ -1344,6 +1345,39 @@ class TestShmBackpressureE2E:
         finally:
             q.close()
 
+    def test_repeated_failures_back_off_despite_free_space(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The free-space threshold can pass even when this tensor won't fit."""
+        q = NamedQueue(
+            "large-tensor",
+            maxsize=1,
+            ctx=multiprocessing.get_context("spawn"),
+            transport="pipe",
+        )
+        sleeps: list[float] = []
+        try:
+            with (
+                patch.object(_shm_mod, "shm_has_free_space", return_value=True),
+                patch.object(_shm_mod, "time", SimpleNamespace(sleep=sleeps.append)),
+            ):
+                q.put(_ShmPressureItem(42, fail_count=3))
+                assert q.get(timeout=5).value == 42
+                # The next item gets its own immediate retry.
+                q.put(_ShmPressureItem(43, fail_count=1))
+                assert q.get(timeout=5).value == 43
+        finally:
+            q.close()
+            q.join_thread()
+
+        base = _shm_mod._SHM_RETRY_BASE_BACKOFF
+        assert sleeps == [base, 2 * base]
+        log = capsys.readouterr().err
+        assert log.count("SHM pressure") == 1
+        assert "allocation failed again" in log
+        assert log.count("SHM retry succeeded") == 1
+        assert "succeeded after 2 waits" in log
+
     def test_retry_logs_warnings(self, capsys: pytest.CaptureFixture) -> None:
         """Retried items produce SHM pressure warnings when space is tight."""
         q = self._make_queue(maxsize=10)
@@ -1361,7 +1395,8 @@ class TestShmBackpressureE2E:
             captured = capsys.readouterr()
             assert "WARNING" in captured.err
             assert "SHM pressure" in captured.err
-            assert "attempt 1" in captured.err
+            assert "wait 1" in captured.err
+            assert "succeeded after 1 wait." in captured.err
         finally:
             q.close()
 

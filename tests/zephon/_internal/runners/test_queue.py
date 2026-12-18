@@ -286,6 +286,11 @@ def test_shm_retry_keeps_the_only_queue_slot(
     try:
         q.put(_RetryShmOnce())
         assert waiting.wait(5)
+        # The feeder keeps capacity but leaves the buffer and wire unlocked.
+        wlock = getattr(q._wlock, "lock", q._wlock)
+        for lock in (q._notempty, wlock, q._rlock):
+            assert lock.acquire(False)
+            lock.release()
         # If this put succeeds, the only feeder waits for a slot occupied
         # by an item it cannot send until the retry finishes.
         assert q.full()
@@ -487,11 +492,11 @@ def test_idle_reader_holds_no_process_lock(framed_queue):
 
 
 def test_cpython_feeder_contract():
-    """Pin the CPython internals that socketpair NamedQueues hook into.
+    """Pin the CPython internals that both NamedQueue transports hook into.
 
-    They keep CPython's feeder thread but hand it our write lock and send hook,
-    and abort() stops it with CPython's sentinel. If a new Python changes this
-    wiring, fail here instead of letting the queue misbehave silently.
+    Both use our serializer inside CPython's feeder. Linux socketpairs also
+    supply a write lock and send hook, and abort() uses CPython's sentinel.
+    Fail here if a new Python changes that wiring.
     """
     stock = queue.mp_queues
     feeder = stock.Queue._feed
@@ -504,7 +509,7 @@ def test_cpython_feeder_contract():
     assert hooks <= set(stock.Queue._start_thread.__code__.co_names)
     # get() waits through the _poll that _reset binds to the (socket) reader.
     assert "_poll" in stock.Queue._reset.__code__.co_names
-    # The FD codec rebinds these module globals of _feed and _start_thread per queue.
+    # _FeederGlobals rebinds these names for each queue's retrying serializer.
     assert "_ForkingPickler" in feeder.__code__.co_names
     assert "Queue" in stock.Queue._start_thread.__code__.co_names
 

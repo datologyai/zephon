@@ -8,6 +8,7 @@ import sys
 import weakref
 from io import BytesIO
 from multiprocessing.reduction import ForkingPickler
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,7 +16,7 @@ import pytest
 
 from zephon._internal.ops.decode_text import DecodeText
 from zephon._internal.stream import LazyPayload, resolve_lazy_payloads
-from zephon._internal.utils import shm_coalesce
+from zephon._internal.utils import shm, shm_coalesce
 from zephon._internal.utils.shm_coalesce import (
     MicrobatchEnvelope,
     PayloadMemoryPolicy,
@@ -374,23 +375,25 @@ class TestAllocShmBuffer:
     ) -> None:
         allocate = torch.UntypedStorage._new_shared
         attempts = 0
-        waits: list[str] = []
+        sleeps: list[float] = []
 
         def transient_failure(size: int, *, device: str) -> object:
             nonlocal attempts
             attempts += 1
-            if attempts == 1:
+            if attempts <= 2:
                 raise RuntimeError(
                     f"unable to allocate shared memory(shm) for file </torch_1_2_3>: {message}"
                 )
             return allocate(size, device=device)
 
         monkeypatch.setattr(torch.UntypedStorage, "_new_shared", transient_failure)
-        monkeypatch.setattr(shm_coalesce, "wait_for_shm_space", waits.append)
+        monkeypatch.setattr(shm, "shm_has_free_space", lambda threshold: True)
+        monkeypatch.setattr(shm, "_SHM_RETRY_MAX_JITTER", 0)
+        monkeypatch.setattr(shm, "time", SimpleNamespace(sleep=sleeps.append))
         buf = shm_coalesce._alloc_shm_buffer(8, torch.int64, "test")
         assert buf.is_shared()
-        assert attempts == 2
-        assert waits == ["test"]
+        assert attempts == 3
+        assert sleeps == [shm._SHM_RETRY_BASE_BACKOFF]
 
     def test_propagates_unrelated_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
         waits: list[str] = []
