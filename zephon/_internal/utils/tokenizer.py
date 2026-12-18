@@ -16,7 +16,6 @@ and isolate HF's compiled-template caches between threads.
 
 from __future__ import annotations
 
-import copy
 import json
 import logging
 import sys
@@ -365,7 +364,8 @@ def load_hf_tokenizer(
             tokenizer = _load_with_retry(load_id, **kwargs)
         else:
             raise
-    if uses_transformers and load_id is not None and use_fast is not False:
+    # Transformers 5 can return a fast backend even for use_fast=False.
+    if uses_transformers and load_id is not None:
         _restore_mirror_splitting(tokenizer, Path(load_id), eos_token)
     return cast(TokenizerLike, tokenizer)
 
@@ -384,16 +384,70 @@ _PROBES = (
 )
 
 
-def _probe_ids(backend: Any) -> list[list[int]]:
-    """Compare content only, without changing how the live tokenizer runs."""
+def _probe_ids(backend: Any) -> dict[str, list[int]]:
+    """Probe before the tokenizer is shared, then restore its runtime settings."""
+    padding, truncation = backend.padding, backend.truncation
     dropout = getattr(backend.model, "dropout", None)
-    if backend.padding or backend.truncation or dropout:
-        backend = copy.deepcopy(backend)
-        backend.no_padding()
-        backend.no_truncation()
+    try:
+        if padding:
+            backend.no_padding()
+        if truncation:
+            backend.no_truncation()
         if dropout:
             backend.model.dropout = None
-    return [backend.encode(text, add_special_tokens=False).ids for text in _PROBES]
+        ids = {}
+        for text in _PROBES:
+            try:
+                ids[text] = backend.encode(text, add_special_tokens=False).ids
+            except Exception as exc:
+                # Closed vocabularies can reject the sample itself. Compare
+                # which inputs were accepted as well as the IDs they produced.
+                message = str(exc)
+                if "Missing [UNK] token" in message or "`unk_id` is missing" in message:
+                    continue
+                raise
+        return ids
+    finally:
+        if dropout:
+            backend.model.dropout = dropout
+        if truncation:
+            backend.enable_truncation(**truncation)
+        if padding:
+            backend.enable_padding(**padding)
+
+
+def _saved_probe_ids(
+    saved: Any, backend: Any, eos_token: str | None
+) -> dict[str, list[int]]:
+    """Apply the same EOS override to the reference, including its matching rules."""
+    if eos_token is None:
+        return _probe_ids(saved)
+    eos_id = backend.token_to_id(eos_token)
+    added = backend.get_added_tokens_decoder().get(eos_id)
+    if added is None:
+        return _probe_ids(saved)
+    saved.add_tokens([added])
+    # Transformers may have registered class defaults before the EOS token.
+    saved_id = saved.token_to_id(eos_token)
+    return {
+        text: [eos_id if i == saved_id else i for i in row]
+        for text, row in _probe_ids(saved).items()
+    }
+
+
+_NORMALIZATION_OPTIONS = (
+    "do_lower_case",
+    "do_lowercase",
+    "do_lowercase_and_remove_accent",
+    "strip_accents",
+    "keep_accents",
+    "tokenize_chinese_chars",
+    "clean_text",
+    "do_clean_text",
+    "remove_space",
+    "normalize",
+    "normalize_text",
+)
 
 
 def _restore_mirror_splitting(
@@ -405,47 +459,52 @@ def _restore_mirror_splitting(
     if (
         backend is None
         or not path.is_file()
-        or (folder / "config.json").is_file()
         or int(version("transformers").split(".")[0]) < 5
     ):
         return
+    model_config = folder / "config.json"
+    if model_config.is_file():
+        model = json.loads(model_config.read_bytes())
+        model_type = model.get("model_type") if isinstance(model, dict) else None
+        if isinstance(model_type, str) and model_type.strip():
+            return
 
     from tokenizers import Tokenizer
 
     saved = Tokenizer.from_file(str(path))
-    if eos_token is not None:
-        # The loader registered this token even for add_special_tokens=False.
-        saved.add_special_tokens([eos_token])
-    expected = _probe_ids(saved)
+    expected = _saved_probe_ids(saved, backend, eos_token)
     if _probe_ids(backend) == expected:
         return
 
     # An explicit override can legitimately change IDs. Don't guess which file wins.
     config = folder / "tokenizer_config.json"
+    settings = json.loads(config.read_bytes()) if config.is_file() else {}
     # Only a top-level ByteLevel exposes this setting to Transformers.
     prefix = getattr(saved.pre_tokenizer, "add_prefix_space", None)
-    if prefix is not None and config.is_file():
-        requested = json.loads(config.read_bytes()).get("add_prefix_space")
-        if requested is not None and requested != prefix:
-            raise ValueError(
-                f"{config} and {path} disagree on add_prefix_space. "
-                "Align the two settings or pass the intended tokenizer explicitly."
-            )
-
-    # Keep the original class, special-token processing and padding defaults.
-    backend.normalizer = saved.normalizer
-    backend.pre_tokenizer = saved.pre_tokenizer
-    # tokenizers 0.22 caches matches for added tokens under the old normalizer.
-    backend.add_tokens(list(backend.get_added_tokens_decoder().values()))
-    if _probe_ids(backend) != expected:
+    requested = settings.get("add_prefix_space")
+    if prefix is not None and requested is not None and requested != prefix:
         raise ValueError(
-            f"{type(tokenizer).__name__} still disagrees with {path} after restoring "
-            "its text splitting rules. Include the model's config.json in the "
-            "mirror or pass the intended tokenizer explicitly."
+            f"{config} and {path} disagree on add_prefix_space. "
+            "Align the two settings or pass the intended tokenizer explicitly."
+        )
+
+    # Llama and Phi-3 can lose their normalizer entirely. Never replace an
+    # active one or undo an explicit choice such as BERT's do_lower_case=False.
+    overrides = [key for key in _NORMALIZATION_OPTIONS if settings.get(key) is not None]
+    if backend.normalizer is None and saved.normalizer is not None and not overrides:
+        backend.normalizer = saved.normalizer
+        # tokenizers 0.22 caches matches under the old normalizer.
+        backend.add_tokens(list(backend.get_added_tokens_decoder().values()))
+    backend.pre_tokenizer = saved.pre_tokenizer
+    if _probe_ids(backend) != expected:
+        hint = f"Check {', '.join(overrides)} in {config}. " if overrides else ""
+        raise ValueError(
+            f"{type(tokenizer).__name__} still disagrees with {path}. {hint}"
+            "Include the model's config.json or pass the intended tokenizer explicitly."
         )
     logging.getLogger(__name__).warning(
-        "%s loaded from %s tokenized text differently. Restored the normalizer "
-        "and pre-tokenizer from tokenizer.json.",
+        "%s loaded from %s tokenized text differently. Restored text splitting "
+        "from tokenizer.json.",
         type(tokenizer).__name__,
         folder,
     )

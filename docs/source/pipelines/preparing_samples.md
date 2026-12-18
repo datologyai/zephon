@@ -29,8 +29,8 @@ on Hugging Face tokenizers to tokenize regular text strings:
 ```
 
 When you use `save_pretrained()` to mirror a fast tokenizer locally or in cloud
-storage, also copy the model's `config.json` from the same revision. If that file
-is present, Zephon uses the tokenizer as loaded by Transformers. Without it,
+storage, also copy the model's `config.json` from the same revision. If it specifies
+a `model_type`, Zephon uses the tokenizer as loaded by Transformers. Otherwise,
 Transformers 5 can split text differently, so Zephon compares token IDs for a few
 examples against `tokenizer.json`. Zephon warns if it fixes a mismatch and raises
 an error if it can't do so safely. This check can flag intentional post-hoc

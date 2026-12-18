@@ -378,7 +378,7 @@ def _write_digit_split_gpt2_folder(folder: Path) -> Path:
 
 @pytest.mark.parametrize("eos_token", [None, "\n\n"])
 def test_load_encodes_like_tokenizer_json(
-    tmp_path: Path, hf: Any, eos_token: str | None, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, hf: Any, eos_token: str | None
 ) -> None:
     from tokenizers import Tokenizer
 
@@ -388,8 +388,6 @@ def test_load_encodes_like_tokenizer_json(
     tok = load_hf_tokenizer(str(folder), eos_token=eos_token)
     assert tok(text, add_special_tokens=False)["input_ids"] == expected
     assert tok.eos_token == (eos_token or "<|endoftext|>")
-    if int(hf.__version__.split(".")[0]) >= 5:
-        assert "Restored" in caplog.text
 
 
 def test_conflicting_prefix_space_setting(tmp_path: Path, hf: Any) -> None:
@@ -427,7 +425,19 @@ def test_matching_mirror_ignores_padding_truncation_and_eos_override(
     assert "Restored" not in caplog.text
 
 
-def test_probe_disables_dropout_only_on_a_copy(tmp_path: Path, hf: Any) -> None:
+def test_closed_vocabulary_can_reject_probe_text(tmp_path: Path, hf: Any) -> None:
+    from tokenizers import Tokenizer, models
+
+    folder = write_wordlevel_tokenizer(tmp_path)
+    saved = Tokenizer(models.WordLevel({"A": 0, "B": 1}))
+    saved.save(str(folder / "tokenizer.json"))
+    tok = load_hf_tokenizer(str(folder))
+    assert tok("A", add_special_tokens=False)["input_ids"] == [0]
+
+
+def test_probe_restores_settings_even_on_error(
+    tmp_path: Path, hf: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tokenizers import Tokenizer
 
     from zephon._internal.utils.tokenizer import _probe_ids
@@ -436,11 +446,17 @@ def test_probe_disables_dropout_only_on_a_copy(tmp_path: Path, hf: Any) -> None:
     backend = Tokenizer.from_file(str(folder / "tokenizer.json"))
     expected = _probe_ids(backend)
     backend.model.dropout = 1.0
-    backend.enable_padding(length=8)
-    backend.enable_truncation(max_length=8)
+    backend.enable_padding(length=8, direction="left", pad_id=2, pad_token="<pad>")
+    backend.enable_truncation(max_length=8, direction="left", stride=2)
+    padding, truncation = backend.padding, backend.truncation
     assert _probe_ids(backend) == expected
     assert backend.model.dropout == 1.0
-    assert backend.padding["length"] == backend.truncation["max_length"] == 8
+    assert (backend.padding, backend.truncation) == (padding, truncation)
+    monkeypatch.setattr("zephon._internal.utils.tokenizer._PROBES", (None,))
+    with pytest.raises(TypeError):
+        _probe_ids(backend)
+    assert backend.model.dropout == 1.0
+    assert (backend.padding, backend.truncation) == (padding, truncation)
 
 
 @pytest.fixture
@@ -454,29 +470,78 @@ def mirror(tmp_path: Path, hf: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def test_cloud_mirror_repairs_leading_spaces_and_preserves_wrapping(
-    tmp_path: Path, mirror: Any, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    mirror: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from tokenizers import AddedToken, Regex, normalizers
+    from tokenizers import AddedToken, Regex, Tokenizer, normalizers
 
-    mirror.backend_tokenizer.normalizer = normalizers.Sequence(
+    path = str(tmp_path / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.normalizer = normalizers.Sequence(
         [
             normalizers.Replace("TeSt", "test"),
-            normalizers.Replace(Regex("^ +"), "hello "),
+            normalizers.Replace(Regex("^ +Hello"), "hello"),
         ]
     )
+    saved.pre_tokenizer = None
+    saved.save(path)
     mirror.add_tokens([AddedToken("TeSt", normalized=True)])
     added_id = mirror.convert_tokens_to_ids("TeSt")
     mirror.padding_side = mirror.truncation_side = "left"
-    assert mirror(" world")["input_ids"] == [0, 4, 5, 1]
+    assert mirror(" Hello")["input_ids"] == [0, 3, 1]
     monkeypatch.setattr(
         "zephon._internal.utils.tokenizer_cloud.resolve_tokenizer_id_with_retry",
         lambda _: str(tmp_path),
     )
-    tok = load_hf_tokenizer("s3://bucket/tokenizer")
+    # Transformers can ignore the request for a slow tokenizer.
+    tok = load_hf_tokenizer("s3://bucket/tokenizer", use_fast=False)
     assert tok is mirror
-    assert tok(" world")["input_ids"] == [0, 5, 1]
-    assert tok("TeSt")["input_ids"] == [0, added_id, 1]
+    assert "Restored" in caplog.text
+    assert tok.backend_tokenizer.pre_tokenizer is None
+    assert tok(" Hello")["input_ids"] == [0, 4, 1]
+    assert tok("test")["input_ids"] == [0, added_id, 1]
     assert mirror.padding_side == mirror.truncation_side == "left"
+
+
+@pytest.mark.parametrize("has_normalizer", [True, False])
+def test_do_not_override_explicit_casing(
+    tmp_path: Path, mirror: Any, has_normalizer: bool
+) -> None:
+    from tokenizers import Tokenizer, normalizers
+
+    path = str(tmp_path / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.normalizer = normalizers.BertNormalizer(lowercase=True)
+    saved.save(path)
+    (tmp_path / "tokenizer_config.json").write_text('{"do_lower_case": false}')
+    if has_normalizer:
+        mirror.backend_tokenizer.normalizer = normalizers.BertNormalizer(
+            lowercase=False
+        )
+    with pytest.raises(ValueError, match="do_lower_case"):
+        load_hf_tokenizer(str(tmp_path))
+    assert mirror("Hello")["input_ids"] != mirror("hello")["input_ids"]
+
+
+@pytest.mark.parametrize("extra_default", [False, True])
+def test_eos_override_uses_loaded_matching_rules_and_id(
+    tmp_path: Path, mirror: Any, extra_default: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tokenizers import AddedToken
+
+    backend = mirror.backend_tokenizer
+    if extra_default:
+        backend.add_special_tokens(["<default>"])
+    eos = AddedToken("\n", single_word=not extra_default, special=True)
+    backend.add_special_tokens([eos])
+    if not extra_default:
+        backend.save(str(tmp_path / "tokenizer.json"))
+    expected = backend.encode("a\nb", add_special_tokens=False).ids
+    tok = load_hf_tokenizer(str(tmp_path), eos_token="\n")
+    assert tok("a\nb", add_special_tokens=False)["input_ids"] == expected
+    assert "Restored" not in caplog.text
 
 
 def test_unrepairable_mirror_fails_during_preflight(
@@ -495,11 +560,15 @@ def test_unrepairable_mirror_fails_during_preflight(
         pipe.preflight_tokenizers()
 
 
-def test_skip_model_folder_and_slow_requests(tmp_path: Path, mirror: Any) -> None:
+def test_skip_only_identified_model_folders(tmp_path: Path, mirror: Any) -> None:
     mirror.add_tokens(["example.org"])
-    assert load_hf_tokenizer(str(tmp_path), use_fast=False) is mirror
-    (tmp_path / "config.json").write_text('{"model_type": "bert"}')
+    config = tmp_path / "config.json"
+    config.write_text('{"model_type": "bert"}')
     assert load_hf_tokenizer(str(tmp_path)) is mirror
+    for contents in ("{}", '{"model_type": ""}', '{"model_type": null}'):
+        config.write_text(contents)
+        with pytest.raises(ValueError, match=r"tokenizer\.json"):
+            load_hf_tokenizer(str(tmp_path))
 
 
 def test_load_retries_transient_failure_then_succeeds(
