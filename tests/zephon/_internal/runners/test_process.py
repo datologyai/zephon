@@ -953,8 +953,8 @@ class TestFeederErrorDetection:
             q.put("_start")
             assert q.get(timeout=5) == "_start"
 
-            # Simulate a non-SHM serialization failure (e.g. unpicklable object).
-            # SHM errors now enter the retry loop instead of creating a sentinel.
+            # Exercise the fallback hook directly. The serializer normally
+            # retries SHM pressure or encodes the error in the original slot.
             try:
                 raise TypeError("cannot pickle 'generator' object")
             except TypeError as e:
@@ -1097,7 +1097,7 @@ def _fast_shm_retry():
 
 
 class TestShmBackpressureRetry:
-    """Tests for SHM-aware retry in _on_queue_feeder_error."""
+    """SHM error classification, space checks and feeder diagnostics."""
 
     def _make_queue(self, maxsize: int = 0) -> NamedQueue:
         ctx = multiprocessing.get_context("spawn")
@@ -1162,114 +1162,7 @@ class TestShmBackpressureRetry:
             # free = max(0, 200GB - 950GB) = 0  → 0% free → should return False
             assert shm_has_free_space(threshold=0.05) is False
 
-    # -- Retry behavior --
-
-    @pytest.mark.usefixtures("_fast_shm_retry")
-    def test_shm_retry_requeues_item(self, capsys: pytest.CaptureFixture) -> None:
-        """SHM error + space available → item re-queued, no sentinel."""
-        q = self._make_queue(maxsize=10)
-        try:
-            q.put("_start")
-            assert q.get(timeout=5) == "_start"
-
-            with patch(
-                "zephon._internal.utils.shm.shm_has_free_space", return_value=True
-            ):
-                try:
-                    raise RuntimeError(
-                        "unable to write to file </torch_xxx>: "
-                        "No space left on device (28)"
-                    )
-                except RuntimeError as e:
-                    q._on_queue_feeder_error(e, "retry_obj")
-
-            # The original object should be re-queued, NOT a sentinel
-            item = q.get(timeout=5)
-            assert item == "retry_obj"
-        finally:
-            q.close()
-
-    @pytest.mark.usefixtures("_fast_shm_retry")
-    def test_shm_retry_waits_for_space(self, capsys: pytest.CaptureFixture) -> None:
-        """Retry should wait until SHM has free space."""
-        q = self._make_queue(maxsize=10)
-        try:
-            q.put("_start")
-            assert q.get(timeout=5) == "_start"
-
-            # Return False 3 times, then True
-            side_effects = [False, False, False, True]
-            with patch(
-                "zephon._internal.utils.shm.shm_has_free_space",
-                side_effect=side_effects,
-            ):
-                try:
-                    raise OSError(errno.ENOSPC, "No space left on device")
-                except OSError as e:
-                    q._on_queue_feeder_error(e, "waited_obj")
-
-            item = q.get(timeout=5)
-            assert item == "waited_obj"
-
-            captured = capsys.readouterr()
-            assert "SHM pressure" in captured.err
-        finally:
-            q.close()
-
-    @pytest.mark.usefixtures("_fast_shm_retry")
-    def test_shm_retry_logs_warning(self, capsys: pytest.CaptureFixture) -> None:
-        """First backoff should log a WARNING."""
-        q = self._make_queue(maxsize=10)
-        try:
-            q.put("_start")
-            assert q.get(timeout=5) == "_start"
-
-            # First check finds no space (triggers backoff + warning),
-            # second check finds space (re-queues).
-            with patch(
-                "zephon._internal.utils.shm.shm_has_free_space",
-                side_effect=[False, True],
-            ):
-                try:
-                    raise RuntimeError("No space left on device")
-                except RuntimeError as e:
-                    q._on_queue_feeder_error(e, "obj")
-
-            # Consume the re-queued item
-            assert q.get(timeout=5) == "obj"
-
-            captured = capsys.readouterr()
-            assert "WARNING" in captured.err
-            assert "SHM pressure" in captured.err
-            assert "attempt 1" in captured.err
-        finally:
-            q.close()
-
-    @pytest.mark.usefixtures("_fast_shm_retry")
-    def test_shm_retry_success_log(self, capsys: pytest.CaptureFixture) -> None:
-        """After multi-attempt retry, should log success with attempt count."""
-        q = self._make_queue(maxsize=10)
-        try:
-            q.put("_start")
-            assert q.get(timeout=5) == "_start"
-
-            # Fail 2 times, then succeed
-            with patch(
-                "zephon._internal.utils.shm.shm_has_free_space",
-                side_effect=[False, False, True],
-            ):
-                try:
-                    raise OSError(errno.ENOSPC, "No space left on device")
-                except OSError as e:
-                    q._on_queue_feeder_error(e, "obj")
-
-            # Consume the re-queued item
-            assert q.get(timeout=5) == "obj"
-
-            captured = capsys.readouterr()
-            assert "succeeded after" in captured.err
-        finally:
-            q.close()
+    # Real feeder retries are exercised in TestShmBackpressureE2E below.
 
     def test_non_shm_error_creates_sentinel(self) -> None:
         """Non-SHM errors should still create a sentinel (regression test)."""
@@ -1303,6 +1196,7 @@ class TestShmBackpressureRetry:
             with pytest.raises(QueueFeederError) as exc_info:
                 q.get(timeout=5)
             assert "shm=" in str(exc_info.value)
+            assert "likely /dev/shm exhaustion" not in str(exc_info.value)
         finally:
             q.close()
 
@@ -1315,10 +1209,8 @@ class TestShmBackpressureRetry:
 class _ShmPressureItem:
     """Test payload whose serialization raises ENOSPC for the first N attempts.
 
-    Each instance carries a mutable ``_attempts`` counter.  Because
-    ``_on_queue_feeder_error`` re-queues the *same object reference* via
-    ``appendleft``, the counter survives across retries and the reducer
-    eventually succeeds once ``_attempts > fail_count``.
+    The feeder retries the same object in place, so the counter survives
+    across retries until ``_attempts > fail_count``.
     """
 
     def __init__(self, value: int, fail_count: int = 0):
@@ -1341,10 +1233,8 @@ class TestShmBackpressureE2E:
 
     A custom ``ForkingPickler`` reducer is registered for ``_ShmPressureItem``
     so that serialization inside the ``_feed`` thread raises ``OSError(ENOSPC)``
-    a configurable number of times before succeeding.  This exercises the full
-    ``_feed`` → ``_on_queue_feeder_error`` → backoff → ``shm_has_free_space``
-    → ``appendleft`` → re-serialize path without needing actual ``/dev/shm``
-    pressure.
+    a configurable number of times before succeeding. This exercises the
+    serializer's retry loop and backoff without actual ``/dev/shm`` pressure.
     """
 
     @pytest.fixture(autouse=True)
@@ -1357,6 +1247,30 @@ class TestShmBackpressureE2E:
     def _make_queue(self, maxsize: int = 0) -> NamedQueue:
         ctx = multiprocessing.get_context("spawn")
         return NamedQueue("test-shm-e2e", maxsize=maxsize, ctx=ctx)
+
+    def test_wrapped_shm_error_retries_in_place(self) -> None:
+        """Torch can report shared-memory pressure as a RuntimeError."""
+
+        class TorchLikeResult:
+            attempts = 0
+
+            def __reduce__(self) -> tuple:
+                self.attempts += 1
+                if self.attempts == 1:
+                    raise RuntimeError(
+                        "unable to write to file </torch_xxx>: No space left on device (28)"
+                    )
+                return str, ("retried",)
+
+        q = self._make_queue(maxsize=1)
+        try:
+            with patch(
+                "zephon._internal.utils.shm.shm_has_free_space", return_value=True
+            ):
+                q.put(TorchLikeResult())
+                assert q.get(timeout=5) == "retried"
+        finally:
+            q.close()
 
     def test_occasional_pressure_delivers_all_items(self) -> None:
         """Mix of normal and pressure items — all delivered, none lost."""
@@ -1391,7 +1305,7 @@ class TestShmBackpressureE2E:
             q.close()
 
     def test_pressure_items_preserve_order(self) -> None:
-        """Failed items retry at the front of the buffer, preserving order."""
+        """A pending retry stays ahead of the next buffered item."""
         q = self._make_queue(maxsize=20)
         try:
             items = [
@@ -1411,8 +1325,6 @@ class TestShmBackpressureE2E:
                     result = q.get(timeout=10)
                     received.append(result.value)
 
-            # appendleft re-queues the failed item before items behind it,
-            # so ordering is preserved.
             assert received == [0, 1, 2]
         finally:
             q.close()
@@ -1433,12 +1345,45 @@ class TestShmBackpressureE2E:
         finally:
             q.close()
 
+    def test_repeated_failures_back_off_despite_free_space(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The free-space threshold can pass even when this tensor won't fit."""
+        q = NamedQueue(
+            "large-tensor",
+            maxsize=1,
+            ctx=multiprocessing.get_context("spawn"),
+            transport="pipe",
+        )
+        sleeps: list[float] = []
+        try:
+            with (
+                patch.object(_shm_mod, "shm_has_free_space", return_value=True),
+                patch.object(_shm_mod, "time", SimpleNamespace(sleep=sleeps.append)),
+            ):
+                q.put(_ShmPressureItem(42, fail_count=3))
+                assert q.get(timeout=5).value == 42
+                # The next item gets its own immediate retry.
+                q.put(_ShmPressureItem(43, fail_count=1))
+                assert q.get(timeout=5).value == 43
+        finally:
+            q.close()
+            q.join_thread()
+
+        base = _shm_mod._SHM_RETRY_BASE_BACKOFF
+        assert sleeps == [base, 2 * base]
+        log = capsys.readouterr().err
+        assert log.count("SHM pressure") == 1
+        assert "allocation failed again" in log
+        assert log.count("SHM retry succeeded") == 1
+        assert "succeeded after 2 waits" in log
+
     def test_retry_logs_warnings(self, capsys: pytest.CaptureFixture) -> None:
         """Retried items produce SHM pressure warnings when space is tight."""
         q = self._make_queue(maxsize=10)
         try:
             # First check finds no space (triggers backoff + warning),
-            # second check finds space (re-queues).
+            # second check finds space and retries serialization.
             with patch(
                 "zephon._internal.utils.shm.shm_has_free_space",
                 side_effect=[False, True],
@@ -1448,8 +1393,10 @@ class TestShmBackpressureE2E:
                 assert result.value == 42
 
             captured = capsys.readouterr()
+            assert "WARNING" in captured.err
             assert "SHM pressure" in captured.err
-            assert "attempt 1" in captured.err
+            assert "wait 1" in captured.err
+            assert "succeeded after 1 wait." in captured.err
         finally:
             q.close()
 
@@ -1459,7 +1406,7 @@ class TestShmBackpressureE2E:
         """When shm_has_free_space returns False first, success is logged with count."""
         q = self._make_queue(maxsize=10)
         try:
-            # False twice → True: _on_queue_feeder_error loops 3 times (attempt=3)
+            # Two backoff waits before the serializer can retry.
             with patch(
                 "zephon._internal.utils.shm.shm_has_free_space",
                 side_effect=[False, False, True],
@@ -1470,7 +1417,7 @@ class TestShmBackpressureE2E:
 
             captured = capsys.readouterr()
             assert "SHM pressure" in captured.err
-            assert "succeeded after" in captured.err
+            assert "succeeded after 2 waits" in captured.err
         finally:
             q.close()
 

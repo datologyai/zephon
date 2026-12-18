@@ -1341,12 +1341,13 @@ def _describe_buffer(leaf: Any) -> _BufferPayload | None:
 def _alloc_shm_buffer(numel: int, dtype: Any, label: str, *, retry: bool = True) -> Any:
     """Allocate a 1-D tensor directly in shared memory, retrying on ENOSPC.
 
-    Transient ``/dev/shm`` exhaustion blocks in :func:`wait_for_shm_space`
-    instead of crashing the worker.
+    Required buffers back off on repeated failures even when the reported
+    free space exceeds the threshold. Optional replacements fail immediately.
     """
     torch = _get_torch()
     buf = torch.empty(0, dtype=dtype, device="cpu")
     nbytes = numel * buf.element_size()
+    waits: int | None = None
     while True:
         try:
             # Torch's default_collate uses this allocator through typed storage;
@@ -1355,9 +1356,9 @@ def _alloc_shm_buffer(numel: int, dtype: Any, label: str, *, retry: bool = True)
         except Exception as e:
             if not retry or not is_shm_error(e):
                 raise
-            wait_for_shm_space(label)
         else:
             return buf.set_(storage)
+        waits = wait_for_shm_space(label, previous_waits=waits)
 
 
 def _build_shm_buffer(items: list[Any], dtype_key: str, *, retry: bool = True) -> Any:

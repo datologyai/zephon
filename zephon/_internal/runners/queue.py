@@ -3,15 +3,14 @@
 
 """Named multiprocessing queue with feeder-error detection and SHM backpressure.
 
-CPython's ``multiprocessing.Queue`` silently drops items when the background
-``_feed`` thread fails to serialize them.  :class:`NamedQueue` catches these
-failures and either retries (for transient ``/dev/shm`` exhaustion) or surfaces
-them as :class:`QueueFeederError` exceptions so the pipeline can fail loudly.
+CPython's default feeder error hook prints a traceback and drops the item
+without notifying the consumer. :class:`NamedQueue` retries shared-memory
+allocation inside the serializer and reports other serialization failures
+to the consumer as :class:`QueueFeederError`.
 """
 
 from __future__ import annotations
 
-import errno
 import os
 import socket
 import struct
@@ -205,10 +204,9 @@ class _SocketWriter:
 class _FrameWriter(_SocketWriter):
     """Carry a serialized message and its owned FDs between the feeder's hooks.
 
-    Difference to CPython: stands in for both ``_feed``'s ``_ForkingPickler``
-    and its ``send_bytes``. It is not a pickler: ``_feed`` only calls
-    ``_ForkingPickler.dumps(obj)``, so this provides that one method and leaves
-    the actual pickling to EncodedMessage, which can carry storage FDs.
+    On Linux socketpairs, ``_FeederGlobals.dumps`` delegates each serialization
+    attempt to this writer. ``EncodedMessage`` pickles the value and owns any
+    storage FDs. The writer also supplies the feeder's ``send_bytes`` hook.
 
     Queue._feed calls dumps() before acquiring its write lock, then passes the
     returned bytes to send(). Bytes cannot carry descriptor ownership, so
@@ -283,34 +281,66 @@ def _with_globals(function: FunctionType, **bindings: object) -> FunctionType:
 
 
 class _FeederGlobals:
-    """Per-queue bindings for CPython's feeder and its serializer."""
+    """Select a serializer for one queue while reusing CPython's feeder.
 
-    def __init__(
-        self, name: str, encode: Callable[[object], bytes | memoryview]
-    ) -> None:
+    CPython's ``_start_thread`` looks up ``Queue._feed`` and the queue finalizers
+    through the same global ``Queue`` name. We bind that name to this object.
+    Only ``_feed`` needs a private ``_ForkingPickler`` binding, so ``__getattr__``
+    delegates the finalizers to the original class. Other queues keep their
+    own bindings.
+    """
+
+    def __init__(self, name: str, writer: _FrameWriter | None) -> None:
         self._name = name
-        self._encode = encode
+        self._label = f"Queue '{name}'"
+        self._encode: Callable[[object], bytes | memoryview] = (
+            writer.dumps
+            if writer is not None
+            else getattr(mp_queues, "_ForkingPickler").dumps
+        )
+        self._transport = writer.state if writer is not None else None
 
     @property
     def _feed(self) -> FunctionType:
         return _with_globals(getattr(mp_queues.Queue, "_feed"), _ForkingPickler=self)
 
     def dumps(self, value: object) -> bytes | memoryview:
-        """Put a serialization failure in the failed item's reserved queue slot."""
-        try:
-            return self._encode(value)
-        except Exception as exc:
-            if is_shm_error(exc):
-                # Use ENOSPC even if a reducer wrapped it in IndexError or
-                # BrokenPipeError, both of which CPython's feeder special-cases.
-                raise OSError(
-                    errno.ENOSPC, "Queue serialization exhausted shared memory"
-                ) from exc
-            # Re-enqueueing an error from the feeder hook can put it behind later
-            # data or end-of-stream. Encode it here, before the feeder moves on.
-            return self._encode(
-                FeederError(self._name, traceback.format_exc(), shm_usage_str())
+        """Retry or encode an error while the item still owns its queue slot."""
+        waits: int | None = None
+        while True:
+            try:
+                payload = self._encode(value)
+                break
+            except Exception as exc:
+                if not is_shm_error(exc):
+                    # Send the failure in this slot. Re-enqueueing it from the
+                    # error hook could let later data or end-of-stream pass it.
+                    return self._encode(
+                        FeederError(self._name, traceback.format_exc(), shm_usage_str())
+                    )
+            # CPython releases the slot before calling its error hook. If a
+            # later put takes it, this feeder can neither requeue the failed
+            # item nor send the later one. Wait outside the exception handler
+            # to release the traceback, and before _feed takes the write lock
+            # so other processes can keep sending.
+            state = self._transport
+            if state is not None:
+                _check_transport(state)
+            waits = wait_for_shm_space(
+                self._label,
+                previous_waits=waits,
+                check_cancelled=(lambda: _check_transport(state))
+                if state is not None
+                else None,
             )
+        if waits:
+            print(
+                f"INFO: {self._label} SHM retry succeeded after {waits} "
+                f"wait{'s' if waits != 1 else ''}. {shm_usage_str()}",
+                file=sys.stderr,
+                flush=True,
+            )
+        return payload
 
     def __getattr__(self, name: str) -> object:
         return getattr(mp_queues.Queue, name)
@@ -318,7 +348,12 @@ class _FeederGlobals:
 
 @dataclass(frozen=True, slots=True)
 class FeederError:
-    """String-only error frame that get() surfaces as QueueFeederError."""
+    """Report an unrecovered feeder failure to the consumer.
+
+    The sentinel contains only strings so serializing it needs no tensor
+    storage in ``/dev/shm``. The consumer's ``get()`` raises :class:`QueueFeederError`
+    with the original traceback.
+    """
 
     queue_name: str
     traceback: str
@@ -326,12 +361,7 @@ class FeederError:
 
 
 class QueueFeederError(RuntimeError):
-    """Raised when a queue's background feeder thread fails to serialize an item.
-
-    CPython's ``Queue._feed`` thread silently drops items on serialization
-    failure.  This exception surfaces that failure with the original traceback
-    so the pipeline can fail loudly instead of silently losing batches.
-    """
+    """Raised by ``get()`` when the feeder reports a failed serialization or send."""
 
 
 class NamedQueue(mp_queues.Queue):
@@ -341,19 +371,24 @@ class NamedQueue(mp_queues.Queue):
     free-threaded Python where GC finalizers run in background threads and can
     race with explicit cleanup.
 
-    The feeder retries shared-memory exhaustion with backoff. For a permanent
-    serialization failure it sends a :class:`FeederError` in the item's queue
-    slot, so ``get()`` raises :class:`QueueFeederError` in producer order.
+    The feeder retries shared-memory allocation failures indefinitely with
+    exponential backoff and jitter. Keeping the item's slot applies backpressure
+    to producers when the queue fills. An abort interrupts a Linux socketpair
+    feeder's wait. On a permanent serialization failure, the feeder sends a
+    :class:`FeederError` in the same slot so ``get()`` raises :class:`QueueFeederError`
+    in producer order.
 
     ``transport="socketpair"`` (default) swaps the stock ``os.pipe()`` for an
     AF_UNIX socketpair carrying ``buffer_bytes`` of kernel buffering (see
-    :mod:`zephon._internal.utils.ipc` for why); ``"pipe"`` keeps stock behavior.
+    :mod:`zephon._internal.utils.ipc` for why). ``"pipe"`` keeps CPython's pipe
+    and pickler. Both transports use the same retry loop.
     Linux socketpairs carry CPU storage FDs with the pickle. A partial frame
     cannot be skipped safely, so wire failures abort the queue for all peers.
     """
 
     # Spawn rebuilds queues without calling __init__.
     _stall_timeval: bytes | None = None
+    _frame_writer: _FrameWriter | None = None
 
     if TYPE_CHECKING:
 
@@ -388,7 +423,6 @@ class NamedQueue(mp_queues.Queue):
                 f"Unknown queue transport {transport!r}; expected 'socketpair' or 'pipe'"
             )
         super().__init__(maxsize, ctx=ctx)
-        self._frame_writer: _FrameWriter | None = None
         self._send_bytes: Callable[[memoryview], None] = self._writer.send_bytes
         self._poll: Callable[[float | None], bool] = self._reader.poll
         self._ignore_epipe = True
@@ -418,8 +452,8 @@ class NamedQueue(mp_queues.Queue):
     def _reset(self, after_fork: bool = False) -> None:
         """Rebind the transport hooks after construction, fork or unpickling.
 
-        Difference to CPython: on socketpair queues, sends go through our frame
-        writer (which aborts the stream on a failed send) and reader close is guarded.
+        On Linux socketpairs the frame writer aborts the stream on a failed
+        send, and the reader defers close until the active read finishes.
         """
         super()._reset(after_fork)  # ty: ignore[missing-attribute]
         state = getattr(self, "_transport_state", None)
@@ -437,20 +471,20 @@ class NamedQueue(mp_queues.Queue):
     # -- Feeder error detection ---------------------------------------------
 
     def _enqueue_sentinel(self, tb_str: str) -> None:
-        """Enqueue a :class:`FeederError` sentinel with escalating timeouts.
+        """Try to report a feeder failure that escaped in-place error handling.
 
         Uses a 3-stage strategy to get the sentinel into the queue so that the
         consumer's ``get()`` override can raise :class:`QueueFeederError`:
 
-        1. Short wait (5 s) — should succeed immediately since ``_feed``
-           already released a semaphore slot.
+        1. Wait up to 5 s for capacity. Another producer may already have
+           taken the slot that ``_feed`` released before invoking the error hook.
         2. Warn to stderr and block longer (120 s).
         3. Give up — log aggressively to stderr.
         """
         shm_str = shm_usage_str()
         sentinel = FeederError(self._name_label, tb_str, shm_str)
         try:
-            # Stage 1: short wait — _feed already released a semaphore slot.
+            # Stage 1: try to reserve a slot for the sentinel.
             if self._acquire_capacity(_FEEDER_SHORT_TIMEOUT):
                 with self._notempty:
                     self._buffer.append(sentinel)
@@ -460,7 +494,7 @@ class NamedQueue(mp_queues.Queue):
             # Stage 2: warn and block longer.
             print(
                 f"WARNING: Queue '{self._name_label}' feeder thread failed to "
-                f"serialize an item and cannot re-enqueue the error sentinel "
+                f"serialize or send an item and cannot enqueue the error sentinel "
                 f"(queue full for {_FEEDER_SHORT_TIMEOUT}s). Retrying for "
                 f"{_FEEDER_LONG_TIMEOUT}s before dropping. "
                 f"{shm_str}\n{tb_str}",
@@ -477,7 +511,7 @@ class NamedQueue(mp_queues.Queue):
             msg = (
                 f"\n{'!' * 72}\n"
                 f"CRITICAL: Queue '{self._name_label}' feeder thread DROPPED "
-                f"an item after failing to serialize it AND failing to enqueue "
+                f"an item after failing to serialize or send it AND failing to enqueue "
                 f"the error sentinel for "
                 f"{_FEEDER_SHORT_TIMEOUT + _FEEDER_LONG_TIMEOUT}s.\n"
                 f"Training results may be SILENTLY INCORRECT. "
@@ -499,18 +533,10 @@ class NamedQueue(mp_queues.Queue):
             )
 
     def _on_queue_feeder_error(self, e: BaseException, obj: object) -> None:
-        """Called by CPython's ``Queue._feed`` thread on serialization failure.
+        """Report failures that escape the serializer or occur during send.
 
-        Difference to CPython: the stock hook only prints the traceback and the
-        item is lost; here it is retried or surfaced to the consumer.
-
-        For SHM-related errors (``ENOSPC``), retries indefinitely with
-        exponential-jittered backoff — blocking the ``_feed`` thread provides
-        natural backpressure.  The item is re-queued via ``appendleft`` so
-        ``_feed`` re-attempts serialization on its next loop iteration.
-
-        For all other errors, enqueues a :class:`FeederError` sentinel so the
-        consumer's ``get()`` raises :class:`QueueFeederError`.
+        CPython may already have replaced the object with its encoded bytes
+        here. Only the serializer retries shared-memory allocation.
         """
         tb_str = traceback.format_exc()
         if self._transport_state is not None:
@@ -520,62 +546,13 @@ class NamedQueue(mp_queues.Queue):
                 self.abort()
                 return
 
-        if not is_shm_error(e):
-            self._enqueue_sentinel(tb_str)
-            return
-
-        # --- SHM error: wait for space, then re-queue for serialization ----
-        label = f"Queue '{self._name_label}'"
-        total_waits = 0
-        transport = self._transport_state
-        while True:
-            try:
-                total_waits += wait_for_shm_space(
-                    label,
-                    check_cancelled=(lambda: _check_transport(transport))
-                    if transport is not None
-                    else None,
-                )
-            except QueueTransportError:
-                self.abort()
-                return
-
-            # SHM looks available — re-queue the original item for _feed to
-            # re-attempt serialization.  The semaphore slot was released by
-            # _feed when serialization failed, so we re-acquire it here.
-            try:
-                acquired = self._acquire_capacity(_FEEDER_SHORT_TIMEOUT)
-                if acquired:
-                    with self._notempty:
-                        self._buffer.appendleft(obj)
-                        self._notempty.notify()
-                    if total_waits > 0:
-                        print(
-                            f"INFO: {label} SHM retry succeeded after "
-                            f"{total_waits} waits — item re-queued for "
-                            f"serialization. {shm_usage_str()}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                    return
-            except QueueTransportError:
-                self.abort()
-                return
-            except Exception as retry_exc:
-                print(
-                    f"WARNING: {label} SHM retry re-queue failed: "
-                    f"{retry_exc!r} {shm_usage_str()}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            # Queue full or re-queue failed — wait again
+        self._enqueue_sentinel(tb_str)
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         """Retrieve an item, raising on feeder-thread errors.
 
-        Difference to CPython: socketpair queues read via _get_frame(), which holds
-        the read lock only while a frame moves and aborts on a cut-off frame
-        instead of blocking without a timeout.
+        Linux socketpairs use ``_get_frame()`` to read one frame under the read
+        lock, then decode outside it. A truncated frame aborts the stream.
         """
         state = self._transport_state
         if state is None:
@@ -596,7 +573,7 @@ class NamedQueue(mp_queues.Queue):
         if isinstance(item, FeederError):
             raise QueueFeederError(
                 f"Queue '{item.queue_name}' feeder thread failed to serialize "
-                f"an item. "
+                f"or send an item. "
                 f"{item.shm_usage}\n\n"
                 f"Original traceback from feeder thread:\n{item.traceback}"
             )
@@ -782,17 +759,15 @@ class NamedQueue(mp_queues.Queue):
     # -- Thread naming & lifecycle ------------------------------------------
 
     def _start_thread(self) -> None:
-        """Start the feeder thread.
+        """Start CPython's feeder and name the thread after this queue.
 
-        Use the selected codec inside CPython's feeder on both transports.
+        Bind ``Queue`` only for this call so ``_feed`` uses our retrying
+        ``_ForkingPickler.dumps`` on both transports, including the FD-aware
+        serializer on Linux socketpairs.
         """
-        encode = getattr(mp_queues, "_ForkingPickler").dumps
-        if self._transport_state is not None:
-            assert self._frame_writer is not None
-            encode = self._frame_writer.dumps
         _with_globals(
             getattr(mp_queues.Queue, "_start_thread"),
-            Queue=_FeederGlobals(self._name_label, encode),
+            Queue=_FeederGlobals(self._name_label, self._frame_writer),
         )(self)
         thread = getattr(self, "_thread", None)
         if thread is not None:
@@ -831,7 +806,7 @@ class NamedQueue(mp_queues.Queue):
     def __setstate__(self, state: Any) -> None:
         """Rebuild the queue in a spawned child.
 
-        Difference to CPython: socketpair queues also register the after-fork
+        Difference to CPython: Linux socketpairs also register the after-fork
         reset, which the stock queue only registers in ``__init__``.
         """
         self._name_label, self._transport_state, base_state = state

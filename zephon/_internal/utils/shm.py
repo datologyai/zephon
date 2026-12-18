@@ -17,13 +17,13 @@ import sys
 import time
 from collections.abc import Callable
 
-_SHM_FREE_THRESHOLD = 0.05  # require 5% free before re-queuing for serialization
+_SHM_FREE_THRESHOLD = 0.05  # Check for 5% free before retrying a failed allocation.
 
 # Backpressure retry tuning — shared by NamedQueue and SHM coalescing.
 _SHM_RETRY_BASE_BACKOFF = 0.5  # initial sleep seconds
 _SHM_RETRY_MAX_BACKOFF = 30.0  # cap on exponential backoff component
 _SHM_RETRY_MAX_JITTER = 5.0  # uniform random jitter added to each sleep
-_SHM_RETRY_LOG_EVERY = 10  # log warning every N attempts (always log first)
+_SHM_RETRY_LOG_EVERY = 10  # Warn on the first wait and every Nth wait thereafter.
 
 
 # ---------------------------------------------------------------------------
@@ -112,34 +112,39 @@ def shm_has_free_space(threshold: float = _SHM_FREE_THRESHOLD) -> bool:
 def wait_for_shm_space(
     label: str,
     *,
+    previous_waits: int | None = None,
     threshold: float = _SHM_FREE_THRESHOLD,
     check_cancelled: Callable[[], None] | None = None,
 ) -> int:
-    """Block with exponential-jittered backoff until ``/dev/shm`` has free space.
+    """Wait for shared memory with exponential backoff and jitter.
 
-    After a shared-memory allocation failure, the caller should check
-    :func:`is_shm_error`, call this function to wait, then retry the allocation.
-
-    Returns the number of backoff sleeps performed (``0`` if space was
-    already available on the first check).
+    Return the cumulative wait count for this allocation. On the first failure
+    (``previous_waits=None``), allow an immediate retry if the space check passes.
+    If the same allocation fails again, pass back the returned count, including
+    zero. Each subsequent failure incurs at least one wait because the free
+    fraction alone cannot tell us whether this allocation fits.
 
     If provided, check_cancelled runs during backoff sleeps. Its exception
     interrupts the wait so an aborted queue can stop retrying allocations.
     """
-    attempt = 0
-    while not shm_has_free_space(threshold):
+    waits = previous_waits or 0
+    retry_failed = previous_waits is not None
+    while retry_failed or not shm_has_free_space(threshold):
+        # Bound the exponent before multiplying to avoid overflow during long
+        # outages. Even a 1 µs base would reach the cap within 30 doublings.
         backoff = min(
-            _SHM_RETRY_BASE_BACKOFF * (2**attempt),
+            _SHM_RETRY_BASE_BACKOFF * (2 ** min(waits, 30)),
             _SHM_RETRY_MAX_BACKOFF,
         )
         jitter = _random.uniform(0, _SHM_RETRY_MAX_JITTER)
         sleep_time = backoff + jitter
 
-        if attempt == 0 or (attempt + 1) % _SHM_RETRY_LOG_EVERY == 0:
+        waits += 1
+        if waits == 1 or waits % _SHM_RETRY_LOG_EVERY == 0:
+            reason = "allocation failed again" if retry_failed else "low /dev/shm space"
             print(
-                f"WARNING: {label} — SHM pressure (attempt {attempt + 1}), "
-                f"waiting {sleep_time:.1f}s for /dev/shm space. "
-                f"{shm_usage_str()}",
+                f"WARNING: {label} — SHM pressure (wait {waits}), {reason}. "
+                f"Checking again in {sleep_time:.3g}s. {shm_usage_str()}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -151,8 +156,8 @@ def wait_for_shm_space(
             while (remaining := deadline - time.monotonic()) > 0:
                 check_cancelled()
                 time.sleep(min(0.1, remaining))
-        attempt += 1
-    return attempt
+        retry_failed = False
+    return waits
 
 
 def shm_usage_str() -> str:

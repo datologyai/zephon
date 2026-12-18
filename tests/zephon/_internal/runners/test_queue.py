@@ -163,27 +163,45 @@ class _ReducerFailure:
 
 
 @pytest.mark.parametrize("transport", ["pipe", "socketpair"])
-def test_serialization_error_keeps_its_queue_position(transport, monkeypatch):
+@pytest.mark.parametrize(
+    "retry_first", [False, True], ids=["permanent", "after-shm-retry"]
+)
+def test_serialization_error_keeps_its_queue_position(
+    transport: IpcTransport, retry_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Exercise the FD-aware socket serializer on macOS as well as Linux.
     monkeypatch.setattr(queue, "_use_socket_transport", lambda t: t == "socketpair")
+    monkeypatch.setattr(
+        "zephon._internal.utils.shm.shm_has_free_space", lambda threshold: True
+    )
     q = NamedQueue(
         "ordered-error", maxsize=3, ctx=mp.get_context("spawn"), transport=transport
     )
     release = threading.Event()
 
     class BadResult:
-        def __reduce__(self):
+        attempts = 0
+
+        def __reduce__(self) -> tuple:
             assert release.wait(5)
+            self.attempts += 1
+            if retry_first and self.attempts == 1:
+                # CPython would stop the feeder if this wrapped ENOSPC escaped.
+                raise BrokenPipeError(errno.EPIPE, "reducer failed") from OSError(
+                    errno.ENOSPC, "injected SHM exhaustion"
+                )
             raise TypeError("unpicklable batch")
 
+    value = BadResult()
     try:
         q.put("before")
-        q.put(BadResult())
+        q.put(value)
         q.put("after")
         release.set()
         assert q.get(timeout=5) == "before"
         with pytest.raises(queue.QueueFeederError, match="unpicklable batch"):
             q.get(timeout=5)
+        assert value.attempts == (2 if retry_first else 1)
         assert q.get(timeout=5) == "after"
     finally:
         release.set()
@@ -293,6 +311,46 @@ class _RetryShmOnce(_Counted):
         return str, ("retried",)
 
 
+@pytest.mark.parametrize("transport", ["pipe", "socketpair"])
+def test_shm_retry_keeps_the_only_queue_slot(
+    transport: IpcTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Exercise the FD-aware serializer on macOS as well as Linux.
+    monkeypatch.setattr(queue, "_use_socket_transport", lambda t: t == "socketpair")
+    q = NamedQueue(
+        "one-slot", maxsize=1, ctx=mp.get_context("spawn"), transport=transport
+    )
+    waiting, resume = threading.Event(), threading.Event()
+
+    def wait(*args: Any, **kwargs: Any) -> int:
+        waiting.set()
+        assert resume.wait(5)
+        return 0
+
+    monkeypatch.setattr(queue, "wait_for_shm_space", wait)
+    try:
+        q.put(_RetryShmOnce())
+        assert waiting.wait(5)
+        # The feeder keeps capacity but leaves the buffer and wire unlocked.
+        wlock = getattr(q._wlock, "lock", q._wlock)
+        for lock in (q._notempty, wlock, q._rlock):
+            assert lock.acquire(False)
+            lock.release()
+        # If this put succeeds, the only feeder waits for a slot occupied
+        # by an item it cannot send until the retry finishes.
+        assert q.full()
+        with pytest.raises(Full):
+            q.put_nowait("later")
+        resume.set()
+        assert q.get(timeout=5) == "retried"
+        q.put_nowait("later")
+        assert q.get(timeout=5) == "later"
+    finally:
+        resume.set()
+        q.close()
+        q.join_thread()
+
+
 def test_shm_retry_preserves_message_and_capacity(framed_queue, monkeypatch):
     waits = []
     monkeypatch.setattr(
@@ -305,6 +363,28 @@ def test_shm_retry_preserves_message_and_capacity(framed_queue, monkeypatch):
     assert framed_queue._frame_writer.pending is None
     framed_queue.put("after-retry")
     assert framed_queue.get(timeout=5) == "after-retry"
+
+
+def test_abort_interrupts_shm_retry(
+    framed_queue: NamedQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = threading.Event()
+
+    def has_space(*args: Any, **kwargs: Any) -> bool:
+        # Bound the wait even if cancellation regresses, so teardown can join.
+        if waiting.is_set():
+            return True
+        waiting.set()
+        return False
+
+    monkeypatch.setattr("zephon._internal.utils.shm.shm_has_free_space", has_space)
+    value = _RetryShmOnce()
+    framed_queue.put(value)
+    assert waiting.wait(5)
+    framed_queue.abort()
+    framed_queue._thread.join(timeout=2)
+    assert not framed_queue._thread.is_alive()
+    assert value.calls == 1
 
 
 @pytest.mark.timeout(5)
@@ -457,11 +537,11 @@ def test_idle_reader_holds_no_process_lock(framed_queue):
 
 
 def test_cpython_feeder_contract():
-    """Pin the CPython internals that socketpair NamedQueues hook into.
+    """Pin the CPython internals that both NamedQueue transports hook into.
 
-    They keep CPython's feeder thread but hand it our write lock and send hook,
-    and abort() stops it with CPython's sentinel. If a new Python changes this
-    wiring, fail here instead of letting the queue misbehave silently.
+    Both use our serializer inside CPython's feeder. Linux socketpairs also
+    supply a write lock and send hook, and abort() uses CPython's sentinel.
+    Fail here if a new Python changes that wiring.
     """
     stock = queue.mp_queues
     feeder = stock.Queue._feed
@@ -474,7 +554,7 @@ def test_cpython_feeder_contract():
     assert hooks <= set(stock.Queue._start_thread.__code__.co_names)
     # get() waits through the _poll that _reset binds to the (socket) reader.
     assert "_poll" in stock.Queue._reset.__code__.co_names
-    # The FD codec rebinds these module globals of _feed and _start_thread per queue.
+    # _FeederGlobals rebinds these names for each queue's retrying serializer.
     assert "_ForkingPickler" in feeder.__code__.co_names
     assert "Queue" in stock.Queue._start_thread.__code__.co_names
 
