@@ -16,11 +16,13 @@ and isolate HF's compiled-template caches between threads.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
 import traceback
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -285,6 +287,8 @@ def load_hf_tokenizer(
     ``from_pretrained``; HF derives ``eos_token_id`` from that string. Direct
     tokenizers v1 support is selected when Transformers cannot import, including
     when its dependency check rejects the installed tokenizers version.
+    For tokenizer-only mirrors, restore any lost text splitting rules on
+    Transformers 5 before returning the tokenizer.
     """
     # Before importing hf tokenizers we tell it we handle the parallelism and
     # not hf tokenizers. This avoids unforeseen effects when running multiple
@@ -303,6 +307,7 @@ def load_hf_tokenizer(
     from zephon._internal.utils.tokenizer_cloud import resolve_tokenizer_id_with_retry
 
     factory: Callable[..., Any]
+    uses_transformers = True
     with _IMPORT_LOCK:
         try:
             from transformers import AutoTokenizer
@@ -314,6 +319,7 @@ def load_hf_tokenizer(
             from zephon._internal.utils.tokenizer_v1 import load_v1_tokenizer
 
             factory = load_v1_tokenizer
+            uses_transformers = False
             logging.getLogger(__name__).warning(
                 "Using the tokenizers v1 workaround because Transformers cannot import; "
                 "saved tokenizer configuration replaces Transformers class defaults: %s",
@@ -347,7 +353,7 @@ def load_hf_tokenizer(
     if eos_token is not None:
         kwargs["eos_token"] = eos_token
     try:
-        return cast(TokenizerLike, _load_with_retry(load_id, **kwargs))
+        tokenizer = _load_with_retry(load_id, **kwargs)
     except TypeError as exc:
         # Some tokenizers may not accept the `use_fast` kwarg; retry without
         # it so we surface the original failure instead of a signature
@@ -355,8 +361,153 @@ def load_hf_tokenizer(
         if "use_fast" in kwargs and "use_fast" in str(exc):
             kwargs = dict(kwargs)
             kwargs.pop("use_fast", None)
-            return cast(TokenizerLike, _load_with_retry(load_id, **kwargs))
-        raise
+            tokenizer = _load_with_retry(load_id, **kwargs)
+        else:
+            raise
+    # Transformers 5 can return a fast backend even for use_fast=False.
+    if uses_transformers and load_id is not None:
+        _restore_mirror_splitting(tokenizer, Path(load_id), eos_token)
+    return cast(TokenizerLike, tokenizer)
+
+
+# Keep boundary cases separate. Llama and Phi-3 can agree on internal spaces
+# but drop the first one, while OLMo and Phi-4 split domains and digit runs.
+_PROBES = (
+    "Hello, world.\n\nSee example.org: 12345 items  café\t中文!\n",
+    " Hello",
+    "  Hello",
+    "Hello ",
+    "e\u0301",
+    "Ａ１２３",
+    "a\u00a0b",
+    "Hello\r\n\r\nworld",
+)
+
+
+def _probe_ids(backend: Any) -> dict[str, list[int]]:
+    """Probe before the tokenizer is shared, then restore its runtime settings."""
+    padding, truncation = backend.padding, backend.truncation
+    dropout = getattr(backend.model, "dropout", None)
+    try:
+        if padding:
+            backend.no_padding()
+        if truncation:
+            backend.no_truncation()
+        if dropout:
+            backend.model.dropout = None
+        ids = {}
+        for text in _PROBES:
+            try:
+                ids[text] = backend.encode(text, add_special_tokens=False).ids
+            except Exception as exc:
+                # Closed vocabularies can reject the sample itself. Compare
+                # which inputs were accepted as well as the IDs they produced.
+                message = str(exc)
+                if "Missing [UNK] token" in message or "`unk_id` is missing" in message:
+                    continue
+                raise
+        return ids
+    finally:
+        if dropout:
+            backend.model.dropout = dropout
+        if truncation:
+            backend.enable_truncation(**truncation)
+        if padding:
+            backend.enable_padding(**padding)
+
+
+def _saved_probe_ids(
+    saved: Any, backend: Any, eos_token: str | None
+) -> dict[str, list[int]]:
+    """Apply the same EOS override to the reference, including its matching rules."""
+    if eos_token is None:
+        return _probe_ids(saved)
+    eos_id = backend.token_to_id(eos_token)
+    added = backend.get_added_tokens_decoder().get(eos_id)
+    if added is None:
+        return _probe_ids(saved)
+    saved.add_tokens([added])
+    # Transformers may have registered class defaults before the EOS token.
+    saved_id = saved.token_to_id(eos_token)
+    return {
+        text: [eos_id if i == saved_id else i for i in row]
+        for text, row in _probe_ids(saved).items()
+    }
+
+
+_NORMALIZATION_OPTIONS = (
+    "do_lower_case",
+    "do_lowercase",
+    "do_lowercase_and_remove_accent",
+    "strip_accents",
+    "keep_accents",
+    "tokenize_chinese_chars",
+    "clean_text",
+    "do_clean_text",
+    "remove_space",
+    "normalize",
+    "normalize_text",
+)
+
+
+def _restore_mirror_splitting(
+    tokenizer: Any, folder: Path, eos_token: str | None
+) -> None:
+    """Restore text splitting lost when Transformers 5 rebuilds a fast tokenizer."""
+    path = folder / "tokenizer.json"
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if (
+        backend is None
+        or not path.is_file()
+        or int(version("transformers").split(".")[0]) < 5
+    ):
+        return
+    model_config = folder / "config.json"
+    if model_config.is_file():
+        model = json.loads(model_config.read_bytes())
+        model_type = model.get("model_type") if isinstance(model, dict) else None
+        if isinstance(model_type, str) and model_type.strip():
+            return
+
+    from tokenizers import Tokenizer
+
+    saved = Tokenizer.from_file(str(path))
+    expected = _saved_probe_ids(saved, backend, eos_token)
+    if _probe_ids(backend) == expected:
+        return
+
+    # An explicit override can legitimately change IDs. Don't guess which file wins.
+    config = folder / "tokenizer_config.json"
+    settings = json.loads(config.read_bytes()) if config.is_file() else {}
+    # Only a top-level ByteLevel exposes this setting to Transformers.
+    prefix = getattr(saved.pre_tokenizer, "add_prefix_space", None)
+    requested = settings.get("add_prefix_space")
+    if prefix is not None and requested is not None and requested != prefix:
+        raise ValueError(
+            f"{config} and {path} disagree on add_prefix_space. "
+            "Align the two settings or pass the intended tokenizer explicitly."
+        )
+
+    # Llama and Phi-3 can lose their normalizer entirely. Never replace an
+    # active one or undo an explicit choice such as BERT's do_lower_case=False.
+    overrides = [key for key in _NORMALIZATION_OPTIONS if settings.get(key) is not None]
+    if backend.normalizer is None and saved.normalizer is not None and not overrides:
+        backend.normalizer = saved.normalizer
+        # tokenizers 0.22 caches matches under the old normalizer.
+        backend.add_tokens(list(backend.get_added_tokens_decoder().values()))
+    backend.pre_tokenizer = saved.pre_tokenizer
+    if _probe_ids(backend) != expected:
+        hint = f"Check {', '.join(overrides)} in {config}. " if overrides else ""
+        raise ValueError(
+            f"{type(tokenizer).__name__} still disagrees with {path}. {hint}"
+            "Include the model's config.json or pass the intended tokenizer explicitly."
+        )
+    logging.getLogger(__name__).warning(
+        "%s loaded from %s tokenized text differently. Restored text splitting "
+        "from tokenizer.json.",
+        type(tokenizer).__name__,
+        folder,
+    )
 
 
 def _tokenizers_v1_installed() -> bool:
