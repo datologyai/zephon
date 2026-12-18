@@ -5,17 +5,20 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
 from tenacity.wait import wait_none
 
+from tests.helpers.tokenizers import write_wordlevel_tokenizer
 from zephon._internal.utils.tokenizer import fallback_tokenizer, load_hf_tokenizer
 from zephon._internal.utils.tokenizer_cloud import (
     TransientCloudTokenizerError,
@@ -330,6 +333,242 @@ def test_load_raises_other_type_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_transformers(monkeypatch, from_pretrained)
     with pytest.raises(TypeError, match="Something else completely broken"):
         load_hf_tokenizer("broken-model")
+
+
+@pytest.fixture
+def hf() -> Any:
+    # The v1 CI jobs deliberately install an incompatible Transformers version.
+    try:
+        import transformers
+    except ImportError as exc:
+        pytest.skip(str(exc))
+    return transformers
+
+
+def _write_digit_split_gpt2_folder(folder: Path) -> Path:
+    """Write a GPT2Tokenizer-tagged folder whose tokenizer.json splits digits singly.
+
+    Merges are learned without the digit split, so a loader that rebuilds the
+    GPT-2 pre-tokenizer from vocab and merges joins digit runs that
+    tokenizer.json keeps apart. OLMo 3's dolma2 folder has the same shape.
+    """
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    trainer = trainers.BpeTrainer(
+        vocab_size=300,
+        special_tokens=["<|endoftext|>"],
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+    )
+    tokenizer.train_from_iterator(["year 2024 had 12345 items " * 50], trainer=trainer)
+    tokenizer.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Digits(individual_digits=True),
+            pre_tokenizers.ByteLevel(add_prefix_space=False),
+        ]
+    )
+    tokenizer.save(str(folder / "tokenizer.json"))
+    tokenizer.model.save(str(folder))
+    config = {"tokenizer_class": "GPT2Tokenizer", "eos_token": "<|endoftext|>"}
+    (folder / "tokenizer_config.json").write_text(json.dumps(config))
+    return folder
+
+
+@pytest.mark.parametrize("eos_token", [None, "\n\n"])
+def test_load_encodes_like_tokenizer_json(
+    tmp_path: Path, hf: Any, eos_token: str | None
+) -> None:
+    from tokenizers import Tokenizer
+
+    folder = _write_digit_split_gpt2_folder(tmp_path)
+    text = "year 2024 had 12345 items"
+    expected = Tokenizer.from_file(str(folder / "tokenizer.json")).encode(text).ids
+    tok = load_hf_tokenizer(str(folder), eos_token=eos_token)
+    assert tok(text, add_special_tokens=False)["input_ids"] == expected
+    assert tok.eos_token == (eos_token or "<|endoftext|>")
+
+
+def test_conflicting_prefix_space_setting(tmp_path: Path, hf: Any) -> None:
+    from tokenizers import Tokenizer, pre_tokenizers
+
+    folder = _write_digit_split_gpt2_folder(tmp_path)
+    path = str(folder / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    saved.save(path)
+    (folder / "tokenizer_config.json").write_text(
+        '{"tokenizer_class": "GPT2Tokenizer", "add_prefix_space": true}'
+    )
+    if int(hf.__version__.split(".")[0]) < 5:
+        load_hf_tokenizer(str(folder))  # v4 keeps its existing behavior.
+    else:
+        with pytest.raises(ValueError, match="disagree on add_prefix_space"):
+            load_hf_tokenizer(str(folder))
+
+
+def test_matching_mirror_ignores_padding_truncation_and_eos_override(
+    tmp_path: Path, hf: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tokenizers import Tokenizer
+
+    folder = write_wordlevel_tokenizer(tmp_path)
+    path = str(folder / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.enable_padding(length=8, pad_id=2, pad_token="<pad>")
+    saved.enable_truncation(max_length=8)
+    saved.save(path)
+    tok = load_hf_tokenizer(str(folder), eos_token="\n")
+    assert tok("hello world")["input_ids"] == [0, 4, 5, 1]
+    assert tok.eos_token == "\n"
+    assert "Restored" not in caplog.text
+
+
+def test_closed_vocabulary_can_reject_probe_text(tmp_path: Path, hf: Any) -> None:
+    from tokenizers import Tokenizer, models
+
+    folder = write_wordlevel_tokenizer(tmp_path)
+    saved = Tokenizer(models.WordLevel({"A": 0, "B": 1}))
+    saved.save(str(folder / "tokenizer.json"))
+    tok = load_hf_tokenizer(str(folder))
+    assert tok("A", add_special_tokens=False)["input_ids"] == [0]
+
+
+def test_probe_restores_settings_even_on_error(
+    tmp_path: Path, hf: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tokenizers import Tokenizer
+
+    from zephon._internal.utils.tokenizer import _probe_ids
+
+    folder = _write_digit_split_gpt2_folder(tmp_path)
+    backend = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    expected = _probe_ids(backend)
+    backend.model.dropout = 1.0
+    backend.enable_padding(length=8, direction="left", pad_id=2, pad_token="<pad>")
+    backend.enable_truncation(max_length=8, direction="left", stride=2)
+    padding, truncation = backend.padding, backend.truncation
+    assert _probe_ids(backend) == expected
+    assert backend.model.dropout == 1.0
+    assert (backend.padding, backend.truncation) == (padding, truncation)
+    monkeypatch.setattr("zephon._internal.utils.tokenizer._PROBES", (None,))
+    with pytest.raises(TypeError):
+        _probe_ids(backend)
+    assert backend.model.dropout == 1.0
+    assert (backend.padding, backend.truncation) == (padding, truncation)
+
+
+@pytest.fixture
+def mirror(tmp_path: Path, hf: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Return the actual fast tokenizer so we can simulate a lossy HF load."""
+    if int(hf.__version__.split(".")[0]) < 5:
+        pytest.skip("only Transformers 5 rebuilds these tokenizers")
+    tok = hf.AutoTokenizer.from_pretrained(write_wordlevel_tokenizer(tmp_path))
+    monkeypatch.setattr(hf.AutoTokenizer, "from_pretrained", lambda *a, **kw: tok)
+    return tok
+
+
+def test_cloud_mirror_repairs_leading_spaces_and_preserves_wrapping(
+    tmp_path: Path,
+    mirror: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from tokenizers import AddedToken, Regex, Tokenizer, normalizers
+
+    path = str(tmp_path / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.normalizer = normalizers.Sequence(
+        [
+            normalizers.Replace("TeSt", "test"),
+            normalizers.Replace(Regex("^ +Hello"), "hello"),
+        ]
+    )
+    saved.pre_tokenizer = None
+    saved.save(path)
+    mirror.add_tokens([AddedToken("TeSt", normalized=True)])
+    added_id = mirror.convert_tokens_to_ids("TeSt")
+    mirror.padding_side = mirror.truncation_side = "left"
+    assert mirror(" Hello")["input_ids"] == [0, 3, 1]
+    monkeypatch.setattr(
+        "zephon._internal.utils.tokenizer_cloud.resolve_tokenizer_id_with_retry",
+        lambda _: str(tmp_path),
+    )
+    # Transformers can ignore the request for a slow tokenizer.
+    tok = load_hf_tokenizer("s3://bucket/tokenizer", use_fast=False)
+    assert tok is mirror
+    assert "Restored" in caplog.text
+    assert tok.backend_tokenizer.pre_tokenizer is None
+    assert tok(" Hello")["input_ids"] == [0, 4, 1]
+    assert tok("test")["input_ids"] == [0, added_id, 1]
+    assert mirror.padding_side == mirror.truncation_side == "left"
+
+
+@pytest.mark.parametrize("has_normalizer", [True, False])
+def test_do_not_override_explicit_casing(
+    tmp_path: Path, mirror: Any, has_normalizer: bool
+) -> None:
+    from tokenizers import Tokenizer, normalizers
+
+    path = str(tmp_path / "tokenizer.json")
+    saved = Tokenizer.from_file(path)
+    saved.normalizer = normalizers.BertNormalizer(lowercase=True)
+    saved.save(path)
+    (tmp_path / "tokenizer_config.json").write_text('{"do_lower_case": false}')
+    if has_normalizer:
+        mirror.backend_tokenizer.normalizer = normalizers.BertNormalizer(
+            lowercase=False
+        )
+    with pytest.raises(ValueError, match="do_lower_case"):
+        load_hf_tokenizer(str(tmp_path))
+    assert mirror("Hello")["input_ids"] != mirror("hello")["input_ids"]
+
+
+@pytest.mark.parametrize("extra_default", [False, True])
+def test_eos_override_uses_loaded_matching_rules_and_id(
+    tmp_path: Path, mirror: Any, extra_default: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    from tokenizers import AddedToken
+
+    backend = mirror.backend_tokenizer
+    if extra_default:
+        backend.add_special_tokens(["<default>"])
+    eos = AddedToken("\n", single_word=not extra_default, special=True)
+    backend.add_special_tokens([eos])
+    if not extra_default:
+        backend.save(str(tmp_path / "tokenizer.json"))
+    expected = backend.encode("a\nb", add_special_tokens=False).ids
+    tok = load_hf_tokenizer(str(tmp_path), eos_token="\n")
+    assert tok("a\nb", add_special_tokens=False)["input_ids"] == expected
+    assert "Restored" not in caplog.text
+
+
+def test_unrepairable_mirror_fails_during_preflight(
+    tmp_path: Path, mirror: Any
+) -> None:
+    from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
+    from zephon import Pipeline
+    from zephon.validation import ValidationError
+
+    mirror.add_tokens(["example.org"])
+    ds = make_inmem_dataset("tiny", [{"text": "hello"}])
+    pipe = Pipeline(FakeIndexableWorkSource(ds, chunk_size=1)).tokenize(
+        tokenizer_id=str(tmp_path), field="text"
+    )
+    with pytest.raises(ValidationError, match=r"tokenizer\.json.*config\.json"):
+        pipe.preflight_tokenizers()
+
+
+def test_skip_only_identified_model_folders(tmp_path: Path, mirror: Any) -> None:
+    mirror.add_tokens(["example.org"])
+    config = tmp_path / "config.json"
+    config.write_text('{"model_type": "bert"}')
+    assert load_hf_tokenizer(str(tmp_path)) is mirror
+    for contents in ("{}", '{"model_type": ""}', '{"model_type": null}'):
+        config.write_text(contents)
+        with pytest.raises(ValueError, match=r"tokenizer\.json"):
+            load_hf_tokenizer(str(tmp_path))
 
 
 def test_load_retries_transient_failure_then_succeeds(
