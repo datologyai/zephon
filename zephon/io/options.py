@@ -431,9 +431,15 @@ class LanceOptions:
 class StoreOptions:
     """Top-level IO store options passed to FetchOp.
 
-    ``metadata_cache_entries`` bounds retained footers per format and fetch
-    replica, independently of the on-disk shard cache; zero disables retention.
-    Parquet footer sizes grow with the number of columns and row groups.
+    ``metadata_cache_entries`` bounds retained per-shard metadata (such as
+    Parquet/Vortex footers, Lance fragment metadata, and JSONL line-offset
+    indices) per format and fetch replica, independently of the on-disk shard
+    cache; zero disables retention. Parquet footer sizes grow with the number
+    of columns and row groups. JSONL caches one end offset per indexed record
+    (4 bytes per record for uncompressed shards under 4 GiB, 8 bytes for larger
+    shards, plus array growth headroom); with the default 256 entries and 1M
+    records per shard, that is roughly 1 GiB (or 2 GiB for 4 GiB+ shards) per
+    fetch replica, so lower this limit for very high-row-count JSONL shards.
     """
 
     cache: CacheOptions = field(default_factory=CacheOptions)

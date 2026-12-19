@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 import zephon._internal.io.formats.jsonl as jsonl_mod
@@ -623,10 +624,10 @@ def test_jsonl_shard_index_builds_incrementally_and_reuses_without_rescanning(
     scan_calls = 0
     real_scan = jsonl_mod._scan_chunk_bounds
 
-    def counting_scan(buf: bytes, base: int):
+    def counting_scan(*args, **kwargs):
         nonlocal scan_calls
         scan_calls += 1
-        return real_scan(buf, base)
+        return real_scan(*args, **kwargs)
 
     monkeypatch.setattr(jsonl_mod, "_scan_chunk_bounds", counting_scan)
 
@@ -672,10 +673,10 @@ def test_jsonl_shard_opener_shares_line_index_respecting_metadata_cache_entries(
     scans = 0
     real_scan = jsonl_mod._scan_chunk_bounds
 
-    def counting_scan(buf: bytes, base: int):
+    def counting_scan(*args, **kwargs):
         nonlocal scans
         scans += 1
-        return real_scan(buf, base)
+        return real_scan(*args, **kwargs)
 
     monkeypatch.setattr(jsonl_mod, "_scan_chunk_bounds", counting_scan)
 
@@ -812,3 +813,157 @@ def test_jsonl_shard_partial_scan_exception_preserves_consistent_index(
     # Partial progress is valid for early records and resuming succeeds for later ones.
     assert shard[0] == rows[0]
     assert shard.getsamples([29, 15, 0]) == [rows[29], rows[15], rows[0]]
+
+
+@pytest.mark.parametrize("use_pread", [True, False])
+def test_jsonl_shard_short_read_raises_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_pread: bool
+) -> None:
+    """A short read raises OSError instead of decoding truncated valid JSON."""
+    path = tmp_path / "numbers.jsonl"
+    path.write_bytes(b"1234\n5678\n")
+    monkeypatch.setattr(jsonl_mod, "_HAS_PREAD", use_pread)
+
+    shard = JsonlShard(path, file_size=path.stat().st_size)
+    assert shard.getsamples([0, 1]) == [1234, 5678]
+
+    # Truncating after indexing leaves b"56" at record 1's offset, which would
+    # decode as valid JSON (56) if short reads were not rejected.
+    path.write_bytes(b"1234\n56")
+    with pytest.raises(OSError, match="Expected 5 bytes"):
+        shard.getsamples([1])
+
+
+@pytest.mark.parametrize("metadata_entries", [0, 4])
+def test_jsonl_store_reuses_line_index_across_resilient_reopens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, metadata_entries: int
+) -> None:
+    """build_multi_dataset_store wires JsonlFormat.create_opener across ResilientShard reopens."""
+    rows = [{"i": i} for i in range(16)]
+    _write_jsonl(tmp_path / "shard0.jsonl", rows)
+    dataset = Dataset.from_path("demo", str(tmp_path))
+
+    scans = 0
+    real_scan = jsonl_mod._scan_chunk_bounds
+
+    def counting_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        return real_scan(*args, **kwargs)
+
+    monkeypatch.setattr(jsonl_mod, "_scan_chunk_bounds", counting_scan)
+
+    store = build_multi_dataset_store(
+        {0: dataset},
+        options=StoreOptions(metadata_cache_entries=metadata_entries),
+    )
+    try:
+        view = store.for_dataset(0)
+        shard, _ = view.open(0)
+        assert shard.getsamples([0, 15])[0] == [rows[0], rows[15]]
+        assert shard.getsamples([1, 14])[0] == [rows[1], rows[14]]
+        assert shard[2][0] == rows[2]
+
+        reopened, _ = view.open(0)
+        assert reopened.getsamples([3, 12])[0] == [rows[3], rows[12]]
+        assert scans == (1 if metadata_entries else 4)
+    finally:
+        store.close()
+
+
+def test_jsonl_line_index_selects_uint32_under_4gib_and_uint64_above(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offset width is 4 bytes for shards under 4 GiB and 8 bytes at/above 4 GiB."""
+    path = tmp_path / "widths.jsonl"
+    rows = [{"i": i, "text": "x" * 20} for i in range(6)]
+    _write_jsonl(path, rows)
+    actual_size = path.stat().st_size
+
+    small_idx = jsonl_mod._JsonlLineIndex(file_size=(1 << 32) - 1)
+    assert small_idx._offsets.typecode == "I"
+    assert small_idx._offsets.itemsize == 4
+    assert JsonlShard(path, _line_index=small_idx).getsamples([0, 5]) == [
+        rows[0],
+        rows[5],
+    ]
+
+    large_idx = jsonl_mod._JsonlLineIndex(file_size=1 << 32)
+    assert large_idx._offsets.typecode == "Q"
+    assert large_idx._offsets.itemsize == 8
+    assert JsonlShard(path, _line_index=large_idx).getsamples([0, 5]) == [
+        rows[0],
+        rows[5],
+    ]
+
+    unsized_idx = jsonl_mod._JsonlLineIndex()
+    assert unsized_idx._offsets.typecode == "Q"
+    assert unsized_idx._offsets.itemsize == 8
+
+    # Opener chooses offset width from the uncompressed shard size in LocalShardRef.
+    locator = ShardLocator(
+        dataset="demo",
+        shard_id=0,
+        format="jsonl",
+        root=str(tmp_path),
+        raw=ShardFile(basename=path.name, bytes=actual_size, hashes={}),
+    )
+    opener = JsonlShardOpener(metadata_cache_entries=4)
+    try:
+        opened = opener.open_shard(
+            locator,
+            LocalShardRef(
+                raw=LocalShardFile(path=path, bytes=actual_size),
+                extra={"length": np.int64(len(rows))},
+            ),
+        )
+        assert isinstance(opened, JsonlShard)
+        assert len(opened) == len(rows)
+        assert opened._line_index._offsets.typecode == "I"
+        assert opened.getsamples([np.int64(0), np.int64(5)]) == [rows[0], rows[5]]
+    finally:
+        opener.close()
+
+    # Offsets past 4 GiB remain exact under uint64.
+    base = 1 << 32
+    ends = jsonl_mod._scan_chunk_bounds(b'{"a":1}\n', base, np.uint64)
+    assert ends.dtype == np.uint64
+    assert ends.tolist() == [base + 8]
+
+    # If a shard ever grows past the uint32 threshold during scanning, promote cleanly.
+    monkeypatch.setattr(jsonl_mod, "_UINT32_LIMIT", 64)
+    monkeypatch.setattr(jsonl_mod, "_INDEX_CHUNK_BYTES", 32)
+    promoted = JsonlShard(path, file_size=32)
+    assert promoted._line_index._offsets.typecode == "I"
+    assert promoted.getsamples([0, 5]) == [rows[0], rows[5]]
+    assert promoted._line_index._offsets.typecode == "Q"
+
+
+def test_jsonl_coalesces_only_consecutive_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Consecutive records coalesce into one read; non-consecutive records do not."""
+    path = tmp_path / "coalesce.jsonl"
+    rows = [{"i": i} for i in range(6)]
+    _write_jsonl(path, rows)
+
+    shard = JsonlShard(path, file_size=path.stat().st_size)
+    assert shard[5] == rows[5]  # Pre-populate the index.
+
+    reads: list[tuple[int, int]] = []
+    real_read_at = jsonl_mod._read_at
+
+    def recording_read_at(handle, start: int, size: int) -> bytes:
+        reads.append((start, size))
+        return real_read_at(handle, start, size)
+
+    monkeypatch.setattr(jsonl_mod, "_read_at", recording_read_at)
+
+    # Consecutive rows issue a single coalesced read.
+    assert shard.getsamples([1, 2, 3]) == [rows[1], rows[2], rows[3]]
+    assert len(reads) == 1
+
+    # Non-consecutive rows issue separate reads without reading the skipped row.
+    reads.clear()
+    assert shard.getsamples([0, 2, 4]) == [rows[0], rows[2], rows[4]]
+    assert len(reads) == 3

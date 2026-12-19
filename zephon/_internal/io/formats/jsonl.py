@@ -7,17 +7,18 @@ import io
 import json
 import os
 import threading
-from collections import defaultdict
+from array import array
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from numbers import Integral
+from itertools import pairwise
+from operator import index as as_index
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Mapping, cast
 
 import numpy as np
 
 from zephon._internal.io.formats.base import FormatHandler, ShardOpener, register_format
-from zephon._internal.io.formats.locators import build_file_locators
+from zephon._internal.io.formats.locators import build_file_locators, shard_length
 from zephon._internal.io.formats.metadata_cache import MetadataCache, file_cache_key
 from zephon._internal.io.index import find_and_load_index, warn_missing_index
 from zephon._internal.io.index.index_types import ShardIndex, is_shard_index
@@ -31,6 +32,7 @@ from zephon._internal.io.storage import StorageBackend
 from zephon._internal.io.suffixes import JSONL_SUFFIXES
 from zephon._internal.io.types import LocalShardRef, ShardLocator
 from zephon._internal.utils.compression import compression_for_name, open_decompressed
+from zephon.types import SamplePayload
 
 if TYPE_CHECKING:
     from zephon._internal.io.catalog import CatalogSet
@@ -38,363 +40,195 @@ if TYPE_CHECKING:
     from zephon.io.options import StoreOptions
 
 _INDEX_CHUNK_BYTES = 1 << 20
-_COALESCE_GAP_BYTES = 4096
 _MAX_COALESCED_READ_BYTES = 1 << 20
-_ASCII_WS_BYTES = b" \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f"
-# True iff byte < 0x80 and not ASCII whitespace; guarantees line.isspace() is False.
-_ASCII_NON_WS_LUT = np.array(
-    [b < 0x80 and not chr(b).isspace() for b in range(256)],
-    dtype=np.bool_,
-)
-_EMPTY_INT64 = np.empty(0, dtype=np.int64)
-_EMPTY_INT64.setflags(write=False)
+_UINT32_LIMIT = 1 << 32
 _HAS_PREAD = hasattr(os, "pread")
 
 
-def _scan_chunk_bounds(buf: bytes, base: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``(starts, ends)`` byte bounds of non-blank lines in ``buf``."""
-    n = len(buf)
-    if n == 0:
-        return _EMPTY_INT64, _EMPTY_INT64
+def _blocks(handle: BinaryIO) -> Iterator[bytes]:
+    """Yield blocks ending at CR, LF or EOF, including an unterminated final row."""
+    pending = bytearray()
+    while chunk := handle.read(_INDEX_CHUNK_BYTES):
+        split = max(chunk.rfind(b"\r"), chunk.rfind(b"\n")) + 1
+        if split:
+            if pending:
+                pending.extend(chunk[:split])
+                yield bytes(pending)
+                pending.clear()
+            else:
+                yield chunk[:split]
+        pending.extend(chunk[split:])
+    if pending:
+        yield bytes(pending)
 
-    arr = np.frombuffer(buf, dtype=np.uint8)
-    # Match TextIOWrapper universal newlines: \n, \r\n, and standalone \r.
+
+def _scan_chunk_bounds(
+    buf: bytes,
+    base: int,
+    dtype: type[np.uint32] | type[np.uint64] = np.uint64,
+) -> np.ndarray:
+    """Return the absolute end of each nonblank record in a complete block."""
+    if not buf:
+        return np.empty(0, dtype=dtype)
+    data = np.frombuffer(buf, dtype=np.uint8)
+    breaks = data == 10
     if b"\r" in buf:
-        terms = np.flatnonzero((arr == 10) | (arr == 13))
-    else:
-        terms = np.flatnonzero(arr == 10)
-
-    has_trailing = terms.size == 0 or int(terms[-1]) != n - 1
-    num_lines = terms.size + (1 if has_trailing else 0)
-    ends = np.empty(num_lines, dtype=np.int64)
-    if terms.size:
-        ends[: terms.size] = terms + 1
-    if has_trailing:
-        ends[-1] = n
-
-    starts = np.empty(num_lines, dtype=np.int64)
+        breaks |= data == 13
+    breaks[-1] = True  # The last line can end at EOF.
+    ends = np.flatnonzero(breaks) + 1
+    starts = np.empty_like(ends)
     starts[0] = 0
-    if num_lines > 1:
-        starts[1:] = ends[:-1]
+    starts[1:] = ends[:-1]
 
-    # Drop 1-byte empty lines (bare \n, bare \r, and the \n following \r in \r\n).
-    first = arr[starts]
-    non_empty = (first != 10) & (first != 13)
-    if not bool(non_empty.all()):
-        starts = starts[non_empty]
-        ends = ends[non_empty]
-        first = first[non_empty]
-        if starts.size == 0:
-            return _EMPTY_INT64, _EMPTY_INT64
-
-    keep = _ASCII_NON_WS_LUT[first]
-    if not bool(keep.all()):
-        for idx in np.flatnonzero(~keep):
-            s = int(starts[idx])
-            e = int(ends[idx])
-            stripped = buf[s:e].strip(_ASCII_WS_BYTES)
-            if not stripped:
-                continue
-            if stripped[0] < 0x80 or not stripped.decode("utf-8").isspace():
-                keep[idx] = True
-        starts = starts[keep]
+    # Printable ASCII other than space proves the line is nonblank. CR and LF
+    # at the start are empty lines, including the second byte of CRLF.
+    first = data[starts]
+    keep = (first > 32) & (first < 128)
+    if not keep.all():
+        for i in np.flatnonzero(~keep & (first != 10) & (first != 13)):
+            keep[i] = not buf[int(starts[i]) : int(ends[i])].decode("utf-8").isspace()
         ends = ends[keep]
-        if starts.size == 0:
-            return _EMPTY_INT64, _EMPTY_INT64
-
-    if base:
-        starts += base
-        ends += base
-    return starts, ends
-
-
-# Use os.pread to avoid lseek + BufferedReader 8 KiB read-ahead thrashing on seeks.
-def _pread_fd(handle: BinaryIO) -> int | None:
-    """Return a file descriptor usable with ``os.pread``, or ``None``."""
-    if not _HAS_PREAD:
-        return None
-    try:
-        return handle.fileno()
-    except (AttributeError, io.UnsupportedOperation, OSError):
-        return None
-
-
-def _pread_exact(fd: int, offset: int, length: int) -> bytes:
-    """Read ``length`` bytes starting at ``offset`` via ``os.pread``."""
-    data = os.pread(fd, length, offset)
-    if len(data) == length or not data:
-        return data
-    chunks = [data]
-    remaining = length - len(data)
-    pos = offset + len(data)
-    while remaining > 0:
-        piece = os.pread(fd, remaining, pos)
-        if not piece:
-            break
-        chunks.append(piece)
-        pos += len(piece)
-        remaining -= len(piece)
-    return b"".join(chunks)
-
-
-def _read_at(handle: BinaryIO, fd: int | None, offset: int, length: int) -> bytes:
-    """Read ``length`` bytes starting at ``offset`` without relying on cursor state."""
-    if fd is not None:
-        return _pread_exact(fd, offset, length)
-    handle.seek(offset)
-    return handle.read(length)
+    return ends.astype(dtype, copy=False) + dtype(base)
 
 
 class _JsonlLineIndex:
-    """Lazy, thread-safe byte-offset index for non-blank JSONL records.
+    """Index complete blocks lazily, keeping one end offset per nonblank record.
 
-    Extends incrementally in fixed-size binary chunks up to the highest
-    requested record index (or EOF when computing length). Published
-    ``(starts, ends, complete)`` snapshots are immutable tuples of read-only
-    views so cache hits are lock-free and atomic.
+    Row i spans offsets[i] through offsets[i + 1] (exclusive). Any preceding
+    blank lines are stripped when decoding. Track the scan cursor separately
+    because a block can end with blank lines or consist entirely of them.
+    Uses uint32 offsets (4 bytes/record) when the uncompressed shard size is
+    below 4 GiB, falling back to uint64 (8 bytes/record) for larger or
+    unsized shards.
     """
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._starts_buf = _EMPTY_INT64
-        self._ends_buf = _EMPTY_INT64
-        self._count = 0
-        self._scanned_offset = 0
-        self._snapshot: tuple[np.ndarray, np.ndarray, bool] = (
-            _EMPTY_INT64,
-            _EMPTY_INT64,
-            False,
+    def __init__(self, *, file_size: int | None = None) -> None:
+        use_u32 = file_size is not None and 0 <= file_size < _UINT32_LIMIT
+        self._dtype: type[np.uint32] | type[np.uint64] = (
+            np.uint32 if use_u32 else np.uint64
         )
+        self._offsets: array[int] = array("I" if use_u32 else "Q", [0])
+        self._scanned = 0
+        self._complete = False
+        self._lock = threading.Lock()
 
-    def ensure_indexed(
-        self, target: int | None, handle: BinaryIO
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Ensure records up to ``target`` (or EOF if ``None``) are indexed."""
-        starts, ends, complete = self._snapshot
-        if complete or (target is not None and target < starts.size):
-            return starts, ends
-
-        with self._lock:
-            starts, ends, complete = self._snapshot
-            if complete or (target is not None and target < starts.size):
-                return starts, ends
-            self._scan_locked(target, handle)
-            starts, ends, _ = self._snapshot
-            return starts, ends
-
-    def _append_locked(self, starts: np.ndarray, ends: np.ndarray) -> None:
-        n = starts.size
-        if n == 0:
+    def _extend(self, handle: BinaryIO, target: int | None) -> None:
+        if self._complete or (target is not None and target + 1 < len(self._offsets)):
             return
-        needed = self._count + n
-        if needed > self._starts_buf.size:
-            new_cap = max(needed, max(1024, self._starts_buf.size * 2))
-            new_starts = np.empty(new_cap, dtype=np.int64)
-            new_ends = np.empty(new_cap, dtype=np.int64)
-            if self._count:
-                new_starts[: self._count] = self._starts_buf[: self._count]
-                new_ends[: self._count] = self._ends_buf[: self._count]
-            self._starts_buf = new_starts
-            self._ends_buf = new_ends
-        self._starts_buf[self._count : needed] = starts
-        self._ends_buf[self._count : needed] = ends
-        self._count = needed
+        handle.seek(self._scanned)
+        for block in _blocks(handle):
+            next_scanned = self._scanned + len(block)
+            if self._dtype is np.uint32 and next_scanned >= _UINT32_LIMIT:
+                self._offsets = array("Q", self._offsets)
+                self._dtype = np.uint64
+            ends = _scan_chunk_bounds(block, self._scanned, self._dtype)
+            self._offsets.frombytes(ends.tobytes())
+            self._scanned = next_scanned
+            if target is not None and target + 1 < len(self._offsets):
+                return
+        self._complete = True
 
-    def _scan_locked(self, target: int | None, handle: BinaryIO) -> None:
-        handle.seek(self._scanned_offset)
-        pending = bytearray()
-        pending_base = self._scanned_offset
-        reached_eof = False
+    def count(self, handle: BinaryIO) -> int:
+        """Finish indexing when discovery supplied no row count."""
+        with self._lock:
+            self._extend(handle, None)
+            return len(self._offsets) - 1
 
-        try:
-            while True:
-                chunk = handle.read(_INDEX_CHUNK_BYTES)
-                if not chunk:
-                    if pending:
-                        starts, ends = _scan_chunk_bounds(bytes(pending), pending_base)
-                        self._append_locked(starts, ends)
-                        self._scanned_offset = pending_base + len(pending)
-                    reached_eof = True
-                    break
-
-                last_nl = chunk.rfind(b"\n")
-                last_cr = chunk.rfind(b"\r")
-                split = last_nl if last_nl > last_cr else last_cr
-
-                if split < 0:
-                    pending.extend(chunk)
-                    continue
-
-                prefix_end = split + 1
-                if pending:
-                    pending.extend(chunk[:prefix_end])
-                    segment = bytes(pending)
-                    pending.clear()
-                else:
-                    segment = chunk[:prefix_end]
-
-                starts, ends = _scan_chunk_bounds(segment, pending_base)
-                self._append_locked(starts, ends)
-                next_base = pending_base + len(segment)
-                self._scanned_offset = next_base
-
-                if target is not None and self._count > target:
-                    break
-
-                tail = chunk[prefix_end:]
-                pending_base = next_base
-                if tail:
-                    pending.extend(tail)
-        finally:
-            if reached_eof:
-                final_starts = self._starts_buf[: self._count].copy()
-                final_ends = self._ends_buf[: self._count].copy()
-                final_starts.setflags(write=False)
-                final_ends.setflags(write=False)
-                self._starts_buf = _EMPTY_INT64
-                self._ends_buf = _EMPTY_INT64
-                self._snapshot = (final_starts, final_ends, True)
-            elif self._count > self._snapshot[0].size:
-                s_view = self._starts_buf[: self._count].view()
-                e_view = self._ends_buf[: self._count].view()
-                s_view.setflags(write=False)
-                e_view.setflags(write=False)
-                self._snapshot = (s_view, e_view, False)
+    def spans(self, handle: BinaryIO, wanted: list[int]) -> list[tuple[int, int]]:
+        """Copy just the requested spans so the caller can read outside the lock."""
+        with self._lock:
+            self._extend(handle, wanted[-1])
+            offsets = self._offsets
+            if wanted[-1] + 1 >= len(offsets):
+                raise IndexError(next(i for i in wanted if i + 1 >= len(offsets)))
+            return [(offsets[i], offsets[i + 1]) for i in wanted]
 
 
-def _extract_length(local_ref: LocalShardRef) -> int | None:
-    if not local_ref.extra or "length" not in local_ref.extra:
-        return None
-    length_value = local_ref.extra["length"]
-    if isinstance(length_value, Integral):
-        return int(length_value)
-    if isinstance(length_value, str):
-        try:
-            return int(length_value)
-        except ValueError:
-            return None
-    return None
+def _read_at(handle: BinaryIO, start: int, size: int) -> bytes:
+    """Raise a retryable error before a short read can be decoded as valid JSON."""
+    try:
+        fd = handle.fileno() if _HAS_PREAD else None
+    except (AttributeError, io.UnsupportedOperation):
+        fd = None
+    if fd is None:
+        handle.seek(start)
+        data = handle.read(size)
+    else:
+        data = os.pread(fd, size, start)
+    if len(data) != size:
+        raise OSError(f"Expected {size} bytes at {start}, got {len(data)}")
+    return data
+
+
+def _read_rows(
+    handle: BinaryIO, spans: list[tuple[int, int]]
+) -> Iterator[SamplePayload]:
+    """Read consecutive rows together, then decode each requested row once."""
+    i = 0
+    while i < len(spans):
+        start, end = spans[i]
+        stop = i + 1
+        while stop < len(spans):
+            left, right = spans[stop]
+            if left != end or right - start > _MAX_COALESCED_READ_BYTES:
+                break
+            end = right
+            stop += 1
+        data = _read_at(handle, start, end - start)
+        for left, right in spans[i:stop]:
+            yield json.loads(data[left - start : right - start].decode("utf-8").strip())
+        i = stop
 
 
 class JsonlShard(RandomAccessShard):
-    """Random access shard backed by a JSONL file."""
+    """Short-lived file reader with a shareable byte-offset index."""
 
     def __init__(
         self,
         path: Path,
         *,
         length: int | None = None,
+        file_size: int | None = None,
         _line_index: _JsonlLineIndex | None = None,
     ) -> None:
         self._path = path
         self._length = length
-        self._line_index = _line_index if _line_index is not None else _JsonlLineIndex()
-
-    def __getitem__(self, index: int) -> dict[str, object]:
-        if index < 0:
-            raise IndexError(index)
-        if self._length is not None and index >= self._length:
-            raise IndexError(index)
-        return self.getsamples([index])[0]
+        self._line_index = (
+            _line_index
+            if _line_index is not None
+            else _JsonlLineIndex(file_size=file_size)
+        )
 
     def __len__(self) -> int:
-        if self._length is not None:
-            return self._length
-        with self._path.open("rb") as handle:
-            starts, _ = self._line_index.ensure_indexed(None, handle)
-            self._length = int(starts.size)
+        if self._length is None:
+            with self._path.open("rb") as handle:
+                self._length = self._line_index.count(handle)
         return self._length
+
+    def __getitem__(self, index: int) -> SamplePayload:
+        return self.getsamples([index])[0]
+
+    def getsamples(self, indices: list[int]) -> list[SamplePayload]:
+        """Read each requested row once and preserve request order and duplicates."""
+        if not indices:
+            return []
+        ids = [as_index(i) for i in indices]
+        for i in ids:
+            if i < 0 or (self._length is not None and i >= self._length):
+                raise IndexError(i)
+        # FetchOp already sorts per shard. Avoid a set and dictionary in that case.
+        ordered = all(a < b for a, b in pairwise(ids))
+        wanted = ids if ordered else sorted(set(ids))
+        with self._path.open("rb") as handle:
+            spans = self._line_index.spans(handle, wanted)
+            rows = _read_rows(handle, spans)
+            if ordered:
+                return list(rows)
+            decoded = dict(zip(wanted, rows, strict=True))
+        return [decoded[i] for i in ids]
 
     def close(self) -> None:
         return None
-
-    @staticmethod
-    def _read_sorted_unique(
-        handle: BinaryIO,
-        starts: np.ndarray,
-        ends: np.ndarray,
-        unique_indices: list[int],
-    ) -> list[dict[str, object]]:
-        """Read and parse sorted unique indices, coalescing nearby byte spans."""
-        fd = _pread_fd(handle)
-        out: list[dict[str, object]] = []
-        run_start = -1
-        run_end = -1
-        run_spans: list[tuple[int, int]] = []
-
-        def _flush_run() -> None:
-            buf = _read_at(handle, fd, run_start, run_end - run_start)
-            if len(run_spans) == 1:
-                out.append(json.loads(buf.decode("utf-8").strip()))
-            else:
-                for s, e in run_spans:
-                    raw = buf[s - run_start : e - run_start]
-                    out.append(json.loads(raw.decode("utf-8").strip()))
-
-        for idx in unique_indices:
-            s = int(starts[idx])
-            e = int(ends[idx])
-            if not run_spans:
-                run_start = s
-                run_end = e
-                run_spans.append((s, e))
-            elif (
-                s - run_end <= _COALESCE_GAP_BYTES
-                and e - run_start <= _MAX_COALESCED_READ_BYTES
-            ):
-                if e > run_end:
-                    run_end = e
-                run_spans.append((s, e))
-            else:
-                _flush_run()
-                run_start = s
-                run_end = e
-                run_spans = [(s, e)]
-
-        if run_spans:
-            _flush_run()
-        return out
-
-    def getsamples(self, indices: list[int]) -> list[dict[str, object]]:
-        if not indices:
-            return []
-        # Validate known bounds before opening the file.
-        length = self._length
-        strictly_sorted = True
-        prev = -1
-        max_idx = -1
-        for raw_idx in indices:
-            idx = int(raw_idx)
-            if idx < 0 or (length is not None and idx >= length):
-                raise IndexError(raw_idx)
-            if idx <= prev:
-                strictly_sorted = False
-            prev = idx
-            if idx > max_idx:
-                max_idx = idx
-
-        with self._path.open("rb") as handle:
-            starts, ends = self._line_index.ensure_indexed(max_idx, handle)
-            if max_idx >= starts.size:
-                missing = min(int(i) for i in indices if int(i) >= starts.size)
-                raise IndexError(missing)
-
-            if strictly_sorted:
-                unique = [int(i) for i in indices]
-                return self._read_sorted_unique(handle, starts, ends, unique)
-
-            waiting: defaultdict[int, list[int]] = defaultdict(list)
-            for pos, raw_idx in enumerate(indices):
-                waiting[int(raw_idx)].append(pos)
-            unique = sorted(waiting)
-            decoded = self._read_sorted_unique(handle, starts, ends, unique)
-
-        out: list[dict[str, object] | None] = [None] * len(indices)
-        for idx, obj in zip(unique, decoded, strict=True):
-            for pos in waiting[idx]:
-                out[pos] = obj
-        # Every slot is filled here; a JSON ``null`` row is a legit None value.
-        return cast(list[dict[str, object]], out)
 
 
 class JsonlShardOpener:
@@ -408,12 +242,14 @@ class JsonlShardOpener:
     ) -> RandomAccessShard:
         """Open a JSONL shard with this store's line-offset cache."""
         path = local_ref.raw.path
+        file_size = local_ref.raw.bytes
         line_index = self._index_cache.get_or_load(
-            file_cache_key(path), _JsonlLineIndex
+            file_cache_key(path),
+            lambda: _JsonlLineIndex(file_size=file_size),
         )
         return JsonlShard(
             path,
-            length=_extract_length(local_ref),
+            length=shard_length(local_ref),
             _line_index=line_index,
         )
 
@@ -589,7 +425,11 @@ class JsonlFormat(FormatHandler):
     def open_shard(
         self, locator: ShardLocator, local_ref: LocalShardRef
     ) -> RandomAccessShard:
-        return JsonlShard(local_ref.raw.path, length=_extract_length(local_ref))
+        return JsonlShard(
+            local_ref.raw.path,
+            length=shard_length(local_ref),
+            file_size=local_ref.raw.bytes,
+        )
 
 
 register_format(JsonlFormat())

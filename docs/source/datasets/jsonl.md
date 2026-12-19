@@ -28,9 +28,9 @@ not have a standard index structure that can be used for doing fast shard counts
 usually acceptable for JSONL datasets that are used during training given their modest
 size, but it does mean that doing metadata discovery for larger JSONL datasets is
 comparatively expensive, if no `index.json` is supplied. In this case, when the Dataset is
-constructed, Zephon scans the location, counts the `.jsonl` files, and reads each file to
-build an index of byte offsets where each sample starts. This means all payloads of the
-entire dataset have to be parsed once on start.
+constructed, Zephon scans the location, lists the `.jsonl` files, and reads each file to
+count its non-blank lines (without parsing the JSON payloads). Providing an `index.json`
+built with `python -m zephon.build_index jsonl <path>` avoids this discovery scan.
 
 **Reading JSONL in Zephon**
 
@@ -38,3 +38,22 @@ entire dataset have to be parsed once on start.
 :language: python
 :caption: examples/guide/datasets/jsonl_dataset.py
 ```
+
+**Caching reads.** When reading a shard, Zephon lazily builds an in-memory byte-offset
+index up to the highest requested row so repeated and random reads seek directly to the
+requested records instead of rescanning from the start of the file.
+
+Zephon retains up to 256 JSONL line-offset indices in memory per fetch replica, separate
+from the on-disk shard cache. You can adjust this limit through the pipeline's
+`io_options` (zero disables retention):
+
+```python
+pipeline.options(io_options={"metadata_cache_entries": 256})
+```
+
+Each cached index stores one end offset per indexed record: 4 bytes per record (`uint32`)
+for uncompressed shards under 4 GiB and 8 bytes per record (`uint64`) for shards 4 GiB or
+larger, plus Python `array` growth headroom. With the default 256 entries and 1M records
+per shard, retained offsets use roughly 1 GiB per fetch replica (or ~2 GiB for 4 GiB+
+shards). Lower `metadata_cache_entries` when training with many fetch replicas or JSONL
+shards containing millions of records.
