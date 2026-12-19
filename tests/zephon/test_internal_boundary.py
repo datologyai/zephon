@@ -80,6 +80,10 @@ _ALLOWED_INTERNAL_TEST_IMPORTS: dict[str, frozenset[str]] = {
             "zephon._internal.io.types:ShardLocator",
         }
     ),
+    # A branch ends in PackSequences until Branch.pack_sequences() exists.
+    "tests/integration/test_branch_integration.py": frozenset(
+        {"zephon._internal.ops.pack_sequences:PackSequences"}
+    ),
     # Split/merge graph setup shared by graph, planner, engine and runner tests.
     "tests/helpers/branching.py": frozenset(
         {

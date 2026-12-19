@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
 from zephon import Pipeline as PublicPipeline
 from zephon._internal.ops.ensure_mixture import EnsureMixture
@@ -943,3 +944,47 @@ def test_branched_pipeline_batches_the_merged_records(runner: str) -> None:
         [{"text": "A"}, {"messages": ["hi", "hello"], "turns": 2}],
         [{"text": "B"}, {"messages": ["bye"], "turns": 1}],
     ]
+
+
+@pytest.mark.parametrize(
+    ("holds", "plan"),
+    [("at_plan", "holds records across groups"), ("at_run", "runs record by record")],
+    ids=["holds-only-at-plan", "holds-only-at-run"],
+)
+@pytest.mark.parametrize("runner", _BRANCH_RUNNERS)
+def test_branched_pipeline_refuses_an_op_that_holds_records_only_at_plan_or_run_time(
+    runner: str, holds: str, plan: str
+) -> None:
+    # The plan decides from an accumulator built with an empty ctx whether
+    # the op holds records, and plans checkpoints by it. An op whose run-time
+    # accumulator answers otherwise would hold a text that a checkpoint lets
+    # go of, or merge texts that the plan keeps apart, so no record comes out.
+    pipe = _mixed_pipeline(runner).branch(
+        _route_by_shape,
+        {"text": lambda b: b.add_op(Hold(2, holds=holds)), "chat": lambda b: b},
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op .*: the plan says it {plan}, but .*holds_per_lane the "
+        r"same at plan time",
+    ):
+        next(iter(pipe))
+
+
+def test_a_branch_that_holds_records_makes_the_pipeline_not_indexable() -> None:
+    record_local = _mixed_pipeline("inline").branch(
+        _route_by_shape,
+        {"text": lambda b: b.map_transform(_upper_text), "chat": lambda b: b},
+    )
+    # Hold keeps cursor order and is indexable, yet the merge gives a chat
+    # out before a text that Hold still holds, so a record's position in the
+    # merged stream is not its position in the source.
+    holding = _mixed_pipeline("inline").branch(
+        _route_by_shape, {"text": lambda b: b.add_op(Hold(2)), "chat": lambda b: b}
+    )
+
+    assert record_local.is_indexable
+    assert not holding.is_indexable
+    with pytest.raises(RuntimeError, match="Pipeline is not indexable"):
+        holding.to_indexable_torch_dataset()

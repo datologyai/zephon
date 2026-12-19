@@ -124,7 +124,9 @@ class Stage:
     this stage; the runner routes and rejoins them here. ``routes`` are the
     splits whose input, U, runs in this stage: U's workers call the split's
     router on each record U outputs, so no pump thread reads a payload to
-    route it.
+    route it. ``holding`` maps each merge of this stage, by name, to the
+    branches whose last op the plan runs in holding mode, in the router's
+    order. The runner runs every other branch op record by record.
     """
 
     name: str
@@ -135,6 +137,7 @@ class Stage:
     splits: list[Split] = field(default_factory=list)
     merges: list[Merge] = field(default_factory=list)
     routes: list[Split] = field(default_factory=list)
+    holding: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass

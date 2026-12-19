@@ -678,6 +678,15 @@ class PackingAccumulator(Accumulator[SampleRecord]):
     def reads_payload(self) -> bool:
         return True
 
+    @property
+    def holds_per_lane(self) -> bool:
+        """Packing state is per (lane, domain), and a lane flush resets it.
+
+        A shuffle reorders each pushed batch, so a branch that pushes one
+        record at a time would pack differently.
+        """
+        return self.shuffle_strategy is None
+
     def _known_keys(self) -> set[PackKey]:
         """All packing groups that currently hold (or held) buffered state."""
         return (

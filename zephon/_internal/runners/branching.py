@@ -18,6 +18,14 @@ A branch point runs in three places:
 - The :class:`BranchAggregator` collects each branch's parts, rebuilds every
   group in input order and forwards it to the op after the branches (J).
 
+A branch's last op may hold records across groups, as a packer does: it runs
+in holding mode. Its pump pushes a slice one record at a time and tags each
+batch that a push releases with its trigger, the index in the group's header
+of the input that record came from, so the merge places the batch's output
+there. A flush or end-of-data sentinel's group takes what the sentinel
+releases, before the sentinel, and a last close group, after every other,
+takes what each holding op still holds when the stream ends.
+
 Only :func:`tag_branches` reads a payload, and it runs in workers. The routing
 edge and the aggregator read metadata alone, so payloads that reach a pump
 still encoded (lazy) stay that way. This module owns no thread or queue: the
@@ -28,6 +36,7 @@ changes.
 from __future__ import annotations
 
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple
@@ -104,11 +113,17 @@ class Input(NamedTuple):
             drops the record emits a tombstone at each one
             (``tombstones_for_record``), and for a grandchild or a packed
             record they are not the record's cursor or its children.
+        contributors: The cursors of all its contributors, one per
+            contributor in its order, when it names them, as a packed record
+            or a child does. An output of a record-local branch op may name
+            each of these at most as often, and close it only as often as
+            ``closers`` does, or name cursors that descend from the record's.
     """
 
     cursor: SampleCursor
     branch: str
     closers: tuple[SampleCursor, ...] = ()
+    contributors: tuple[SampleCursor, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,20 +138,41 @@ class GroupHeader:
             order.
         sentinel: For a sentinel group, the sentinel, which goes out once;
             ``None`` for a data group.
+        close: Whether this is the close group, the last one, which takes
+            what each holding branch still holds when the stream ends.
     """
 
     k: int
     entries: tuple[Input | SampleRecord, ...]
     expected: tuple[str, ...]
     sentinel: SampleRecord | None = None
+    close: bool = False
+
+    @property
+    def barrier(self) -> bool:
+        """Whether every earlier group goes out before this one, and no later one.
+
+        A sentinel group is a barrier, so flushes land where they would in k
+        order, and so is the close group.
+        """
+        return self.sentinel is not None or self.close
 
 
 @dataclass(frozen=True)
 class Slice:
-    """The records of group ``k`` that go to one branch op, in input order."""
+    """The records of group ``k`` that go to one branch op, in input order.
+
+    Attributes:
+        k: The group.
+        records: The records, in input order.
+        entries: The group header's entries, which a holding op's pump finds
+            each record's trigger in (:func:`entry_slots`); empty for a
+            sentinel group.
+    """
 
     k: int
     records: list[SampleRecord]
+    entries: tuple[Input | SampleRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,7 +180,18 @@ class Part:
     """Piece ``index`` of ``count`` of one branch's output for group ``k``.
 
     A branch op can cut a slice into several batches, so its output for a
-    group can come back in several pieces, in any order.
+    group can come back in several pieces, in any order. A holding op's
+    pieces are numbered in the order its pushes released them.
+
+    Attributes:
+        k: The group.
+        branch: The branch.
+        index: Which piece of the group's output it is.
+        count: How many pieces the branch returns for the group.
+        records: The piece's records, in order.
+        trigger: For a holding branch's piece of a data group, the index in
+            the group header's entries of the input whose push released it;
+            ``None`` otherwise.
     """
 
     k: int
@@ -152,6 +199,7 @@ class Part:
     index: int
     count: int
     records: list[SampleRecord]
+    trigger: int | None = None
 
 
 @dataclass(frozen=True)
@@ -291,14 +339,18 @@ class RoutingEdge:
                 entries.append(record)
                 continue
             branch = self._take_branch(record)
-            closers = tuple(
-                ref.cursor for ref in record.meta.contributors if ref.is_last_child
-            )
-            entries.append(Input(record.meta.cursor, branch, closers))
+            refs = record.meta.contributors
+            if refs:
+                closers = tuple(ref.cursor for ref in refs if ref.is_last_child)
+                contributors = tuple(ref.cursor for ref in refs)
+                entries.append(Input(record.meta.cursor, branch, closers, contributors))
+            else:
+                entries.append(Input(record.meta.cursor, branch))
             by_branch.setdefault(branch, []).append(record)
         expected = tuple(name for name in self._branches if name in by_branch)
+        frozen = tuple(entries)
         slices = {
-            name: Slice(k, by_branch[name])
+            name: Slice(k, by_branch[name], frozen)
             for name in expected
             if name not in self._passthrough
         }
@@ -307,7 +359,7 @@ class RoutingEdge:
             for name in expected
             if name in self._passthrough
         ]
-        return RoutedGroup(GroupHeader(k, tuple(entries), expected), slices, parts)
+        return RoutedGroup(GroupHeader(k, frozen, expected), slices, parts)
 
     def _sentinel_group(self, sentinel: SampleRecord) -> RoutedGroup:
         k = self._take_k()
@@ -315,6 +367,18 @@ class RoutingEdge:
         return RoutedGroup(
             header, {name: Slice(k, [sentinel]) for name in self._ops}, []
         )
+
+    def close(self, holding: Collection[str]) -> GroupHeader:
+        """Number the close group, after every group :meth:`route` cut.
+
+        Each holding branch's last op deposits there what it still holds
+        when the stream ends, so it goes out last.
+
+        Args:
+            holding: The branches whose last op holds records.
+        """
+        expected = tuple(name for name in self._branches if name in holding)
+        return GroupHeader(self._take_k(), (), expected, close=True)
 
 
 class _Group:
@@ -325,9 +389,12 @@ class _Group:
     def __init__(self, header: GroupHeader) -> None:
         self.header = header
         self.counts: dict[str, int] = {}
-        self.pieces: dict[str, dict[int, list[SampleRecord]]] = {
-            name: {} for name in header.expected
-        }
+        self.pieces: dict[str, dict[int, Part]] = {name: {} for name in header.expected}
+
+    def parts(self, branch: str) -> list[Part]:
+        """Branch ``branch``'s pieces in piece order; the group is complete."""
+        pieces = self.pieces[branch]
+        return [pieces[index] for index in range(len(pieces))]
 
     def complete(self) -> bool:
         return all(
@@ -336,7 +403,7 @@ class _Group:
         )
 
 
-def _descends(meta: SampleMeta, cursor: SampleCursor) -> bool:
+def _descends(meta: SampleMeta | SampleCursor, cursor: SampleCursor) -> bool:
     """Whether ``meta`` is the record at ``cursor`` or one of its children."""
     lineage = cursor.lineage
     return (
@@ -360,6 +427,100 @@ def _belongs(meta: SampleMeta, entry: Input) -> bool:
     return meta.tombstone and meta.cursor in entry.closers
 
 
+def _stray_contributor(meta: SampleMeta, entry: Input) -> SampleCursor | None:
+    """Return a contributor of ``meta`` that is not ``entry``'s, or ``None``.
+
+    An output of a record-local op names, if any contributors, cursors that
+    descend from its input's, or contributors the input inherited: an input
+    can already be a pack or a child. The op keeps those (``spawn_child``
+    copies them and only clears closing flags), so the output names each at
+    most as often as the input does, and closes it only as often. Siblings
+    of one parent inherit the same contributors, so an op that merges two
+    names one twice, or closes one the first did not. That, or a contributor
+    of another input, means the op merged records: it is n:1.
+    """
+    inherited = [
+        ref for ref in meta.contributors if not _descends(ref.cursor, entry.cursor)
+    ]
+    if not inherited:
+        return None
+    named = Counter(entry.contributors)
+    closed = Counter(entry.closers)
+    for ref in inherited:
+        cursor = ref.cursor
+        named[cursor] -= 1
+        if named[cursor] < 0:
+            return cursor
+        if ref.is_last_child:
+            closed[cursor] -= 1
+            if closed[cursor] < 0:
+                return cursor
+    return None
+
+
+def _not_record_local(where: str, meta: SampleMeta, cursor: SampleCursor) -> str:
+    return (
+        f"{where}: record {meta.cursor} takes contributor {cursor} from another "
+        "input; branch ops must be record-local, or be their branch's last op "
+        "and hold records (PackSequences, or an op whose accumulator sets "
+        "holds_per_lane)"
+    )
+
+
+def entry_slots(
+    records: Sequence[SampleRecord],
+    entries: Sequence[Input | SampleRecord],
+    branch: str,
+    where: str,
+) -> list[int]:
+    """Return, for each record, the index of the header entry it came from.
+
+    A holding op's pump tags what each push releases with this index, its
+    trigger. ``records`` are the op's input for one group, in input order:
+    each is an input of ``branch`` in the group, a child of one, or a
+    tombstone for one's closing contributor, as the record-local ops before
+    it in the branch returned them. So every child of an input, and the
+    tombstone of a dropped one, triggers at that input.
+
+    Args:
+        records: The holding op's slice, in input order.
+        entries: The group header's entries.
+        branch: The branch the op is in.
+        where: Names the op and branch in errors.
+
+    Raises:
+        RuntimeError: If a record comes from no input of ``branch`` after
+            the one the record before it came from, or names a contributor
+            of another input. An op before the holding op is not
+            record-local.
+    """
+    slots: list[int] = []
+    position = 0
+    for record in records:
+        meta = record.meta
+        while position < len(entries):
+            entry = entries[position]
+            if (
+                isinstance(entry, Input)
+                and entry.branch == branch
+                and _belongs(meta, entry)
+            ):
+                break
+            position += 1
+        else:
+            raise RuntimeError(
+                f"{where} got record {meta.cursor}, which is not one of its "
+                "branch's inputs, their child or a tombstone for one of their "
+                "closing contributors, in input order; the ops before it in "
+                "its branch must be record-local"
+            )
+        stray = _stray_contributor(meta, entry)
+        if stray is not None:
+            raise RuntimeError(_not_record_local(where, meta, stray))
+        slots.append(position)
+    return slots
+
+
 class BranchAggregator:
     """The merge at runtime: rebuilds each group in input order and forwards it.
 
@@ -373,10 +534,14 @@ class BranchAggregator:
 
     A group is ready when every branch in its header has returned all its
     pieces. Rebuilding walks the header in input order: a tombstone goes out
-    as is, and a data input takes the consecutive run of its branch's outputs
-    that are it, its children, or tombstones for its closing contributors
-    (what a branch op emits when it drops the input). A sentinel group goes
-    out as one copy of the sentinel.
+    as is, and a data input of a record-local branch takes the consecutive
+    run of its branch's outputs that are it, its children, or tombstones for
+    its closing contributors (what a branch op emits when it drops the
+    input). A data input of a holding branch takes the pieces it triggered,
+    in the order its push released them. A sentinel group goes out as what
+    each holding branch released at the sentinel, in branch order, then one
+    copy of the sentinel; the close group, last, as what each holding branch
+    released at the end.
 
     Runners must keep this contract:
 
@@ -409,6 +574,7 @@ class BranchAggregator:
         forward: Callable[[list[SampleRecord]], None],
         forward_stop: Callable[[], None],
         max_open_groups: int | None = None,
+        holding: Collection[str] = (),
     ) -> None:
         """Build the aggregator for one merge.
 
@@ -427,19 +593,25 @@ class BranchAggregator:
             forward_stop: Sends the one stop, after the last group.
             max_open_groups: How many groups :meth:`wait_for_room` lets be
                 open at once; ``None`` for no limit.
+            holding: Branches whose last op holds records across groups;
+                their pieces of a data group carry a trigger.
 
         Raises:
-            ValueError: If ``producers`` repeats a name, or
-                ``max_open_groups`` is below 1.
+            ValueError: If ``producers`` repeats a name, ``max_open_groups``
+                is below 1, or ``holding`` names no branch.
         """
         if len(set(producers)) != len(producers):
             raise ValueError(f"{merge}: producers must be unique: {list(producers)}")
+        unknown = sorted(set(holding) - set(branches))
+        if unknown:
+            raise ValueError(f"{merge}: holding branches {unknown} are not branches")
         if max_open_groups is not None and max_open_groups < 1:
             raise ValueError(
                 f"{merge}: max_open_groups must be at least 1, got {max_open_groups}"
             )
         self._merge = merge
         self._branches = frozenset(branches)
+        self._holding = frozenset(holding)
         self._producers = frozenset(producers)
         self._deterministic = deterministic
         self._forward = forward
@@ -509,6 +681,12 @@ class BranchAggregator:
                 raise RuntimeError(
                     f"{self._merge}: group {header.k} expects unknown branches {unknown}"
                 )
+            if header.close and not self._holding.issuperset(header.expected):
+                raise RuntimeError(
+                    f"{self._merge}: close group {header.k} expects branches "
+                    f"{sorted(set(header.expected) - self._holding)}, which hold "
+                    "no records"
+                )
             self._next_header += 1
             self._groups[header.k] = _Group(header)
         self._emit()
@@ -518,8 +696,11 @@ class BranchAggregator:
 
         Raises:
             RuntimeError: If the group is not open, does not expect this
-                branch, already has this piece, or the piece is out of range
-                or changes the piece count. A rejected piece changes nothing.
+                branch, already has this piece, or the piece is out of range,
+                changes the piece count, or has a trigger it must not have:
+                only a holding branch's piece of a data group has one, unless
+                it is empty, and it names one of that branch's inputs. A
+                rejected piece changes nothing.
         """
         with self._lock:
             if self._aborted:
@@ -541,7 +722,7 @@ class BranchAggregator:
                     f"{self._merge}: branch {part.branch!r} sent piece "
                     f"{part.index} of {part.count} for group {part.k}"
                 )
-            count = group.counts.setdefault(part.branch, part.count)
+            count = group.counts.get(part.branch, part.count)
             if count != part.count:
                 raise RuntimeError(
                     f"{self._merge}: branch {part.branch!r} sent piece "
@@ -553,8 +734,39 @@ class BranchAggregator:
                     f"{self._merge}: branch {part.branch!r} sent piece "
                     f"{part.index} of group {part.k} twice"
                 )
-            pieces[part.index] = part.records
+            self._check_trigger(group.header, part)
+            # Only a piece that passed every check records anything.
+            group.counts[part.branch] = part.count
+            pieces[part.index] = part
         self._emit()
+
+    def _check_trigger(self, header: GroupHeader, part: Part) -> None:
+        """Raise unless ``part``'s trigger fits its branch and group."""
+        trigger = part.trigger
+        if header.barrier or part.branch not in self._holding:
+            if trigger is not None:
+                raise RuntimeError(
+                    f"{self._merge}: branch {part.branch!r} sent piece "
+                    f"{part.index} of group {header.k} with trigger {trigger}; "
+                    "only a holding branch's pieces of a data group have one"
+                )
+            return
+        entries = header.entries
+        if trigger is None and not part.records:
+            return  # A slice that released nothing.
+        if trigger is None or not 0 <= trigger < len(entries):
+            raise RuntimeError(
+                f"{self._merge}: holding branch {part.branch!r} sent piece "
+                f"{part.index} of group {header.k} with trigger {trigger}, not an "
+                f"index of its {len(entries)} entries"
+            )
+        entry = entries[trigger]
+        if not isinstance(entry, Input) or entry.branch != part.branch:
+            raise RuntimeError(
+                f"{self._merge}: holding branch {part.branch!r} sent piece "
+                f"{part.index} of group {header.k} triggered by entry {trigger}, "
+                "which is not one of its inputs"
+            )
 
     def stop(self, producer: str) -> None:
         """Record a producer's stop; the last one lets the stop go out.
@@ -661,10 +873,10 @@ class BranchAggregator:
         waiting = False
         for k in sorted(self._groups):
             group = self._groups[k]
-            if group.header.sentinel is not None:
+            if group.header.barrier:
                 # A sentinel goes out after every earlier group, and later
                 # groups wait for it, so flushes land where they would in k
-                # order.
+                # order. The close group goes out last.
                 if waiting or not group.complete():
                     return ready
             elif not group.complete():
@@ -677,28 +889,39 @@ class BranchAggregator:
     def _rebuild(self, group: _Group) -> list[SampleRecord]:
         """Return ``group``'s records in input order."""
         header = group.header
-        outputs = {
-            name: [record for index in range(len(pieces)) for record in pieces[index]]
-            for name, pieces in group.pieces.items()
-        }
-        if header.sentinel is not None:
-            for name, records in outputs.items():
-                for record in records:
-                    if not _is_control(record.meta):
-                        raise RuntimeError(
-                            f"{self._merge}: branch {name!r} returned record "
-                            f"{record.meta.cursor} for sentinel group {header.k}"
+        if header.barrier:
+            return self._rebuild_barrier(group)
+        # Each holding branch's records, by the entry that triggered them.
+        held: dict[int, list[SampleRecord]] = {}
+        outputs: dict[str, list[SampleRecord]] = {}
+        for name in header.expected:
+            if name in self._holding:
+                for part in group.parts(name):
+                    if part.trigger is not None:
+                        held.setdefault(part.trigger, []).extend(
+                            self._checked(name, header.k, part.records)
                         )
-            return [header.sentinel]
+            else:
+                outputs[name] = [
+                    record for part in group.parts(name) for record in part.records
+                ]
         position = dict.fromkeys(outputs, 0)
         rebuilt: list[SampleRecord] = []
-        for entry in header.entries:
+        for slot, entry in enumerate(header.entries):
             if isinstance(entry, SampleRecord):
                 rebuilt.append(entry)
+                continue
+            if entry.branch in self._holding:
+                rebuilt.extend(held.get(slot, ()))
                 continue
             records = outputs[entry.branch]
             index = position[entry.branch]
             while index < len(records) and _belongs(records[index].meta, entry):
+                meta = records[index].meta
+                stray = _stray_contributor(meta, entry)
+                if stray is not None:
+                    where = f"{self._merge}: branch {entry.branch!r}"
+                    raise RuntimeError(_not_record_local(where, meta, stray))
                 rebuilt.append(records[index])
                 index += 1
             position[entry.branch] = index
@@ -713,3 +936,47 @@ class BranchAggregator:
                     "record-local"
                 )
         return rebuilt
+
+    def _rebuild_barrier(self, group: _Group) -> list[SampleRecord]:
+        """Return a sentinel group's or the close group's records.
+
+        Each holding branch's records go first, in branch order, then the
+        sentinel. A record-local branch op returns only the sentinel.
+        """
+        header = group.header
+        rebuilt: list[SampleRecord] = []
+        for name in header.expected:
+            records = [record for part in group.parts(name) for record in part.records]
+            if name in self._holding:
+                rebuilt.extend(
+                    record
+                    for record in self._checked(name, header.k, records)
+                    if not _is_control(record.meta)
+                )
+                continue
+            for record in records:
+                if not _is_control(record.meta):
+                    raise RuntimeError(
+                        f"{self._merge}: branch {name!r} returned record "
+                        f"{record.meta.cursor} for sentinel group {header.k}"
+                    )
+        if header.sentinel is not None:
+            rebuilt.append(header.sentinel)
+        return rebuilt
+
+    def _checked(
+        self, branch: str, k: int, records: list[SampleRecord]
+    ) -> list[SampleRecord]:
+        """Return a holding branch's records, which must be single records.
+
+        Raises:
+            TypeError: If one is a ``SampleBatch``, which no merge can place.
+        """
+        for record in records:
+            if not isinstance(record, SampleRecord):
+                raise TypeError(
+                    f"{self._merge}: holding branch {branch!r} returned a "
+                    f"{type(record).__name__} in group {k}; branches merge single "
+                    "records"
+                )
+        return records

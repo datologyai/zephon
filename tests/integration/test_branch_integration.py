@@ -27,8 +27,13 @@ from typing import Any
 import cloudpickle
 import pytest
 
+import tests.helpers.holding
+from tests.helpers.holding import Combine, PassOthers
 from tests.helpers.tokenizers import write_wordlevel_tokenizer
 from zephon import Pipeline
+
+# PR C adds Branch.pack_sequences(); until then a branch adds the op itself.
+from zephon._internal.ops.pack_sequences import PackSequences
 from zephon.io import Dataset, InMemoryShard
 from zephon.pipeline import Branch
 from zephon.types import SampleBatch, SampleRecord
@@ -39,6 +44,7 @@ pytestmark = pytest.mark.integration
 # Ray's workers cannot import this module, which pytest loads from its own
 # directory, so the ops defined here travel to them by value.
 cloudpickle.register_pickle_by_value(sys.modules[__name__])
+cloudpickle.register_pickle_by_value(tests.helpers.holding)
 
 RUNNERS = ["inline", "threads", "process"]
 WITH_RAY = [*RUNNERS, pytest.param("remote", marks=pytest.mark.requires_ray)]
@@ -872,3 +878,312 @@ def test_a_branch_decodes_then_tokenizes_texts(runner: str, tmp_path: Path) -> N
     assert sorted(payload["id"] for payload in out) == [
         row["id"] for row in _rows() if _either(row) is not None or "text" in row
     ]
+
+
+# -- a text branch that holds records -----------------------------------------
+
+
+def _tokens(payload: Any) -> Any:
+    """Give a text one to five tokens, by its id."""
+    return {"id": payload["id"], "input_ids": [payload["id"]] * (payload["id"] % 5 + 1)}
+
+
+def _has_tokens(payload: Any) -> bool:
+    return isinstance(payload, dict) and "input_ids" in payload
+
+
+def _either_tokens(payload: Any) -> Any:
+    """One map that does what the record-local ops of the branches do."""
+    kind = _route(payload)
+    if kind == "text":
+        return _tokens(payload)
+    return _count_answers(payload) if kind == "chat" else payload
+
+
+def _packer() -> PackSequences:
+    return PackSequences(8, num_bins=2, tokens_field="input_ids")
+
+
+# The ops that end the text branch, by test id. Combine opts in through its
+# accumulator, merges every three texts, and lets a lane's held texts go when
+# one of its sources runs out.
+_HOLDING: dict[str, Callable[[], Any]] = {
+    "pack": _packer,
+    "combine": lambda: Combine(3, flush_on_exhausted=True),
+}
+
+
+def _holding_branches(holding: Any) -> Callable[[Pipeline], Pipeline]:
+    """Add branches whose text side tokenizes, then ends in ``holding``."""
+
+    def add(pipe: Pipeline) -> Pipeline:
+        return pipe.branch(
+            _route,
+            {
+                "text": lambda b: b.map_transform(_tokens).add_op(holding),
+                "chat": lambda b: b.map_transform(_count_answers),
+                "other": lambda b: b,
+            },
+            default="other",
+        )
+
+    return add
+
+
+def _holding_chain(holding: Any) -> Callable[[Pipeline], Pipeline]:
+    """Add what _holding_branches() must match: one map, then one op that holds.
+
+    PassOthers holds the texts in ``holding``'s accumulator and passes every
+    other record through.
+    """
+
+    def add(pipe: Pipeline) -> Pipeline:
+        return pipe.map_transform(_either_tokens).add_op(
+            PassOthers(holding, _has_tokens)
+        )
+
+    return add
+
+
+def _row_ids(identities: Iterable[tuple[Any, ...]]) -> list[int]:
+    """The id of each row the records hold, a packed or merged one's included."""
+    ids: list[int] = []
+    for identity in identities:
+        for _, payload in identity:
+            inner = payload.get("packed_samples") or payload.get("combined")
+            ids.extend(row["id"] for row in inner or [payload])
+    return sorted(ids)
+
+
+def _kept_ids(rows: Iterable[dict[str, Any]]) -> list[int]:
+    return sorted(row["id"] for row in rows if _either_tokens(row) is not None)
+
+
+def _held(identities: Iterable[tuple[Any, ...]]) -> int:
+    """How many records merge several rows."""
+    return sum(
+        len(payload.get("packed_samples") or payload.get("combined") or []) > 1
+        for identity in identities
+        for _, payload in identity
+    )
+
+
+@pytest.mark.parametrize(
+    ("runner", "holding", "after"),
+    [
+        *(
+            pytest.param(runner, holding, after, id=f"{holding}-{after}-{runner}")
+            for holding in _HOLDING
+            for after in ("map", "shuffle")
+            for runner in RUNNERS
+        ),
+        *(
+            pytest.param(
+                "remote",
+                holding,
+                "shuffle",
+                id=f"{holding}-shuffle-remote",
+                marks=pytest.mark.requires_ray,
+            )
+            for holding in _HOLDING
+        ),
+    ],
+)
+def test_a_branch_that_holds_records_matches_one_op_that_holds_them(
+    runner: str, holding: str, after: str, tmp_path: Path
+) -> None:
+    # Holding makes the plan lose cursor order, so the engine sends a flush
+    # through the branches every two chunks, and the held texts go out before
+    # it: packs stop at each flush, as they do in the one-op chain.
+    def build(add: Callable[[Any], Callable[[Pipeline], Pipeline]], use: str) -> Any:
+        pipe = _pipeline(use, tmp_path, prefetch=_PREFETCHES["prefetch"])
+        pipe = add(_HOLDING[holding]())(pipe)
+        return _finish(pipe, after).options(flush_every_k_chunks=2)
+
+    branched, _ = _run(build(_holding_branches, runner))
+    chained, _ = _run(build(_holding_chain, "inline"))
+
+    assert branched == chained
+    assert _row_ids(branched) == _kept_ids(_prepared_rows())
+    assert _held(branched) > 10
+
+
+# Checkpoints come wherever the lanes have given different numbers of items;
+# the tests compare each lane's records.
+_ANY_WINDOW = pytest.mark.filterwarnings(
+    "ignore:.*Checkpoint taken mid-window:RuntimeWarning"
+)
+
+
+def _inner_rows(payload: Any) -> list[dict[str, Any]]:
+    """The rows a packed or merged record holds; none for any other."""
+    return list(payload.get("packed_samples") or payload.get("combined") or [])
+
+
+def _run_with_lanes(
+    pipe: Pipeline, *, every: int | None = 2
+) -> tuple[list[tuple[Any, ...]], list[int], dict[int, Any]]:
+    """Run ``pipe``; give each item, which is one record, its lane, and checkpoints.
+
+    A checkpoint is taken after every ``every`` items, keyed by the count;
+    with ``None``, none is.
+    """
+    items: list[tuple[Any, ...]] = []
+    lanes: list[int] = []
+    checkpoints: dict[int, Any] = {}
+    with _iterating(pipe) as iterator:
+        for item in iterator:
+            (record,) = _records(item)
+            items.append(_identity(record))
+            lanes.append(int(record.meta.lane_id))
+            if every is not None and len(items) % every == 0:
+                checkpoints[len(items)] = pipe.checkpoint()
+    return items, lanes, checkpoints
+
+
+def _held_across(items: list[tuple[Any, ...]], lanes: list[int], cut: int) -> bool:
+    """Whether a record after ``cut`` merges a row its lane had before ``cut``.
+
+    That is, the lane delivered a later record before the cut while the op
+    still held this one's first row. A merged record's cursor is its first
+    row's.
+    """
+    newest: dict[int, Any] = {}
+    for item, lane in zip(items[:cut], lanes[:cut], strict=True):
+        for key, _ in item:
+            newest[lane] = max(newest.get(lane, key), key)
+    return any(
+        _inner_rows(payload) and lane in newest and key < newest[lane]
+        for item, lane in zip(items[cut:], lanes[cut:], strict=True)
+        for key, payload in item
+    )
+
+
+@pytest.mark.parametrize(
+    ("runner", "holding"),
+    [
+        *(
+            pytest.param(runner, holding, id=f"{holding}-{runner}")
+            for holding in _HOLDING
+            for runner in RUNNERS
+        ),
+        pytest.param(
+            "remote", "pack", id="pack-remote", marks=pytest.mark.requires_ray
+        ),
+    ],
+)
+@pytest.mark.parametrize("fraction", [0.3, 0.6])
+@_ANY_WINDOW
+def test_a_branch_that_holds_records_resumes_mid_pack(
+    runner: str, holding: str, fraction: float, tmp_path: Path
+) -> None:
+    def build() -> Pipeline:
+        pipe = _pipeline(runner, tmp_path, prefetch=_PREFETCHES["prefetch"])
+        pipe = _holding_branches(_HOLDING[holding]())(pipe)
+        return _finish(pipe, "map").options(flush_every_k_chunks=2)
+
+    baseline, lanes, checkpoints = _run_with_lanes(build())
+    # The first checkpoint past ``fraction`` of the run at which the op holds
+    # rows that come out after it: the cut falls in the middle of a pack.
+    cut = next(
+        cut
+        for cut in sorted(checkpoints)
+        if cut >= len(baseline) * fraction and _held_across(baseline, lanes, cut)
+    )
+
+    resumed = build()
+    resumed.restore(checkpoints[cut])
+
+    assert _identities(resumed) == baseline[cut:]
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@_ANY_WINDOW
+def test_a_branch_that_holds_records_continues_on_more_ranks(
+    runner: str, tmp_path: Path
+) -> None:
+    # Combine claims to keep cursor order, yet it gives a chat out after a
+    # text it still holds from an earlier chunk. The checkpoint falls there,
+    # and the run continues on two ranks instead of one.
+    def build(*, use_runner: str = runner, **options: Any) -> Pipeline:
+        pipe = _pipeline(use_runner, tmp_path, lanes=4)
+        pipe = _holding_branches(Combine(3, keeps_order=True))(pipe)
+        return _finish(pipe, "map").options(flush_every_k_chunks=2, **options)
+
+    def by_lane(items: Iterable[tuple[Any, ...]], lanes: Iterable[int]) -> Any:
+        grouped: dict[int, list[tuple[Any, ...]]] = defaultdict(list)
+        for item, lane in zip(items, lanes, strict=True):
+            grouped[lane].append(item)
+        return dict(grouped)
+
+    expected, expected_lanes, _ = _run_with_lanes(build(use_runner="inline"))
+    items, lanes, checkpoints = _run_with_lanes(build(), every=4)
+    assert items == expected
+    cut = next(
+        cut
+        for cut in sorted(checkpoints)
+        if cut >= 16 and _held_across(items, lanes, cut)
+    )
+    got, got_lanes = items[:cut], lanes[:cut]
+
+    for rank in range(2):
+        pipe = build(
+            world_size=2,
+            global_rank=rank,
+            dp_degree=2,
+            dp_group_id=rank,
+            aggregate_dir=str(tmp_path / "aggregate"),
+        )
+        pipe.restore(checkpoints[cut])
+        rank_items, rank_lanes, _ = _run_with_lanes(pipe, every=None)
+        # The default mapping gives each rank a contiguous block of lanes.
+        assert set(rank_lanes) == {2 * rank, 2 * rank + 1}
+        got += rank_items
+        got_lanes += rank_lanes
+
+    # Each lane runs on one rank, so its records keep their order.
+    assert by_lane(got, got_lanes) == by_lane(expected, expected_lanes)
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("lanes", [1, 2])
+def test_a_branch_that_holds_records_lets_them_go_when_a_source_runs_out(
+    runner: str, lanes: int
+) -> None:
+    short, long = _rows(0, 16), _rows(1000, 64)
+
+    def build(add: Callable[[Any], Callable[[Pipeline], Pipeline]], use: str) -> Any:
+        work = StaticMixtureWorkSource(
+            [
+                Dataset.from_dict("short", {0: InMemoryShard(short)}),
+                Dataset.from_dict("long", {0: InMemoryShard(long)}),
+            ],
+            {"short": 0.5, "long": 0.5},
+            chunk_size=4,
+            # When "short" runs out, the source sends a notice through the
+            # branches, and Combine lets the lane's held texts go before it.
+            exhausted_policy="redistribute",
+            shuffle_shards=False,
+            seed=0,
+        )
+        pipe = add(Combine(3, flush_on_exhausted=True))(
+            Pipeline(work).fetch(max_batch=4)
+        )
+        return _options(pipe, use, lanes, (4, 16)).options(flush_every_k_chunks=4)
+
+    branched = _identities(build(_holding_branches, runner))
+
+    assert branched == _identities(build(_holding_chain, "inline"))
+    assert _row_ids(branched) == _kept_ids(short + long)
+
+
+@pytest.mark.parametrize("runner", WITH_RAY)
+@pytest.mark.parametrize("holding", list(_HOLDING))
+def test_a_branch_that_holds_records_without_determinism_keeps_every_row_once(
+    runner: str, holding: str, tmp_path: Path
+) -> None:
+    pipe = _pipeline(runner, tmp_path, lanes=4, prefetch=(4, 16))
+    pipe = _holding_branches(_HOLDING[holding]())(pipe)
+    pipe.options(deterministic=False, flush_every_k_chunks=2)
+
+    assert _row_ids(_identities(pipe)) == _kept_ids(_prepared_rows())

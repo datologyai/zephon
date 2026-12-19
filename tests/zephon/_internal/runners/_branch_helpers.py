@@ -6,23 +6,28 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Sequence
-from typing import Any
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Literal
 
 import pytest
 
 from tests.helpers.branching import branch_point
-from zephon._internal.graph import Graph, Stage
+from tests.helpers.holding import Combine, Hold, HoldingCounting, PassOthers, combine
+from zephon._internal.branching import holds_records
+from zephon._internal.engine import Engine
+from zephon._internal.graph import Graph, Merge, Node, Stage
 from zephon._internal.ops.map_transform import MapTransform
+from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.concurrent import (
     ConcurrentRunContext,
     ConcurrentStageRunner,
     _BranchPoint,
 )
+from zephon.ops.accumulators import Accumulator, CountingAccumulator
 from zephon.ops.base import BaseOp
-from zephon.ops.children import spawn_child
+from zephon.ops.children import spawn_child, tombstones_for_record
 from zephon.ops.traits import OpTraits
-from zephon.types import SampleMeta, SampleRecord
+from zephon.types import SampleCursor, SampleMeta, SampleRecord
 
 # The ops each kind of record goes through in a stage from _branched_stage()
 # with J.
@@ -95,14 +100,24 @@ class _Same(BaseOp):
     """Returns its input unchanged, on the default passthrough accumulator.
 
     So each of its results is a whole microbatch it was given, whatever lanes
-    that holds.
+    that holds. It drops record ``drop``, leaving a tombstone.
     """
+
+    def __init__(self, *, drop: int | None = None) -> None:
+        super().__init__()
+        self.drop = drop
 
     def traits(self) -> OpTraits:
         return OpTraits(preserves_cursor_order=True)
 
     def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
-        return list(elems)
+        out: list[SampleRecord] = []
+        for record in elems:
+            if record.payload["id"] == self.drop:
+                out.extend(tombstones_for_record(record))
+            else:
+                out.append(record)
+        return out
 
 
 class _Stray(BaseOp):
@@ -124,6 +139,20 @@ class _Nothing(BaseOp):
 
     def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
         return []
+
+
+def planned_holding(merge: Merge) -> dict[str, tuple[str, ...]]:
+    """``Stage.holding`` for a hand-built stage that runs ``merge``.
+
+    As the planner does, it names the branches whose last op holds records
+    (``holds_records``), in the router's order; empty when none does.
+    """
+    held = tuple(
+        branch
+        for branch, tail in merge.branches.items()
+        if isinstance(tail, Node) and holds_records(tail.op)
+    )
+    return {merge.name: held} if held else {}
 
 
 def _branched_stage(
@@ -155,6 +184,7 @@ def _branched_stage(
         splits=[split],
         merges=[merge],
         routes=[split],
+        holding=planned_holding(merge),
     )
 
 
@@ -340,3 +370,359 @@ def _shape(records: Iterable[SampleRecord]) -> list[tuple[Any, ...]]:
         else:
             shape.append((meta.chunk_offset, meta.lineage))
     return shape
+
+
+# -- holding branches --------------------------------------------------------
+
+
+def _packable(offset: int, kind: str, *, lane: int = 0) -> SampleRecord:
+    """A record like _branch_rec()'s with four tokens; a _packer() bin holds two."""
+    record = _branch_rec(offset, kind, lane=lane)
+    payload = {**record.payload, "input_ids": [offset] * 4}
+    return SampleRecord(meta=record.meta, payload=payload)
+
+
+def _packer(algorithm: Literal["first_fit", "wrap"] = "first_fit") -> PackSequences:
+    """Pack _packable() records, four tokens each, into bins of ten.
+
+    ``first_fit`` keeps one bin per lane, so a lane's third record sends out
+    its first two, and a flush sends out what the lane holds. ``wrap`` cuts
+    each lane's tokens into bins of exactly ten, so a lane's third record
+    completes a bin with half its tokens, and a flush drops the rest, with a
+    tombstone that closes that record.
+    """
+    if algorithm == "wrap":
+        return PackSequences(10, algorithm="wrap", tokens_field="input_ids")
+    return PackSequences(10, num_bins=1, tokens_field="input_ids")
+
+
+def _ab_stage() -> Stage:
+    """U passes each microbatch whole; branch a packs, branch b passes through."""
+    return _branched_stage({"a": _packer(), "b": None}, u=_Same())
+
+
+def _ab_inputs(*, flush: bool) -> list[list[SampleRecord]]:
+    """The groups (a0 b1 a2) and (a3 b4), then a flush if ``flush``.
+
+    a3 sends out the bin of a0 and a2, so _ab_stage() gives b1, P0+2, b4,
+    then P3, before the flush or, without one, at the end of the stream.
+    """
+    groups = [
+        [_packable(0, "a"), _packable(1, "b"), _packable(2, "a")],
+        [_packable(3, "a"), _packable(4, "b")],
+    ]
+    if flush:
+        groups.append([Engine._make_flush_sentinel(0)])
+    return groups
+
+
+# What _ab_stage() gives for _ab_inputs(), without the flush.
+_AB_NAMES = ["b1", "P0+2", "b4", "P3"]
+
+
+def _children_stage() -> Stage:
+    """U passes microbatches whole; branch a splits records, then joins pairs."""
+    return _branched_stage({"a": [_Twice(), Combine(2)], "b": None}, u=_Same())
+
+
+# What _children_stage() gives for the group (a0 b1 a2): a0's second child
+# releases the pair of a0's children, which goes where a0 was, before b1.
+_CHILDREN_NAMES = ["P0.0+0.1", "b1", "P2.0+2.1"]
+
+
+def _at(cursor: SampleCursor) -> str:
+    return ".".join(str(i) for i in (cursor.chunk_offset, *cursor.lineage))
+
+
+def _names(records: Iterable[SampleRecord]) -> list[str]:
+    """Name each record: its kind and offset, or ``P`` and what it packs.
+
+    A tombstone is ``x`` and its offset, a flush ``F`` and an end-of-data
+    sentinel ``E``. A child's lineage follows its offset, after a dot.
+    """
+    names: list[str] = []
+    for record in records:
+        meta = record.meta
+        if meta.is_flush_sentinel:
+            names.append("F")
+        elif meta.tombstone:
+            names.append(f"x{_at(meta.cursor)}")
+        elif meta.is_sentinel:
+            names.append("E")
+        elif meta.contributors:
+            names.append("P" + "+".join(_at(ref.cursor) for ref in meta.contributors))
+        else:
+            names.append(f"{record.payload['kind']}{_at(meta.cursor)}")
+    return names
+
+
+def _closed(records: Iterable[SampleRecord]) -> list[str]:
+    """Each contributor ``records`` close, and each flush and end of data, sorted.
+
+    Without determinism, a runner lets a sentinel overtake records, so a
+    holding op may pack them differently, but it still closes each once.
+    """
+    closed: list[str] = []
+    for record in records:
+        meta = record.meta
+        if meta.is_sentinel and not meta.tombstone:
+            closed.extend(_names([record]))
+        else:
+            closed.extend(_at(ref.cursor) for ref in meta.contribution_refs())
+    return sorted(closed)
+
+
+def _is_a(payload: Any) -> bool:
+    return isinstance(payload, dict) and payload.get("kind") == "a"
+
+
+class _TwiceIfA(_Twice):
+    """Splits each record of kind a into two children; passes the others."""
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        out: list[SampleRecord] = []
+        for record in elems:
+            if _is_a(record.payload):
+                out.extend(super().process_many([record]))
+            else:
+                out.append(record)
+        return out
+
+
+def _by_kind(*, drop: int | None = None) -> MapTransform:
+    """Add each record's kind to its path, as _held_chain_stage()'s branches do.
+
+    It drops record ``drop``. One record a batch, so records of different
+    lanes keep their order.
+    """
+
+    def mark(payload: dict[str, Any]) -> dict[str, Any] | None:
+        if payload["id"] == drop:
+            return None
+        return {**payload, "path": (*payload["path"], payload["kind"])}
+
+    return MapTransform(mark, max_batch=1)
+
+
+# What _held_chain_stage()'s U and branch a drop.
+_U_DROPS = 5
+_A_DROPS = 9
+
+
+def _held_chain_stage(holding: BaseOp, *, parallelism: int | None = None) -> Stage:
+    """U, then branch a ends in ``holding`` and branch b marks its records.
+
+    U passes each microbatch whole but drops record _U_DROPS. Branch a marks
+    its records "a", dropping record _A_DROPS, splits each into two children,
+    and holds them in ``holding``. Branch b marks its records "b", slowly for
+    the first. _held_reference_stage() is what it must match.
+    """
+    return _branched_stage(
+        {
+            "a": [_mark("a", drop=_A_DROPS, max_batch=2), _Twice(), holding],
+            "b": _mark("b", max_batch=1, slow_first=True),
+        },
+        u=_Same(drop=_U_DROPS),
+        parallelism=parallelism,
+    )
+
+
+def _held_reference_stage(holding: BaseOp) -> Stage:
+    """The ops of _held_chain_stage() in one chain, with ``holding`` last.
+
+    PassOthers holds a's records in ``holding``'s accumulator and passes every
+    other record through, so this gives what a branch that holds must give.
+    """
+    graph = Graph()
+    node = graph.add("u", _Same(drop=_U_DROPS))
+    node = graph.add("kind", _by_kind(drop=_A_DROPS), node)
+    node = graph.add("twice", _TwiceIfA(), node)
+    graph.add("holding", PassOthers(holding, _is_a), node)
+    return Stage(name="s", nodes=graph.nodes, placement="auto", break_reason="start")
+
+
+def _held_chain_inputs() -> list[list[SampleRecord]]:
+    """Microbatches of kinds a and b from two lanes, a flush and an end of data.
+
+    Each microbatch mixes lanes, so it makes several groups. The flush is
+    lane 0's, and lane 1's source runs out while it holds a's children of
+    record 11.
+    """
+    kinds = ["a", "b", "a", "a", "a", "b", "a", "b", "a", "a", "a", "a", "a", "b"]
+    lanes = [0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0]
+    records = [
+        _packable(i, kind, lane=lane)
+        for i, (kind, lane) in enumerate(zip(kinds, lanes, strict=True))
+    ]
+    return [
+        records[0:4],
+        records[4:8],
+        [Engine._make_flush_sentinel(0, boundary_cid=1)],
+        records[8:12],
+        [Engine._make_source_exhausted_sentinel(1, 0)],
+        records[12:],
+    ]
+
+
+def _held_record_list(records: Iterable[SampleRecord]) -> list[tuple[Any, Any]]:
+    """Each record's meta and payload, so two runs can be compared whole."""
+    return [(record.meta, record.payload) for record in records]
+
+
+class _Merged(BaseOp):
+    """Merges every two records of a lane into one, but claims to be record-local.
+
+    Its accumulator does not set ``holds_per_lane``, so the runner flushes it
+    after every slice; a slice of two inputs still merges them.
+    """
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True, preserves_records=False)
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[SampleRecord]:
+        return CountingAccumulator(2)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        return [combine(elems)]
+
+
+def _merged_stage() -> Stage:
+    """U passes each microbatch whole, and branch a merges every two records."""
+    return _branched_stage({"a": _Merged(), "b": None}, u=_Same())
+
+
+class _HoldsOnce(Hold):
+    """Holds per lane at plan time and in its first run-time accumulator only.
+
+    A runner builds the op's accumulator again when a run starts. That one
+    does not hold, and the runner must refuse it before the op takes data.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(2)
+        self.run_builds = 0
+
+    def accumulator(
+        self, *, deterministic: bool, ctx: dict[str, Any]
+    ) -> Accumulator[SampleRecord]:
+        if ctx:
+            self.run_builds += 1
+            if self.run_builds > 1:
+                return CountingAccumulator(self.size)
+        return HoldingCounting(self.size)
+
+
+def _mode_stage(op: BaseOp) -> Stage:
+    """U passes each microbatch whole, and branch a is ``op`` alone."""
+    return _branched_stage({"a": op, "b": None}, u=_Same())
+
+
+# For each Hold(holds=...) that answers holds_per_lane otherwise at run time,
+# what the plan says the op does.
+_MODE_MISMATCHES = [
+    pytest.param("at_plan", "holds records across groups", id="holds-only-at-plan"),
+    pytest.param("at_run", "runs record by record", id="holds-only-at-run"),
+]
+_REBUILT_REFUSED = (
+    r"branch op 'a': the plan says it holds records across groups, but the "
+    r"accumulator CountingAccumulator it built for this run does not set "
+    r"holds_per_lane"
+)
+
+
+# The holding ops the reference tests run, by test id: PackSequences, and an
+# op that opts in, which also releases what a lane holds when its source runs
+# out. (A wrapping packer slices every field of a payload, so it cannot pack
+# these records, which carry their kind and path; _window_stages() run one.)
+_HOLDING_OPS: dict[str, Callable[[], BaseOp]] = {
+    "pack": _packer,
+    "combine": lambda: Combine(3, flush_on_exhausted=True),
+}
+
+
+def _tokens_only(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep a record's tokens and id, so a wrapping packer can slice it."""
+    return {"id": payload["id"], "input_ids": payload["input_ids"]}
+
+
+def _slow_b(payload: dict[str, Any]) -> dict[str, Any]:
+    """Pass a record, taking 0.3 s for records 0 and 5."""
+    if payload["id"] in (0, 5):
+        time.sleep(0.3)
+    return payload
+
+
+def _window_stages(algorithm: Literal["first_fit", "wrap"]) -> tuple[Stage, Stage]:
+    """U alone in a stage, then branch a, which packs, and b, which is slow.
+
+    U passes microbatches whole. Without determinism, a runner lets a
+    sentinel overtake batches still running, so U, which would let a flush
+    overtake records, runs in a stage of its own. The branch point then
+    routes its microbatches in order, each as one group.
+    """
+    graph = Graph()
+    upstream = graph.add("u", _Same())
+    split, merge = branch_point(
+        graph,
+        upstream,
+        {
+            "a": [MapTransform(_tokens_only), _packer(algorithm)],
+            "b": MapTransform(_slow_b, max_batch=1),
+        },
+    )
+    first = Stage("u", [upstream], "auto", "start", routes=[split])
+    second = Stage(
+        "branches",
+        graph.nodes[1:],
+        "auto",
+        "placement-hint",
+        splits=[split],
+        merges=[merge],
+        holding=planned_holding(merge),
+    )
+    return first, second
+
+
+def _window_inputs() -> list[list[SampleRecord]]:
+    """Groups (b0), (a1 a2), (a3), a flush, then (a4) and (b5).
+
+    b0 and b5 are slow, so the groups after b0 complete first, and the end
+    of the stream comes while b5 is still running.
+    """
+    return [
+        [_packable(0, "b")],
+        [_packable(1, "a"), _packable(2, "a")],
+        [_packable(3, "a")],
+        [Engine._make_flush_sentinel(0)],
+        [_packable(4, "a")],
+        [_packable(5, "b")],
+    ]
+
+
+# What _window_stages() give for _window_inputs(): the records before the
+# flush, in input order (without determinism, in any order), what the flush
+# sends out, which goes just before it, and what comes after it, in order.
+# a3 sends out a first-fit bin of a1 and a2; the flush sends out a3, and the
+# end of the stream a4, after b5. A wrapping packer's bin takes half of a3,
+# and the flush and the end drop what is left, closing a3 and a4 with
+# tombstones.
+_WINDOW_NAMES = {
+    "first_fit": (["b0", "P1+2"], ["P3"], ["b5", "P4"]),
+    "wrap": (["b0", "P1+2+3"], ["x3"], ["b5", "x4"]),
+}
+
+
+def _assert_window_names(
+    names: list[str], algorithm: str, *, deterministic: bool = True
+) -> None:
+    """Check what _window_stages() gave for _window_inputs() by its _names().
+
+    Without determinism, the records before the flush may come in any order.
+    """
+    before, flushed, after = _WINDOW_NAMES[algorithm]
+    head, tail = names[: len(before)], names[len(before) :]
+    if not deterministic:
+        head, before = sorted(head), sorted(before)
+    assert (head, tail) == (before, [*flushed, "F", *after])
