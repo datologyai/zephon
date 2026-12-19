@@ -36,6 +36,7 @@ changes.
 from __future__ import annotations
 
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple
@@ -112,16 +113,17 @@ class Input(NamedTuple):
             drops the record emits a tombstone at each one
             (``tombstones_for_record``), and for a grandchild or a packed
             record they are not the record's cursor or its children.
-        contributors: The cursors of all its contributors, when it names
-            them, as a packed record or a child does. An output of a
-            record-local branch op may name only these, or cursors that
-            descend from the record's.
+        contributors: The cursors of all its contributors, one per
+            contributor in its order, when it names them, as a packed record
+            or a child does. An output of a record-local branch op may name
+            each of these at most as often, and close it only as often as
+            ``closers`` does, or name cursors that descend from the record's.
     """
 
     cursor: SampleCursor
     branch: str
     closers: tuple[SampleCursor, ...] = ()
-    contributors: frozenset[SampleCursor] = frozenset()
+    contributors: tuple[SampleCursor, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -340,7 +342,7 @@ class RoutingEdge:
             refs = record.meta.contributors
             if refs:
                 closers = tuple(ref.cursor for ref in refs if ref.is_last_child)
-                contributors = frozenset(ref.cursor for ref in refs)
+                contributors = tuple(ref.cursor for ref in refs)
                 entries.append(Input(record.meta.cursor, branch, closers, contributors))
             else:
                 entries.append(Input(record.meta.cursor, branch))
@@ -428,15 +430,31 @@ def _belongs(meta: SampleMeta, entry: Input) -> bool:
 def _stray_contributor(meta: SampleMeta, entry: Input) -> SampleCursor | None:
     """Return a contributor of ``meta`` that is not ``entry``'s, or ``None``.
 
-    An output of a record-local op names, if any contributors, only its
-    input's contributors or cursors that descend from the input's. An input
-    can already be a pack, so its own contributors count too. A contributor
-    from another input means the op merged records: it is n:1.
+    An output of a record-local op names, if any contributors, cursors that
+    descend from its input's, or contributors the input inherited: an input
+    can already be a pack or a child. The op keeps those (``spawn_child``
+    copies them and only clears closing flags), so the output names each at
+    most as often as the input does, and closes it only as often. Siblings
+    of one parent inherit the same contributors, so an op that merges two
+    names one twice, or closes one the first did not. That, or a contributor
+    of another input, means the op merged records: it is n:1.
     """
-    for ref in meta.contributors:
+    inherited = [
+        ref for ref in meta.contributors if not _descends(ref.cursor, entry.cursor)
+    ]
+    if not inherited:
+        return None
+    named = Counter(entry.contributors)
+    closed = Counter(entry.closers)
+    for ref in inherited:
         cursor = ref.cursor
-        if cursor not in entry.contributors and not _descends(cursor, entry.cursor):
+        named[cursor] -= 1
+        if named[cursor] < 0:
             return cursor
+        if ref.is_last_child:
+            closed[cursor] -= 1
+            if closed[cursor] < 0:
+                return cursor
     return None
 
 
@@ -704,7 +722,7 @@ class BranchAggregator:
                     f"{self._merge}: branch {part.branch!r} sent piece "
                     f"{part.index} of {part.count} for group {part.k}"
                 )
-            count = group.counts.setdefault(part.branch, part.count)
+            count = group.counts.get(part.branch, part.count)
             if count != part.count:
                 raise RuntimeError(
                     f"{self._merge}: branch {part.branch!r} sent piece "
@@ -717,6 +735,8 @@ class BranchAggregator:
                     f"{part.index} of group {part.k} twice"
                 )
             self._check_trigger(group.header, part)
+            # Only a piece that passed every check records anything.
+            group.counts[part.branch] = part.count
             pieces[part.index] = part
         self._emit()
 

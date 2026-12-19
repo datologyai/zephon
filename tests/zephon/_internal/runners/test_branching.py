@@ -1060,9 +1060,9 @@ def test_aggregator_rejects_a_trigger_that_does_not_fit(
     t0, _ = group.slices["text"].records
 
     with pytest.raises(RuntimeError, match=match):
-        aggregator.put(Part(0, branch, 0, 1, [_pair([t0])], trigger=trigger))
+        aggregator.put(Part(0, branch, 0, 2, [_pair([t0])], trigger=trigger))
 
-    # A rejected piece changes nothing.
+    # A rejected piece changes nothing, not even the piece count it claimed.
     aggregator.put(Part(0, "text", 0, 1, [_pair([t0])], trigger=0))
     aggregator.put(Part(0, "chat", 0, 1, group.slices["chat"].records))
     assert _ids(sink.records) == [(0, (9,)), (1, ())]
@@ -1109,8 +1109,8 @@ def test_routing_edge_gives_each_slice_the_group_s_entries() -> None:
 
     text, _, entry, chat = group.header.entries
     assert isinstance(text, Input) and isinstance(entry, Input)
-    assert entry.contributors == frozenset(packed.meta.contribution_cursors())
-    assert text.contributors == frozenset()
+    assert entry.contributors == packed.meta.contribution_cursors()
+    assert text.contributors == ()
     assert all(piece.entries == group.header.entries for piece in group.slices.values())
     (sentinel,) = edge.route([_flush()])
     assert sentinel.slices["text"].entries == ()
@@ -1159,6 +1159,88 @@ def test_aggregator_refuses_a_record_local_output_that_merges_inputs() -> None:
 
     with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
         aggregator.put(Part(0, "text", 0, 1, [_pair([r1, r2])]))
+
+
+def _grandchildren(offset: int) -> list[SampleRecord]:
+    """Base ``offset``'s two children, each split in two again.
+
+    Each grandchild inherits its parent's contributor, as after ExpandChat and
+    then a chunking TokenizeText: the first two name child 0 and close
+    nothing; the last two name child 1, and only the last closes it.
+    """
+    base = _rec(offset).meta
+    records: list[SampleRecord] = []
+    for index in range(2):
+        child = spawn_child(base, index, is_last_child=index == 1)
+        for grand in range(2):
+            meta = spawn_child(child, grand, is_last_child=grand == 1)
+            records.append(
+                SampleRecord(meta=meta, payload={"kind": "text", "id": offset})
+            )
+    return records
+
+
+# Outputs an undeclared n:1 op could make from sibling grandchildren g0 to g3.
+# Each names only contributors its first input already named.
+_SIBLING_MERGES = pytest.mark.parametrize(
+    "merged",
+    [
+        lambda g: _pair([g[0], g[1]]),
+        lambda g: _pair([g[2], g[3]]),
+        lambda g: SampleRecord(
+            meta=g[2].meta.with_contributors(g[3].meta.contributors),
+            payload={"kind": "pair"},
+        ),
+    ],
+    ids=["names-a-contributor-twice", "names-and-closes", "closes-a-contributor"],
+)
+
+
+@_SIBLING_MERGES
+def test_entry_slots_refuses_siblings_merged_on_their_shared_contributor(
+    merged: Any,
+) -> None:
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    records = group.slices["text"].records
+
+    with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
+        entry_slots([merged(records)], group.header.entries, "text", "text_1")
+
+
+@_SIBLING_MERGES
+def test_aggregator_refuses_siblings_merged_on_their_shared_contributor(
+    merged: Any,
+) -> None:
+    aggregator = _aggregator(_Sink())
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    aggregator.register(group.header)
+
+    with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
+        aggregator.put(Part(0, "text", 0, 1, [merged(group.slices["text"].records)]))
+
+
+def test_record_local_ops_keep_the_contributors_siblings_share() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    aggregator.register(group.header)
+    g0, g1, g2, g3 = group.slices["text"].records
+    split = [
+        SampleRecord(
+            meta=spawn_child(g2.meta, index, is_last_child=index == 1),
+            payload=g2.payload,
+        )
+        for index in range(2)
+    ]
+    records = [g0, g1, *split, *tombstones_for_record(g3)]
+
+    slots = entry_slots(records, group.header.entries, "text", "text_1")
+    aggregator.put(Part(0, "text", 0, 1, records))
+
+    assert slots == [0, 1, 2, 2, 3]
+    assert [record.meta.cursor for record in sink.records] == [
+        record.meta.cursor for record in records
+    ]
 
 
 def test_aggregator_lets_a_record_local_op_pass_a_packed_input() -> None:
