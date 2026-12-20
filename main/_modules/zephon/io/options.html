@@ -831,9 +831,15 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">StoreOptions</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Top-level IO store options passed to FetchOp.</span>
 
-<span class="sd">    ``metadata_cache_entries`` bounds retained footers per format and fetch</span>
-<span class="sd">    replica, independently of the on-disk shard cache; zero disables retention.</span>
-<span class="sd">    Parquet footer sizes grow with the number of columns and row groups.</span>
+<span class="sd">    ``metadata_cache_entries`` bounds retained per-shard metadata (such as</span>
+<span class="sd">    Parquet/Vortex footers, Lance fragment metadata, and JSONL line-offset</span>
+<span class="sd">    indices) per format and fetch replica, independently of the on-disk shard</span>
+<span class="sd">    cache; zero disables retention. Parquet footer sizes grow with the number</span>
+<span class="sd">    of columns and row groups. JSONL caches one end offset per indexed record</span>
+<span class="sd">    (4 bytes per record for uncompressed shards under 4 GiB, 8 bytes for larger</span>
+<span class="sd">    shards, plus array growth headroom); with the default 256 entries and 1M</span>
+<span class="sd">    records per shard, that is roughly 1 GiB (or 2 GiB for 4 GiB+ shards) per</span>
+<span class="sd">    fetch replica, so lower this limit for very high-row-count JSONL shards.</span>
 <span class="sd">    """</span>
 
     <span class="n">cache</span><span class="p">:</span> <span class="n">CacheOptions</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="n">CacheOptions</span><span class="p">)</span>

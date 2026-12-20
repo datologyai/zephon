@@ -387,15 +387,14 @@ disk.</p>
 to individual samples is not straightforward in JSONL. This is why, for large-scale
 training, we generally prefer binary shard formats. They tend to require less overhead to
 find and parse individual records.</p>
-<p id="how-does-zephon-collect-dataset-metadata"><strong>How does Zephon collect dataset metadata?</strong> In Zephon terms, a JSONL Dataset is a
-directory or object-storage prefix containing a collection of <code class="docutils literal notranslate"><span class="pre">*.jsonl</span></code> files. JSONL does
-not have a standard index structure that can be used for doing fast shard counts. This is
-usually acceptable for JSONL datasets that are used during training given their modest
-size, but it does mean that doing metadata discovery for larger JSONL datasets is
-comparatively expensive, if no <code class="docutils literal notranslate"><span class="pre">index.json</span></code> is supplied. In this case, when the Dataset is
-constructed, Zephon scans the location, counts the <code class="docutils literal notranslate"><span class="pre">.jsonl</span></code> files, and reads each file to
-build an index of byte offsets where each sample starts. This means all payloads of the
-entire dataset have to be parsed once on start.</p>
+<p id="how-does-zephon-collect-dataset-metadata"><strong>How does Zephon collect dataset metadata?</strong> <code class="docutils literal notranslate"><span class="pre">Dataset.from_path</span></code> records the directory
+or object-storage prefix without reading it. Discovery happens at pipeline startup or
+when you first request metadata, for example by calling <code class="docutils literal notranslate"><span class="pre">len(dataset)</span></code>.</p>
+<p>During discovery, Zephon reads the row counts from <code class="docutils literal notranslate"><span class="pre">index.json</span></code> if a valid index is
+available. Otherwise, it lists the JSONL shards and reads each one to count nonblank
+lines without parsing the JSON payloads. To avoid this scan, build an index with
+<code class="docutils literal notranslate"><span class="pre">python</span> <span class="pre">-m</span> <span class="pre">zephon.build_index</span> <span class="pre">jsonl</span> <span class="pre">&lt;path&gt;</span></code>. Zephon builds the byte offsets for
+individual records separately as it reads each shard.</p>
 <p id="reading-jsonl-in-zephon"><strong>Reading JSONL in Zephon</strong></p>
 <div class="literal-block-wrapper docutils container" id="id1">
 <div class="code-block-caption"><span class="caption-text">examples/guide/datasets/jsonl_dataset.py</span><a class="headerlink" href="#id1" title="Link to this code">¶</a></div>
@@ -413,6 +412,21 @@ entire dataset have to be parsed once on start.</p>
 </pre></div>
 </div>
 </div>
+<p id="caching-reads"><strong>Caching reads.</strong> When reading a shard, Zephon lazily builds an in-memory byte-offset
+index up to the highest requested row so repeated and random reads seek directly to the
+requested records instead of rescanning from the start of the file.</p>
+<p>Zephon retains up to 256 JSONL line-offset indices in memory per fetch replica, separate
+from the on-disk shard cache. You can adjust this limit through the pipeline’s
+<code class="docutils literal notranslate"><span class="pre">io_options</span></code> (zero disables retention):</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">pipeline</span><span class="o">.</span><span class="n">options</span><span class="p">(</span><span class="n">io_options</span><span class="o">=</span><span class="p">{</span><span class="s2">"metadata_cache_entries"</span><span class="p">:</span> <span class="mi">256</span><span class="p">})</span>
+</pre></div>
+</div>
+<p>Each cached index stores one end offset per indexed record: 4 bytes per record (<code class="docutils literal notranslate"><span class="pre">uint32</span></code>)
+for uncompressed shards under 4 GiB and 8 bytes per record (<code class="docutils literal notranslate"><span class="pre">uint64</span></code>) for shards 4 GiB or
+larger, plus Python <code class="docutils literal notranslate"><span class="pre">array</span></code> growth headroom. With the default 256 entries and 1M records
+per shard, retained offsets use roughly 1 GiB per fetch replica (or ~2 GiB for 4 GiB+
+shards). Lower <code class="docutils literal notranslate"><span class="pre">metadata_cache_entries</span></code> when training with many fetch replicas or JSONL
+shards containing millions of records.</p>
 </section>
 
         </article>
@@ -476,6 +490,7 @@ entire dataset have to be parsed once on start.</p>
 <li><a class="reference internal" href="#what-is-it-bad-for">What is it bad for?</a></li>
 <li><a class="reference internal" href="#how-does-zephon-collect-dataset-metadata">How does Zephon collect dataset metadata?</a></li>
 <li><a class="reference internal" href="#reading-jsonl-in-zephon">Reading JSONL in Zephon</a></li>
+<li><a class="reference internal" href="#caching-reads">Caching reads</a></li>
 </ul>
 </li>
 </ul>
