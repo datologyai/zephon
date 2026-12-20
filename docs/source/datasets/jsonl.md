@@ -22,15 +22,15 @@ to individual samples is not straightforward in JSONL. This is why, for large-sc
 training, we generally prefer binary shard formats. They tend to require less overhead to
 find and parse individual records.
 
-**How does Zephon collect dataset metadata?** In Zephon terms, a JSONL Dataset is a
-directory or object-storage prefix containing a collection of `*.jsonl` files. JSONL does
-not have a standard index structure that can be used for doing fast shard counts. This is
-usually acceptable for JSONL datasets that are used during training given their modest
-size, but it does mean that doing metadata discovery for larger JSONL datasets is
-comparatively expensive, if no `index.json` is supplied. In this case, when the Dataset is
-constructed, Zephon scans the location, lists the `.jsonl` files, and reads each file to
-count its non-blank lines (without parsing the JSON payloads). Providing an `index.json`
-built with `python -m zephon.build_index jsonl <path>` avoids this discovery scan.
+**How does Zephon collect dataset metadata?** `Dataset.from_path` records the directory
+or object-storage prefix without reading it. Discovery happens at pipeline startup or
+when you first request metadata, for example by calling `len(dataset)`.
+
+During discovery, Zephon reads the row counts from `index.json` if a valid index is
+available. Otherwise, it lists the JSONL shards and reads each one to count nonblank
+lines without parsing the JSON payloads. To avoid this scan, build an index with
+`python -m zephon.build_index jsonl <path>`. Zephon builds the byte offsets for
+individual records separately as it reads each shard.
 
 **Reading JSONL in Zephon**
 
