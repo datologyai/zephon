@@ -20,7 +20,9 @@ if TYPE_CHECKING:
 def shard_length(local_ref: LocalShardRef) -> int | None:
     """Return the optional locator length hint, including legacy strings."""
     value = (local_ref.extra or {}).get("length")
-    if isinstance(value, (int, float, str)):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (Integral, float, str)):
         try:
             return int(value)
         except (ValueError, OverflowError):

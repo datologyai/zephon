@@ -98,7 +98,15 @@ def test_preserves_compressed_file_and_explicit_root(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(None, None), ("4", 4), (4, 4), ("bad", None), (float("inf"), None)],
+    [
+        (None, None),
+        (True, None),
+        ("4", 4),
+        (4, 4),
+        (np.int64(4), 4),
+        ("bad", None),
+        (float("inf"), None),
+    ],
 )
 def test_optional_length_hint(tmp_path: Path, value: Any, expected: int | None) -> None:
     ref = LocalShardRef(

@@ -6,16 +6,20 @@
 import io
 import json
 import os
-from collections import defaultdict
-from collections.abc import Iterator
-from numbers import Integral
+import threading
+from array import array
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
+from itertools import pairwise
+from operator import index as as_index
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Mapping, cast
 
 import numpy as np
 
-from zephon._internal.io.formats.base import FormatHandler, register_format
-from zephon._internal.io.formats.locators import build_file_locators
+from zephon._internal.io.formats.base import FormatHandler, ShardOpener, register_format
+from zephon._internal.io.formats.locators import build_file_locators, shard_length
+from zephon._internal.io.formats.metadata_cache import MetadataCache, file_cache_key
 from zephon._internal.io.index import find_and_load_index, warn_missing_index
 from zephon._internal.io.index.index_types import ShardIndex, is_shard_index
 from zephon._internal.io.index.shard_index import (
@@ -28,78 +32,230 @@ from zephon._internal.io.storage import StorageBackend
 from zephon._internal.io.suffixes import JSONL_SUFFIXES
 from zephon._internal.io.types import LocalShardRef, ShardLocator
 from zephon._internal.utils.compression import compression_for_name, open_decompressed
+from zephon.types import SamplePayload
 
 if TYPE_CHECKING:
+    from zephon._internal.io.catalog import CatalogSet
     from zephon.io.dataset import Dataset
+    from zephon.io.options import StoreOptions
+
+_INDEX_CHUNK_BYTES = 1 << 20
+_MAX_COALESCED_READ_BYTES = 1 << 20
+_UINT32_LIMIT = 1 << 32
+_HAS_PREAD = hasattr(os, "pread")
+
+
+def _blocks(handle: BinaryIO) -> Iterator[bytes]:
+    """Yield blocks ending at CR, LF or EOF, including an unterminated final row."""
+    pending = bytearray()
+    while chunk := handle.read(_INDEX_CHUNK_BYTES):
+        split = max(chunk.rfind(b"\r"), chunk.rfind(b"\n")) + 1
+        if split:
+            if pending:
+                pending.extend(chunk[:split])
+                yield bytes(pending)
+                pending.clear()
+            else:
+                yield chunk[:split]
+        pending.extend(chunk[split:])
+    if pending:
+        yield bytes(pending)
+
+
+def _scan_chunk_bounds(
+    buf: bytes,
+    base: int,
+    dtype: type[np.uint32] | type[np.uint64] = np.uint64,
+) -> np.ndarray:
+    """Return the absolute end of each nonblank record in a complete block."""
+    if not buf:
+        return np.empty(0, dtype=dtype)
+    data = np.frombuffer(buf, dtype=np.uint8)
+    breaks = data == 10
+    if b"\r" in buf:
+        breaks |= data == 13
+    breaks[-1] = True  # The last line can end at EOF.
+    ends = np.flatnonzero(breaks) + 1
+    starts = np.empty_like(ends)
+    starts[0] = 0
+    starts[1:] = ends[:-1]
+
+    # Printable ASCII other than space proves the line is nonblank. CR and LF
+    # at the start are empty lines, including the second byte of CRLF.
+    first = data[starts]
+    keep = (first > 32) & (first < 128)
+    if not keep.all():
+        for i in np.flatnonzero(~keep & (first != 10) & (first != 13)):
+            keep[i] = not buf[int(starts[i]) : int(ends[i])].decode("utf-8").isspace()
+        ends = ends[keep]
+    return ends.astype(dtype, copy=False) + dtype(base)
+
+
+class _JsonlLineIndex:
+    """Index complete blocks lazily, keeping one end offset per nonblank record.
+
+    Row i spans offsets[i] through offsets[i + 1] (exclusive). Any preceding
+    blank lines are stripped when decoding. Track the scan cursor separately
+    because a block can end with blank lines or consist entirely of them.
+    Uses uint32 offsets (4 bytes/record) when the uncompressed shard size is
+    below 4 GiB, falling back to uint64 (8 bytes/record) for larger or
+    unsized shards.
+    """
+
+    def __init__(self, *, file_size: int | None = None) -> None:
+        use_u32 = file_size is not None and 0 <= file_size < _UINT32_LIMIT
+        self._dtype: type[np.uint32] | type[np.uint64] = (
+            np.uint32 if use_u32 else np.uint64
+        )
+        self._offsets: array[int] = array("I" if use_u32 else "Q", [0])
+        self._scanned = 0
+        self._complete = False
+        self._lock = threading.Lock()
+
+    def _extend(self, handle: BinaryIO, target: int | None) -> None:
+        if self._complete or (target is not None and target + 1 < len(self._offsets)):
+            return
+        handle.seek(self._scanned)
+        for block in _blocks(handle):
+            next_scanned = self._scanned + len(block)
+            if self._dtype is np.uint32 and next_scanned >= _UINT32_LIMIT:
+                self._offsets = array("Q", self._offsets)
+                self._dtype = np.uint64
+            ends = _scan_chunk_bounds(block, self._scanned, self._dtype)
+            self._offsets.frombytes(ends.tobytes())
+            self._scanned = next_scanned
+            if target is not None and target + 1 < len(self._offsets):
+                return
+        self._complete = True
+
+    def count(self, handle: BinaryIO) -> int:
+        """Finish indexing when discovery supplied no row count."""
+        with self._lock:
+            self._extend(handle, None)
+            return len(self._offsets) - 1
+
+    def spans(self, handle: BinaryIO, wanted: list[int]) -> list[tuple[int, int]]:
+        """Copy just the requested spans so the caller can read outside the lock."""
+        with self._lock:
+            self._extend(handle, wanted[-1])
+            offsets = self._offsets
+            if wanted[-1] + 1 >= len(offsets):
+                raise IndexError(next(i for i in wanted if i + 1 >= len(offsets)))
+            return [(offsets[i], offsets[i + 1]) for i in wanted]
+
+
+def _read_at(handle: BinaryIO, start: int, size: int) -> bytes:
+    """Raise a retryable error before a short read can be decoded as valid JSON."""
+    try:
+        fd = handle.fileno() if _HAS_PREAD else None
+    except (AttributeError, io.UnsupportedOperation):
+        fd = None
+    if fd is None:
+        handle.seek(start)
+        data = handle.read(size)
+    else:
+        data = os.pread(fd, size, start)
+    if len(data) != size:
+        raise OSError(f"Expected {size} bytes at {start}, got {len(data)}")
+    return data
+
+
+def _read_rows(
+    handle: BinaryIO, spans: list[tuple[int, int]]
+) -> Iterator[SamplePayload]:
+    """Read consecutive rows together, then decode each requested row once."""
+    i = 0
+    while i < len(spans):
+        start, end = spans[i]
+        stop = i + 1
+        while stop < len(spans):
+            left, right = spans[stop]
+            if left != end or right - start > _MAX_COALESCED_READ_BYTES:
+                break
+            end = right
+            stop += 1
+        data = _read_at(handle, start, end - start)
+        for left, right in spans[i:stop]:
+            yield json.loads(data[left - start : right - start].decode("utf-8").strip())
+        i = stop
 
 
 class JsonlShard(RandomAccessShard):
-    """Random access shard backed by a JSONL file."""
+    """Short-lived file reader with a shareable byte-offset index."""
 
-    def __init__(self, path: Path, *, length: int | None = None) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        length: int | None = None,
+        file_size: int | None = None,
+        _line_index: _JsonlLineIndex | None = None,
+    ) -> None:
         self._path = path
         self._length = length
-
-    def __getitem__(self, index: int) -> dict[str, object]:
-        if index < 0:
-            raise IndexError(index)
-        if self._length is not None and index >= self._length:
-            raise IndexError(index)
-
-        target = index
-        with self._path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                if line.isspace():
-                    continue
-                if target == 0:
-                    # TODO: Build and use a byte-offset index so we can seek directly.
-                    return json.loads(line.strip())
-                target -= 1
-        raise IndexError(index)
+        self._line_index = (
+            _line_index
+            if _line_index is not None
+            else _JsonlLineIndex(file_size=file_size)
+        )
 
     def __len__(self) -> int:
-        if self._length is not None:
-            return self._length
-        with self._path.open("r", encoding="utf-8") as handle:
-            self._length = sum(1 for line in handle if not line.isspace())
+        if self._length is None:
+            with self._path.open("rb") as handle:
+                self._length = self._line_index.count(handle)
         return self._length
+
+    def __getitem__(self, index: int) -> SamplePayload:
+        return self.getsamples([index])[0]
+
+    def getsamples(self, indices: list[int]) -> list[SamplePayload]:
+        """Read each requested row once and preserve request order and duplicates."""
+        if not indices:
+            return []
+        ids = [as_index(i) for i in indices]
+        for i in ids:
+            if i < 0 or (self._length is not None and i >= self._length):
+                raise IndexError(i)
+        # FetchOp already sorts per shard. Avoid a set and dictionary in that case.
+        ordered = all(a < b for a, b in pairwise(ids))
+        wanted = ids if ordered else sorted(set(ids))
+        with self._path.open("rb") as handle:
+            spans = self._line_index.spans(handle, wanted)
+            rows = _read_rows(handle, spans)
+            if ordered:
+                return list(rows)
+            decoded = dict(zip(wanted, rows, strict=True))
+        return [decoded[i] for i in ids]
 
     def close(self) -> None:
         return None
 
-    def getsamples(self, indices: list[int]) -> list[dict[str, object]]:
-        if not indices:
-            return []
-        # Validate and prepare scatter targets for duplicates and arbitrary order.
-        for i in indices:
-            if i < 0 or (self._length is not None and i >= self._length):
-                raise IndexError(i)
-        out: list[dict[str, object] | None] = [None] * len(indices)
-        waiting: defaultdict[int, list[int]] = defaultdict(list)
-        for pos, idx in enumerate(indices):
-            waiting[int(idx)].append(pos)
 
-        # Single pass over file collecting requested rows.
-        logical_index = 0
-        with self._path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                if line.isspace():
-                    continue
-                positions = waiting.pop(logical_index, None)
-                if positions is not None:
-                    obj = json.loads(line.strip())
-                    for pos in positions:
-                        out[pos] = obj
-                    if not waiting:
-                        break
-                logical_index += 1
+class JsonlShardOpener:
+    """Share line byte-offset indices across a store's JSONL readers."""
 
-        if waiting:
-            # Some indices were out of range; report the smallest missing one.
-            missing = min(waiting.keys())
-            raise IndexError(missing)
-        # Every slot is filled here; a JSON ``null`` row is a legit None value.
-        return cast(list[dict[str, object]], out)
+    def __init__(self, *, metadata_cache_entries: int) -> None:
+        self._index_cache = MetadataCache[str, _JsonlLineIndex](metadata_cache_entries)
+
+    def open_shard(
+        self, locator: ShardLocator, local_ref: LocalShardRef
+    ) -> RandomAccessShard:
+        """Open a JSONL shard with this store's line-offset cache."""
+        path = local_ref.raw.path
+        file_size = local_ref.raw.bytes
+        line_index = self._index_cache.get_or_load(
+            file_cache_key(path),
+            lambda: _JsonlLineIndex(file_size=file_size),
+        )
+        return JsonlShard(
+            path,
+            length=shard_length(local_ref),
+            _line_index=line_index,
+        )
+
+    def close(self) -> None:
+        """Release retained line-offset indices."""
+        self._index_cache.clear()
 
 
 # Suffix of the decoded copy of a compressed shard. The local resolver writes it
@@ -120,6 +276,20 @@ class JsonlFormat(FormatHandler):
     """Format handler for JSON Lines datasets, optionally compressed per shard."""
 
     kind = "jsonl"
+
+    @contextmanager
+    def create_opener(
+        self,
+        catalog_set: "CatalogSet | None",
+        options: "StoreOptions",
+        storage: StorageBackend,
+    ) -> Generator[ShardOpener, None, None]:
+        """Provide a store-scoped opener sharing line-offset indices across reads."""
+        opener = JsonlShardOpener(metadata_cache_entries=options.metadata_cache_entries)
+        try:
+            yield opener
+        finally:
+            opener.close()
 
     def discover(
         self, path: str, storage: StorageBackend
@@ -255,19 +425,13 @@ class JsonlFormat(FormatHandler):
     def open_shard(
         self, locator: ShardLocator, local_ref: LocalShardRef
     ) -> RandomAccessShard:
-        length = None
-        if local_ref.extra and "length" in local_ref.extra:
-            length_value = local_ref.extra["length"]
-            if isinstance(length_value, Integral):
-                length = int(length_value)
-            elif isinstance(length_value, str):
-                try:
-                    length = int(length_value)
-                except ValueError:
-                    length = None
-        return JsonlShard(local_ref.raw.path, length=length)
+        return JsonlShard(
+            local_ref.raw.path,
+            length=shard_length(local_ref),
+            file_size=local_ref.raw.bytes,
+        )
 
 
 register_format(JsonlFormat())
 
-__all__ = ["JsonlFormat", "JsonlShard"]
+__all__ = ["JsonlFormat", "JsonlShard", "JsonlShardOpener"]
