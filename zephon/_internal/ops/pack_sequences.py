@@ -679,7 +679,7 @@ class PackingAccumulator(Accumulator[SampleRecord]):
         return True
 
     @property
-    def holds_per_lane(self) -> bool:
+    def _holds_per_lane(self) -> bool:
         """Packing state is per (lane, domain), and a lane flush resets it.
 
         A shuffle reorders each pushed batch, so a branch that pushes one

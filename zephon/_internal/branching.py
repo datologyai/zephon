@@ -137,8 +137,8 @@ def record_local_violation(node: "Node[Any]") -> str | None:
 def holds_records(op: BaseOp, accumulator: Accumulator[Any] | None = None) -> bool:
     """Whether ``op`` asks to hold records across groups at the end of a branch.
 
-    ``PackSequences`` does, and so does an op whose accumulator sets
-    :attr:`~zephon.ops.accumulators.Accumulator.holds_per_lane`. Such an op
+    ``PackSequences`` does, and so does an op whose accumulator sets the
+    internal ``Accumulator._holds_per_lane`` hook. Such an op
     runs in holding mode when it is the last op of its branch (see
     :func:`holding_violation`).
 
@@ -154,7 +154,7 @@ def holds_records(op: BaseOp, accumulator: Accumulator[Any] | None = None) -> bo
         if isinstance(built, str):
             return False
         accumulator = built
-    return accumulator.holds_per_lane
+    return accumulator._holds_per_lane
 
 
 def holding_violation(node: "Node[Any]") -> str | None:
@@ -166,7 +166,7 @@ def holding_violation(node: "Node[Any]") -> str | None:
     passes the others through only if the accumulator's output does not
     depend on how many records each push brings, its state is per lane, and
     it emits records. ``PackSequences`` qualifies without a shuffle; a custom
-    op opts in with its accumulator's ``holds_per_lane``.
+    op opts in through its accumulator's internal ``_holds_per_lane`` hook.
     """
     op = node.op
     if isinstance(op, PackSequences) and op.shuffle_strategy is not None:
@@ -186,7 +186,7 @@ def holding_violation(node: "Node[Any]") -> str | None:
         if isinstance(accumulator, str):
             return accumulator
         return (
-            f"its accumulator {type(accumulator).__name__} does not set holds_per_lane"
+            f"its accumulator {type(accumulator).__name__} does not set _holds_per_lane"
         )
     return None
 

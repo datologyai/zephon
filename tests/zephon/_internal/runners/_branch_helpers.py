@@ -572,7 +572,7 @@ def _held_record_list(records: Iterable[SampleRecord]) -> list[tuple[Any, Any]]:
 class _Merged(BaseOp):
     """Merges every two records of a lane into one, but claims to be record-local.
 
-    Its accumulator does not set ``holds_per_lane``, so the runner flushes it
+    Its accumulator does not set ``_holds_per_lane``, so the runner flushes it
     after every slice; a slice of two inputs still merges them.
     """
 
@@ -619,7 +619,7 @@ def _mode_stage(op: BaseOp) -> Stage:
     return _branched_stage({"a": op, "b": None}, u=_Same())
 
 
-# For each Hold(holds=...) that answers holds_per_lane otherwise at run time,
+# For each Hold(holds=...) that answers _holds_per_lane otherwise at run time,
 # what the plan says the op does.
 _MODE_MISMATCHES = [
     pytest.param("at_plan", "holds records across groups", id="holds-only-at-plan"),
@@ -628,7 +628,7 @@ _MODE_MISMATCHES = [
 _REBUILT_REFUSED = (
     r"branch op 'a': the plan says it holds records across groups, but the "
     r"accumulator CountingAccumulator it built for this run does not set "
-    r"holds_per_lane"
+    r"_holds_per_lane"
 )
 
 

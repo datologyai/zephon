@@ -462,8 +462,7 @@ def _not_record_local(where: str, meta: SampleMeta, cursor: SampleCursor) -> str
     return (
         f"{where}: record {meta.cursor} takes contributor {cursor} from another "
         "input; branch ops must be record-local, or be their branch's last op "
-        "and hold records (PackSequences, or an op whose accumulator sets "
-        "holds_per_lane)"
+        "and hold records (PackSequences without a shuffle)"
     )
 
 

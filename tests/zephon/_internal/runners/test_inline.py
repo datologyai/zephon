@@ -631,7 +631,7 @@ def test_inline_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
 ) -> None:
     with pytest.raises(
         RuntimeError,
-        match=rf"branch op 'a': the plan says it {plan}, but .*holds_per_lane the "
+        match=rf"branch op 'a': the plan says it {plan}, but .*_holds_per_lane the "
         r"same at plan time",
     ):
         _inline(_mode_stage(Hold(2, holds=holds)))

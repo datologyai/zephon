@@ -103,8 +103,12 @@ class Accumulator(ABC, Generic[T]):
         return False
 
     @property
-    def holds_per_lane(self) -> bool:
+    def _holds_per_lane(self) -> bool:
         """Whether its op may hold records as the last op of a ``branch()`` branch.
+
+        Not public API: this hook may change or move without notice.
+        ``PackSequences`` without a shuffle is the supported way to hold
+        records in a branch, and the planner recognises it by type.
 
         A branch op runs record by record: its outputs normally descend from
         one input each. An op whose accumulator holds records across pushes

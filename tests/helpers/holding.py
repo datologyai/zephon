@@ -1,13 +1,15 @@
 """Ops that hold records, for ``Pipeline.branch()`` holding-mode tests.
 
-Public API only, so tests outside ``tests/zephon/_internal`` can use them:
+Public imports only, so tests outside ``tests/zephon/_internal`` can use
+them. They opt in through ``Accumulator._holds_per_lane``, the internal hook
+that lets an op other than ``PackSequences`` hold records in a branch:
 
 - :class:`Combine` is an n:1 op that opts in to holding mode: its accumulator
   holds ``size`` records per lane, and ``process_many`` merges each batch it
   releases into one record.
 - :class:`Hold` passes records on unchanged but holds ``size`` per lane, so
   in a branch the merge still emits later records of other branches first.
-  It can also answer ``holds_per_lane`` differently at plan time and at run
+  It can also answer ``_holds_per_lane`` differently at plan time and at run
   time, which a runner must refuse.
 - :class:`PassOthers` is the single-op reference a holding branch must
   match: it holds the records one branch takes in that branch's op's
@@ -38,7 +40,7 @@ class HoldingCounting(CountingAccumulator[SampleRecord]):
         self._flush_on_exhausted = flush_on_exhausted
 
     @property
-    def holds_per_lane(self) -> bool:
+    def _holds_per_lane(self) -> bool:
         return True
 
     def on_source_exhausted(
@@ -77,7 +79,7 @@ def combine(
 class Combine(BaseOp):
     """Merges every ``size`` records of a lane into one, holding the rest.
 
-    Its accumulator sets ``holds_per_lane``, so it may end a branch.
+    Its accumulator sets ``_holds_per_lane``, so it may end a branch.
 
     Args:
         size: How many records make one.
@@ -127,7 +129,7 @@ class Hold(BaseOp):
 
     Args:
         size: How many records of a lane each batch takes.
-        holds: When its accumulator sets ``holds_per_lane``: ``"always"``,
+        holds: When its accumulator sets ``_holds_per_lane``: ``"always"``,
             or, misbehaving on purpose, only ``"at_plan"``, when built with
             the planner's empty ``ctx``, or only ``"at_run"``.
     """

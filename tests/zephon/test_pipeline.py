@@ -966,7 +966,7 @@ def test_branched_pipeline_refuses_an_op_that_holds_records_only_at_plan_or_run_
 
     with pytest.raises(
         RuntimeError,
-        match=rf"branch op .*: the plan says it {plan}, but .*holds_per_lane the "
+        match=rf"branch op .*: the plan says it {plan}, but .*_holds_per_lane the "
         r"same at plan time",
     ):
         next(iter(pipe))

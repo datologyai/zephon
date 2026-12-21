@@ -1587,7 +1587,7 @@ def test_thread_runner_refuses_a_branch_op_whose_accumulator_disagrees_with_the_
 ) -> None:
     with pytest.raises(
         RuntimeError,
-        match=rf"branch op 'a': the plan says it {plan}, but .*holds_per_lane the "
+        match=rf"branch op 'a': the plan says it {plan}, but .*_holds_per_lane the "
         r"same at plan time",
     ):
         threads(_mode_stage(Hold(2, holds=holds)))

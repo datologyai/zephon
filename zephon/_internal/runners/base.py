@@ -245,7 +245,7 @@ class BaseOperatorState:
         ``ctx``, which branch ops hold records, and plans checkpoints by it.
         A runner calls this once the op has the accumulator it will run with,
         before the op takes any data: an accumulator that answers
-        ``holds_per_lane`` otherwise at run time would hold records the plan
+        ``_holds_per_lane`` otherwise at run time would hold records the plan
         lets a checkpoint drop, or merge records a holding branch keeps
         apart.
 
@@ -268,8 +268,8 @@ class BaseOperatorState:
         raise RuntimeError(
             f"branch op {self.node.name!r}: the plan says it {planned}, but the "
             f"accumulator {type(accumulator).__name__} it built for this run "
-            f"{answer} holds_per_lane. An op's accumulator must answer "
-            "holds_per_lane the same at plan time (ctx={}) and at run time."
+            f"{answer} _holds_per_lane. An op's accumulator must answer "
+            "_holds_per_lane the same at plan time (ctx={}) and at run time."
         )
 
     def reset_buffers(self) -> None:

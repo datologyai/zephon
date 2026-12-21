@@ -340,8 +340,8 @@ class Planner:
                             f"{merge.split.name} cannot run in a branch: {reason}. "
                             "Branches take stateless, record-local ops, and as "
                             "their last op one that holds records per lane "
-                            "(PackSequences, or an op whose accumulator sets "
-                            "holds_per_lane); add this op after the branch() call."
+                            "(PackSequences without a shuffle); add this op "
+                            "after the branch() call."
                         )
             holding[id(merge)] = tuple(b for b in merge.branches if b in held)
         return holding

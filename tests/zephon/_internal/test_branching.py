@@ -171,7 +171,7 @@ class _HoldsPerLane(CountingAccumulator[Any]):
     """Opts in to holding records at the end of a branch."""
 
     @property
-    def holds_per_lane(self) -> bool:
+    def _holds_per_lane(self) -> bool:
         return True
 
 
@@ -196,9 +196,9 @@ def test_only_pack_sequences_without_a_shuffle_opts_in_through_its_accumulator()
     def accumulator(op: BaseOp) -> Accumulator[Any]:
         return op.accumulator(deterministic=True, ctx={})
 
-    assert accumulator(_packer()).holds_per_lane
-    assert not accumulator(_packer(shuffle_strategy="length")).holds_per_lane
-    assert not PassthroughAccumulator().holds_per_lane
+    assert accumulator(_packer())._holds_per_lane
+    assert not accumulator(_packer(shuffle_strategy="length"))._holds_per_lane
+    assert not PassthroughAccumulator()._holds_per_lane
 
 
 _SHUFFLES = (
@@ -250,7 +250,7 @@ _SHUFFLES = (
         ),
         (
             _Op(accumulator=lambda: _HoldingAccumulator(max_batch=4)),
-            "its accumulator _HoldingAccumulator does not set holds_per_lane",
+            "its accumulator _HoldingAccumulator does not set _holds_per_lane",
         ),
         (
             _Op(accumulator=_broken_accumulator),
