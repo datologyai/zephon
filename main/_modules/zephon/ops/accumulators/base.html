@@ -457,6 +457,31 @@
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="kc">False</span>
 
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_holds_per_lane</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Whether its op may hold records as the last op of a ``branch()`` branch.</span>
+
+<span class="sd">        Not public API: this hook may change or move without notice.</span>
+<span class="sd">        ``PackSequences`` without a shuffle is the supported way to hold</span>
+<span class="sd">        records in a branch, and the planner recognises it by type.</span>
+
+<span class="sd">        A branch op runs record by record: its outputs normally descend from</span>
+<span class="sd">        one input each. An op whose accumulator holds records across pushes</span>
+<span class="sd">        and combines them, such as a packer, may still end a branch when this</span>
+<span class="sd">        returns True. Its branch then pushes one record at a time and places</span>
+<span class="sd">        each batch the accumulator releases at the record whose push released</span>
+<span class="sd">        it. Return True only if the accumulator keeps everything it holds per</span>
+<span class="sd">        lane, a mid-stream ``flush(reset=True, lane_id=...)`` emits and fully</span>
+<span class="sd">        resets that lane, and its output does not depend on how many records</span>
+<span class="sd">        each ``push_many()`` call gets. Default False.</span>
+
+<span class="sd">        The answer must not depend on the ``ctx`` the op's ``accumulator()``</span>
+<span class="sd">        gets: the planner asks an accumulator built with ``ctx={}`` and plans</span>
+<span class="sd">        checkpoints by it, and a runner refuses to run a branch op whose</span>
+<span class="sd">        run-time accumulator answers otherwise.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="kc">False</span>
+
 <div class="viewcode-block" id="Accumulator.has_pending_data">
 <a class="viewcode-back" href="../../../../api/operators.html#zephon.ops.Accumulator.has_pending_data">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">has_pending_data</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lane_id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
