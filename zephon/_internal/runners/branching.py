@@ -18,13 +18,17 @@ A branch point runs in three places:
 - The :class:`BranchAggregator` collects each branch's parts, rebuilds every
   group in input order and forwards it to the op after the branches (J).
 
-A branch's last op may hold records across groups, as a packer does: it runs
+One op of a branch may hold records across groups, as a packer does: it runs
 in holding mode. Its pump pushes a slice one record at a time and tags each
 batch that a push releases with its trigger, the index in the group's header
 of the input that record came from, so the merge places the batch's output
-there. A flush or end-of-data sentinel's group takes what the sentinel
+there. Record-local ops may follow it: each one runs every run of records
+that share a trigger on its own and tags what comes back with that trigger,
+so a pack's children, or the tombstones of a dropped pack, go where the pack
+would have. A flush or end-of-data sentinel's group takes what the sentinel
 releases, before the sentinel, and a last close group, after every other,
-takes what each holding op still holds when the stream ends.
+takes what each holding op still holds when the stream ends; both pass
+through the ops after the holding op first.
 
 Only :func:`tag_branches` reads a payload, and it runs in workers. The routing
 edge and the aggregator read metadata alone, so payloads that reach a pump
@@ -125,6 +129,17 @@ class Input(NamedTuple):
     closers: tuple[SampleCursor, ...] = ()
     contributors: tuple[SampleCursor, ...] = ()
 
+    @classmethod
+    def of(cls, record: SampleRecord, branch: str) -> Input:
+        """Describe ``record``, which takes ``branch``, by its metadata alone."""
+        meta = record.meta
+        refs = meta.contributors
+        if not refs:
+            return cls(meta.cursor, branch)
+        closers = tuple(ref.cursor for ref in refs if ref.is_last_child)
+        contributors = tuple(ref.cursor for ref in refs)
+        return cls(meta.cursor, branch, closers, contributors)
+
 
 @dataclass(frozen=True)
 class GroupHeader:
@@ -168,11 +183,15 @@ class Slice:
         entries: The group header's entries, which a holding op's pump finds
             each record's trigger in (:func:`entry_slots`); empty for a
             sentinel group.
+        triggers: For a slice to an op after the holding op, each record's
+            trigger, from the batch of the holding op it came from: ``None``
+            in a sentinel or close group. ``None`` for any other slice.
     """
 
     k: int
     records: list[SampleRecord]
     entries: tuple[Input | SampleRecord, ...] = ()
+    triggers: tuple[int | None, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -190,7 +209,8 @@ class Part:
         count: How many pieces the branch returns for the group.
         records: The piece's records, in order.
         trigger: For a holding branch's piece of a data group, the index in
-            the group header's entries of the input whose push released it;
+            the group header's entries of the input whose push into the
+            holding op released it, or released the batch it came from;
             ``None`` otherwise.
     """
 
@@ -339,13 +359,7 @@ class RoutingEdge:
                 entries.append(record)
                 continue
             branch = self._take_branch(record)
-            refs = record.meta.contributors
-            if refs:
-                closers = tuple(ref.cursor for ref in refs if ref.is_last_child)
-                contributors = tuple(ref.cursor for ref in refs)
-                entries.append(Input(record.meta.cursor, branch, closers, contributors))
-            else:
-                entries.append(Input(record.meta.cursor, branch))
+            entries.append(Input.of(record, branch))
             by_branch.setdefault(branch, []).append(record)
         expected = tuple(name for name in self._branches if name in by_branch)
         frozen = tuple(entries)
@@ -371,11 +385,12 @@ class RoutingEdge:
     def close(self, holding: Collection[str]) -> GroupHeader:
         """Number the close group, after every group :meth:`route` cut.
 
-        Each holding branch's last op deposits there what it still holds
-        when the stream ends, so it goes out last.
+        Each holding op deposits there, through the ops after it in its
+        branch, what it still holds when the stream ends, so it goes out
+        last.
 
         Args:
-            holding: The branches whose last op holds records.
+            holding: The branches with an op that holds records.
         """
         expected = tuple(name for name in self._branches if name in holding)
         return GroupHeader(self._take_k(), (), expected, close=True)
@@ -461,9 +476,48 @@ def _stray_contributor(meta: SampleMeta, entry: Input) -> SampleCursor | None:
 def _not_record_local(where: str, meta: SampleMeta, cursor: SampleCursor) -> str:
     return (
         f"{where}: record {meta.cursor} takes contributor {cursor} from another "
-        "input; branch ops must be record-local, or be their branch's last op "
-        "and hold records (PackSequences without a shuffle)"
+        "input; branch ops must be record-local, apart from one op per branch "
+        "that holds records (PackSequences without a shuffle)"
     )
+
+
+def _match(
+    records: Iterable[SampleRecord],
+    entries: Sequence[Input | SampleRecord],
+    branch: str,
+    where: str,
+    unmatched: str,
+) -> list[int]:
+    """Return, for each record, the index of the entry of ``branch`` it came from.
+
+    Each record must be one of those entries, a child of one, or a tombstone
+    for one's closing contributor, no earlier than the entry the record
+    before it came from, and name no contributor of another entry.
+
+    Raises:
+        RuntimeError: If a record comes from no such entry, with
+            ``unmatched`` after its cursor, or names a stray contributor.
+    """
+    slots: list[int] = []
+    position = 0
+    for record in records:
+        meta = record.meta
+        while position < len(entries):
+            entry = entries[position]
+            if (
+                isinstance(entry, Input)
+                and entry.branch == branch
+                and _belongs(meta, entry)
+            ):
+                break
+            position += 1
+        else:
+            raise RuntimeError(f"{where} got record {meta.cursor}, {unmatched}")
+        stray = _stray_contributor(meta, entry)
+        if stray is not None:
+            raise RuntimeError(_not_record_local(where, meta, stray))
+        slots.append(position)
+    return slots
 
 
 def entry_slots(
@@ -493,31 +547,91 @@ def entry_slots(
             of another input. An op before the holding op is not
             record-local.
     """
-    slots: list[int] = []
-    position = 0
-    for record in records:
-        meta = record.meta
-        while position < len(entries):
-            entry = entries[position]
-            if (
-                isinstance(entry, Input)
-                and entry.branch == branch
-                and _belongs(meta, entry)
-            ):
-                break
-            position += 1
+    return _match(
+        records,
+        entries,
+        branch,
+        where,
+        "which is not one of its branch's inputs, their child or a tombstone "
+        "for one of their closing contributors, in input order; the ops before "
+        "it in its branch must be record-local",
+    )
+
+
+def trigger_runs(
+    records: Sequence[SampleRecord], triggers: Sequence[int | None]
+) -> list[tuple[int | None, list[SampleRecord]]]:
+    """Cut a slice to an op after the holding op into runs of one trigger.
+
+    The op runs each run as a slice of its own, so each batch it returns
+    comes from records of one trigger and goes out at that trigger. Within a
+    group, triggers never decrease, so each trigger makes one run.
+
+    Args:
+        records: The slice's records, in order.
+        triggers: Each record's trigger (:attr:`Slice.triggers`).
+
+    Returns:
+        Each run's trigger and records, in order; none for no records.
+    """
+    runs: list[tuple[int | None, list[SampleRecord]]] = []
+    for record, trigger in zip(records, triggers, strict=True):
+        if runs and runs[-1][0] == trigger:
+            runs[-1][1].append(record)
         else:
-            raise RuntimeError(
-                f"{where} got record {meta.cursor}, which is not one of its "
-                "branch's inputs, their child or a tombstone for one of their "
-                "closing contributors, in input order; the ops before it in "
-                "its branch must be record-local"
-            )
-        stray = _stray_contributor(meta, entry)
-        if stray is not None:
-            raise RuntimeError(_not_record_local(where, meta, stray))
-        slots.append(position)
-    return slots
+            runs.append((trigger, [record]))
+    return runs
+
+
+def batch_inputs(batch: Iterable[object], branch: str) -> tuple[Input, ...]:
+    """Describe the data records of a batch an op after the holding op runs.
+
+    :func:`check_descent` checks the batch's output against them once it is
+    back. They hold cursors only, so a pump can keep them while the batch
+    runs elsewhere. A flush or end-of-data sentinel, which passes through
+    the op, is left out.
+    """
+    return tuple(
+        Input.of(record, branch)
+        for record in batch
+        if isinstance(record, SampleRecord) and not _is_control(record.meta)
+    )
+
+
+def check_descent(
+    outputs: Iterable[SampleRecord],
+    inputs: Sequence[Input],
+    branch: str,
+    where: str,
+) -> None:
+    """Check what an op after the holding op returned for one batch.
+
+    Each output must be one of the batch's inputs, as :func:`batch_inputs`
+    described them, a child of one, or a tombstone for one's closing
+    contributor, in input order, and take no contributor from another input,
+    as the merge checks a record-local branch's outputs. An input there is a
+    pack or a tombstone the holding op released. A flush or end-of-data
+    sentinel passes.
+
+    Raises:
+        RuntimeError: If an output fails that: the op merges inputs, so it
+            is not record-local.
+    """
+    records = (
+        record
+        for record in outputs
+        if isinstance(record, SampleRecord) and not _is_control(record.meta)
+    )
+    _match(
+        records,
+        inputs,
+        branch,
+        where,
+        "which is not one of its inputs, their child or a tombstone for one of "
+        "their closing contributors, in input order; branch ops must be "
+        "record-local, apart from one op per branch that holds records "
+        "(PackSequences without a shuffle)",
+    )
 
 
 class BranchAggregator:
@@ -537,7 +651,8 @@ class BranchAggregator:
     run of its branch's outputs that are it, its children, or tombstones for
     its closing contributors (what a branch op emits when it drops the
     input). A data input of a holding branch takes the pieces it triggered,
-    in the order its push released them. A sentinel group goes out as what
+    in the order its push released them, as the ops after the holding op
+    returned them. A sentinel group goes out as what
     each holding branch released at the sentinel, in branch order, then one
     copy of the sentinel; the close group, last, as what each holding branch
     released at the end.
@@ -592,7 +707,7 @@ class BranchAggregator:
             forward_stop: Sends the one stop, after the last group.
             max_open_groups: How many groups :meth:`wait_for_room` lets be
                 open at once; ``None`` for no limit.
-            holding: Branches whose last op holds records across groups;
+            holding: Branches with an op that holds records across groups;
                 their pieces of a data group carry a trigger.
 
         Raises:

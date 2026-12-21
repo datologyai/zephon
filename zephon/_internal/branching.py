@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from zephon._internal.graph import Node
 
 _BATCHING_ONLY_ACCUMULATORS = (CountingAccumulator, PassthroughAccumulator)
+_BATCH_OUTPUT = "it outputs SampleBatch, and a branch merges single records"
 
 
 @dataclass(frozen=True)
@@ -112,8 +113,10 @@ def record_local_violation(node: "Node[Any]") -> str | None:
     A record-local branch op must give the same output however the runner
     cuts its input into batches, because the runner flushes it after every
     slice: every output descends from one input in input order, its traits
-    do not depend on batch shape or serial state, and its accumulator only
-    sets batch boundaries. Every branch op but the last runs this way.
+    do not depend on batch shape or serial state, its accumulator only sets
+    batch boundaries, and it outputs single records, which the merge places.
+    Every branch op but the one that holds records, if any, runs this way,
+    before or after that one.
     """
     traits = node.op.traits()
     if not traits.preserves_cursor_order:
@@ -131,16 +134,17 @@ def record_local_violation(node: "Node[Any]") -> str | None:
             "across batches; branch ops need a CountingAccumulator or "
             "PassthroughAccumulator"
         )
+    if isinstance(node.op, (Batch, MapBatchTransform)):
+        return _BATCH_OUTPUT
     return None
 
 
 def holds_records(op: BaseOp, accumulator: Accumulator[Any] | None = None) -> bool:
-    """Whether ``op`` asks to hold records across groups at the end of a branch.
+    """Whether ``op`` asks to hold records across groups in a branch.
 
     ``PackSequences`` does, and so does an op whose accumulator sets the
-    internal ``Accumulator._holds_per_lane`` hook. Such an op
-    runs in holding mode when it is the last op of its branch (see
-    :func:`holding_violation`).
+    internal ``Accumulator._holds_per_lane`` hook. Such an op runs in
+    holding mode, one per branch (see :func:`holding_violation`).
 
     Args:
         op: The op.
@@ -158,15 +162,16 @@ def holds_records(op: BaseOp, accumulator: Accumulator[Any] | None = None) -> bo
 
 
 def holding_violation(node: "Node[Any]") -> str | None:
-    """Return why ``node`` cannot hold records as a branch's last op, or ``None``.
+    """Return why ``node`` cannot hold records in a branch, or ``None``.
 
     A holding op keeps its branch's records in its accumulator across groups,
-    and the merge places each batch it releases at the record whose push
-    released it. That matches one op that holds one branch's records and
-    passes the others through only if the accumulator's output does not
-    depend on how many records each push brings, its state is per lane, and
-    it emits records. ``PackSequences`` qualifies without a shuffle; a custom
-    op opts in through its accumulator's internal ``_holds_per_lane`` hook.
+    and the merge places each batch it releases, or what the record-local
+    ops after it make of that batch, at the record whose push released it.
+    That matches one op that holds one branch's records and passes the
+    others through only if the accumulator's output does not depend on how
+    many records each push brings, its state is per lane, and it emits
+    records. ``PackSequences`` qualifies without a shuffle; a custom op opts
+    in through its accumulator's internal ``_holds_per_lane`` hook.
     """
     op = node.op
     if isinstance(op, PackSequences) and op.shuffle_strategy is not None:
@@ -178,7 +183,7 @@ def holding_violation(node: "Node[Any]") -> str | None:
     if isinstance(op, (ShuffleBuffer, EnsureMixture)):
         return f"{type(op).__name__} reorders records across groups"
     if isinstance(op, (Batch, MapBatchTransform)):
-        return "it outputs SampleBatch, and a branch merges single records"
+        return _BATCH_OUTPUT
     if op.traits().requires_serial_state:
         return "it keeps serial state across calls (requires_serial_state=True)"
     if not holds_records(op):

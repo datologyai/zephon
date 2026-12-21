@@ -28,7 +28,7 @@ import cloudpickle
 import pytest
 
 import tests.helpers.holding
-from tests.helpers.holding import Combine, PassOthers
+from tests.helpers.holding import ApplyTo, Children, Combine, PassOthers
 from tests.helpers.tokenizers import write_wordlevel_tokenizer
 from zephon import Pipeline
 
@@ -913,14 +913,74 @@ _HOLDING: dict[str, Callable[[], Any]] = {
 }
 
 
-def _holding_branches(holding: Any) -> Callable[[Pipeline], Pipeline]:
-    """Add branches whose text side tokenizes, then ends in ``holding``."""
+def _is_held(payload: Any) -> bool:
+    """Whether a payload is a pack or a merged record: a holding op made it."""
+    return isinstance(payload, dict) and (
+        "packed_samples" in payload or "combined" in payload
+    )
+
+
+def _mask(payload: Any) -> Any:
+    """Give a pack a loss mask: one flag per row it holds, as a 1:1 map."""
+    return {**payload, "loss_mask": [row["id"] % 2 for row in _inner_rows(payload)]}
+
+
+def _drop_some(payload: Any) -> Any:
+    """Drop a pack whose first row's id is a multiple of four."""
+    return None if _inner_rows(payload)[0]["id"] % 4 == 0 else payload
+
+
+def _mask_if_held(payload: Any) -> Any:
+    return _mask(payload) if _is_held(payload) else payload
+
+
+def _drop_if_held(payload: Any) -> Any:
+    return _drop_some(payload) if _is_held(payload) else payload
+
+
+def _children_then_drop(branch: Branch) -> Branch:
+    return branch.add_op(Children(2)).map_transform(_drop_some)
+
+
+def _children_then_drop_held(pipe: Pipeline) -> Pipeline:
+    return pipe.add_op(ApplyTo(Children(2), _is_held)).map_transform(_drop_if_held)
+
+
+# The ops after the text branch's holding op, by test id: what the branch
+# adds after it, and what the one-op chain adds after PassOthers, which runs
+# them on what the holding op made alone. A loss mask is a 1:1 map; the drop
+# leaves tombstones; Children gives two children per pack.
+_THEN: dict[str, tuple[Callable[[Branch], Branch], Callable[[Pipeline], Pipeline]]] = {
+    "none": (lambda b: b, lambda pipe: pipe),
+    "mask": (
+        lambda b: b.map_transform(_mask),
+        lambda pipe: pipe.map_transform(_mask_if_held),
+    ),
+    "drop": (
+        lambda b: b.map_transform(_drop_some),
+        lambda pipe: pipe.map_transform(_drop_if_held),
+    ),
+    "children": (
+        lambda b: b.add_op(Children(2)),
+        lambda pipe: pipe.add_op(ApplyTo(Children(2), _is_held)),
+    ),
+    "children-drop": (_children_then_drop, _children_then_drop_held),
+}
+
+
+def _holding_branches(
+    holding: Any, then: str = "none"
+) -> Callable[[Pipeline], Pipeline]:
+    """Add branches whose text side tokenizes, holds in ``holding``, then ``then``."""
+    after_holding = _THEN[then][0]
 
     def add(pipe: Pipeline) -> Pipeline:
         return pipe.branch(
             _route,
             {
-                "text": lambda b: b.map_transform(_tokens).add_op(holding),
+                "text": lambda b: after_holding(
+                    b.map_transform(_tokens).add_op(holding)
+                ),
                 "chat": lambda b: b.map_transform(_count_answers),
                 "other": lambda b: b,
             },
@@ -930,16 +990,17 @@ def _holding_branches(holding: Any) -> Callable[[Pipeline], Pipeline]:
     return add
 
 
-def _holding_chain(holding: Any) -> Callable[[Pipeline], Pipeline]:
+def _holding_chain(holding: Any, then: str = "none") -> Callable[[Pipeline], Pipeline]:
     """Add what _holding_branches() must match: one map, then one op that holds.
 
     PassOthers holds the texts in ``holding``'s accumulator and passes every
-    other record through.
+    other record through; the ops ``then`` names run on what it made alone.
     """
+    after_holding = _THEN[then][1]
 
     def add(pipe: Pipeline) -> Pipeline:
-        return pipe.map_transform(_either_tokens).add_op(
-            PassOthers(holding, _has_tokens)
+        return after_holding(
+            pipe.map_transform(_either_tokens).add_op(PassOthers(holding, _has_tokens))
         )
 
     return add
@@ -1008,6 +1069,48 @@ def test_a_branch_that_holds_records_matches_one_op_that_holds_them(
     assert _held(branched) > 10
 
 
+_THEN_OPS = ("mask", "drop", "children")
+
+
+@pytest.mark.parametrize(
+    ("runner", "then"),
+    [
+        *(
+            pytest.param(runner, then, id=f"{then}-{runner}")
+            for then in _THEN_OPS
+            for runner in RUNNERS
+        ),
+        *(
+            pytest.param(
+                "remote", then, id=f"{then}-remote", marks=pytest.mark.requires_ray
+            )
+            for then in _THEN_OPS
+        ),
+    ],
+)
+def test_ops_after_a_branch_s_packer_match_one_chain_that_runs_them_on_packs(
+    runner: str, then: str, tmp_path: Path
+) -> None:
+    # The engine sends a flush through the branches every two chunks, so
+    # packs stop there, and what the ops after the packer make of a pack the
+    # flush releases goes out before it.
+    def build(
+        add: Callable[[Any, str], Callable[[Pipeline], Pipeline]], use: str
+    ) -> Any:
+        pipe = _pipeline(use, tmp_path, prefetch=_PREFETCHES["prefetch"])
+        pipe = add(_packer(), then)(pipe)
+        return _finish(pipe, "map").options(flush_every_k_chunks=2)
+
+    branched, _ = _run(build(_holding_branches, runner))
+    chained, _ = _run(build(_holding_chain, "inline"))
+    plain, _ = _run(build(lambda holding, _: _holding_chain(holding), "inline"))
+
+    assert branched == chained
+    # The ops after the packer changed what it made.
+    assert branched != plain
+    assert _held(branched) > 5
+
+
 # Checkpoints come wherever the lanes have given different numbers of items;
 # the tests compare each lane's records.
 _ANY_WINDOW = pytest.mark.filterwarnings(
@@ -1060,26 +1163,38 @@ def _held_across(items: list[tuple[Any, ...]], lanes: list[int], cut: int) -> bo
 
 
 @pytest.mark.parametrize(
-    ("runner", "holding"),
+    ("runner", "holding", "then"),
     [
         *(
-            pytest.param(runner, holding, id=f"{holding}-{runner}")
+            pytest.param(runner, holding, "none", id=f"{holding}-{runner}")
             for holding in _HOLDING
             for runner in RUNNERS
         ),
         pytest.param(
-            "remote", "pack", id="pack-remote", marks=pytest.mark.requires_ray
+            "remote", "pack", "none", id="pack-remote", marks=pytest.mark.requires_ray
+        ),
+        # Children of each pack, then a drop of some, after the packer.
+        *(
+            pytest.param(runner, "pack", "children-drop", id=f"pack-then-{runner}")
+            for runner in RUNNERS
+        ),
+        pytest.param(
+            "remote",
+            "pack",
+            "children-drop",
+            id="pack-then-remote",
+            marks=pytest.mark.requires_ray,
         ),
     ],
 )
 @pytest.mark.parametrize("fraction", [0.3, 0.6])
 @_ANY_WINDOW
 def test_a_branch_that_holds_records_resumes_mid_pack(
-    runner: str, holding: str, fraction: float, tmp_path: Path
+    runner: str, holding: str, then: str, fraction: float, tmp_path: Path
 ) -> None:
     def build() -> Pipeline:
         pipe = _pipeline(runner, tmp_path, prefetch=_PREFETCHES["prefetch"])
-        pipe = _holding_branches(_HOLDING[holding]())(pipe)
+        pipe = _holding_branches(_HOLDING[holding](), then)(pipe)
         return _finish(pipe, "map").options(flush_every_k_chunks=2)
 
     baseline, lanes, checkpoints = _run_with_lanes(build())
@@ -1097,17 +1212,19 @@ def test_a_branch_that_holds_records_resumes_mid_pack(
     assert _identities(resumed) == baseline[cut:]
 
 
+@pytest.mark.parametrize("then", ["none", "children-drop"])
 @pytest.mark.parametrize("runner", RUNNERS)
 @_ANY_WINDOW
 def test_a_branch_that_holds_records_continues_on_more_ranks(
-    runner: str, tmp_path: Path
+    runner: str, then: str, tmp_path: Path
 ) -> None:
     # Combine claims to keep cursor order, yet it gives a chat out after a
     # text it still holds from an earlier chunk. The checkpoint falls there,
-    # and the run continues on two ranks instead of one.
+    # and the run continues on two ranks instead of one. With "children-drop",
+    # each merged record splits in two after Combine, and some are dropped.
     def build(*, use_runner: str = runner, **options: Any) -> Pipeline:
         pipe = _pipeline(use_runner, tmp_path, lanes=4)
-        pipe = _holding_branches(Combine(3, keeps_order=True))(pipe)
+        pipe = _holding_branches(Combine(3, keeps_order=True), then)(pipe)
         return _finish(pipe, "map").options(flush_every_k_chunks=2, **options)
 
     def by_lane(items: Iterable[tuple[Any, ...]], lanes: Iterable[int]) -> Any:
@@ -1145,10 +1262,11 @@ def test_a_branch_that_holds_records_continues_on_more_ranks(
     assert by_lane(got, got_lanes) == by_lane(expected, expected_lanes)
 
 
+@pytest.mark.parametrize("then", ["none", "children-drop"])
 @pytest.mark.parametrize("runner", RUNNERS)
 @pytest.mark.parametrize("lanes", [1, 2])
 def test_a_branch_that_holds_records_lets_them_go_when_a_source_runs_out(
-    runner: str, lanes: int
+    runner: str, lanes: int, then: str
 ) -> None:
     short, long = _rows(0, 16), _rows(1000, 64)
 
@@ -1166,7 +1284,8 @@ def test_a_branch_that_holds_records_lets_them_go_when_a_source_runs_out(
             shuffle_shards=False,
             seed=0,
         )
-        pipe = add(Combine(3, flush_on_exhausted=True))(
+        # What Combine lets go goes through the ops after it first.
+        pipe = add(Combine(3, flush_on_exhausted=True), then)(
             Pipeline(work).fetch(max_batch=4)
         )
         return _options(pipe, use, lanes, (4, 16)).options(flush_every_k_chunks=4)
@@ -1174,16 +1293,30 @@ def test_a_branch_that_holds_records_lets_them_go_when_a_source_runs_out(
     branched = _identities(build(_holding_branches, runner))
 
     assert branched == _identities(build(_holding_chain, "inline"))
-    assert _row_ids(branched) == _kept_ids(short + long)
+    if then == "none":
+        assert _row_ids(branched) == _kept_ids(short + long)
 
 
+def _last_children(identities: Iterable[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """The items, leaving out each Children op's first child of a pack."""
+    kept = (
+        tuple((key, payload) for key, payload in identity if payload.get("part") != 0)
+        for identity in identities
+    )
+    return [identity for identity in kept if identity]
+
+
+@pytest.mark.parametrize("then", ["none", "mask", "children"])
 @pytest.mark.parametrize("runner", WITH_RAY)
 @pytest.mark.parametrize("holding", list(_HOLDING))
 def test_a_branch_that_holds_records_without_determinism_keeps_every_row_once(
-    runner: str, holding: str, tmp_path: Path
+    runner: str, holding: str, then: str, tmp_path: Path
 ) -> None:
     pipe = _pipeline(runner, tmp_path, lanes=4, prefetch=(4, 16))
-    pipe = _holding_branches(_HOLDING[holding]())(pipe)
+    pipe = _holding_branches(_HOLDING[holding](), then)(pipe)
     pipe.options(deterministic=False, flush_every_k_chunks=2)
+    identities = _identities(pipe)
 
-    assert _row_ids(_identities(pipe)) == _kept_ids(_prepared_rows())
+    assert _row_ids(_last_children(identities)) == _kept_ids(_prepared_rows())
+    if then == "children":
+        assert len(_last_children(identities)) < len(identities)

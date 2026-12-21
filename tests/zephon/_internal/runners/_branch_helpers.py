@@ -12,7 +12,15 @@ from typing import Any, Literal
 import pytest
 
 from tests.helpers.branching import branch_point
-from tests.helpers.holding import Combine, Hold, HoldingCounting, PassOthers, combine
+from tests.helpers.holding import (
+    ApplyTo,
+    Children,
+    Combine,
+    Hold,
+    HoldingCounting,
+    PassOthers,
+    combine,
+)
 from zephon._internal.branching import holds_records
 from zephon._internal.engine import Engine
 from zephon._internal.graph import Graph, Merge, Node, Stage
@@ -144,14 +152,18 @@ class _Nothing(BaseOp):
 def planned_holding(merge: Merge) -> dict[str, tuple[str, ...]]:
     """``Stage.holding`` for a hand-built stage that runs ``merge``.
 
-    As the planner does, it names the branches whose last op holds records
-    (``holds_records``), in the router's order; empty when none does.
+    As the planner does, it names the branches with an op that holds
+    records (``holds_records``), in the router's order; empty when none does.
     """
-    held = tuple(
-        branch
-        for branch, tail in merge.branches.items()
-        if isinstance(tail, Node) and holds_records(tail.op)
-    )
+
+    def holds(tail: Any) -> bool:
+        while isinstance(tail, Node):
+            if holds_records(tail.op):
+                return True
+            tail = tail.inputs[0]
+        return False
+
+    held = tuple(branch for branch, tail in merge.branches.items() if holds(tail))
     return {merge.name: held} if held else {}
 
 
@@ -472,6 +484,25 @@ def _closed(records: Iterable[SampleRecord]) -> list[str]:
     return sorted(closed)
 
 
+def _closers(records: Iterable[SampleRecord]) -> list[str]:
+    """Each contributor ``records`` close for good, and each sentinel, sorted.
+
+    Unlike _closed(), it leaves out contributors a record names without
+    closing them. Without determinism, a holding op may pack records
+    differently, so an op after it that drops some packs may drop others,
+    and a dropped pack leaves tombstones only for what it closed.
+    """
+    closed: list[str] = []
+    for record in records:
+        meta = record.meta
+        if meta.is_sentinel and not meta.tombstone:
+            closed.extend(_names([record]))
+        else:
+            refs = meta.contribution_refs()
+            closed.extend(_at(ref.cursor) for ref in refs if ref.is_last_child)
+    return sorted(closed)
+
+
 def _is_a(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get("kind") == "a"
 
@@ -509,17 +540,23 @@ _U_DROPS = 5
 _A_DROPS = 9
 
 
-def _held_chain_stage(holding: BaseOp, *, parallelism: int | None = None) -> Stage:
-    """U, then branch a ends in ``holding`` and branch b marks its records.
+def _held_chain_stage(
+    holding: BaseOp,
+    *,
+    after: Sequence[BaseOp] = (),
+    parallelism: int | None = None,
+) -> Stage:
+    """U, then branch a holds its records in ``holding`` and b marks its own.
 
     U passes each microbatch whole but drops record _U_DROPS. Branch a marks
     its records "a", dropping record _A_DROPS, splits each into two children,
-    and holds them in ``holding``. Branch b marks its records "b", slowly for
-    the first. _held_reference_stage() is what it must match.
+    holds them in ``holding``, then runs what that releases through the ops
+    ``after``. Branch b marks its records "b", slowly for the first.
+    _held_reference_stage() is what it must match.
     """
     return _branched_stage(
         {
-            "a": [_mark("a", drop=_A_DROPS, max_batch=2), _Twice(), holding],
+            "a": [_mark("a", drop=_A_DROPS, max_batch=2), _Twice(), holding, *after],
             "b": _mark("b", max_batch=1, slow_first=True),
         },
         u=_Same(drop=_U_DROPS),
@@ -527,18 +564,53 @@ def _held_chain_stage(holding: BaseOp, *, parallelism: int | None = None) -> Sta
     )
 
 
-def _held_reference_stage(holding: BaseOp) -> Stage:
-    """The ops of _held_chain_stage() in one chain, with ``holding`` last.
+def _held_reference_stage(holding: BaseOp, *, after: Sequence[BaseOp] = ()) -> Stage:
+    """The ops of _held_chain_stage() in one chain.
 
     PassOthers holds a's records in ``holding``'s accumulator and passes every
-    other record through, so this gives what a branch that holds must give.
+    other record through, and ApplyTo runs each op ``after`` on what
+    ``holding`` made alone, so this gives what a branch that holds must give.
     """
     graph = Graph()
     node = graph.add("u", _Same(drop=_U_DROPS))
     node = graph.add("kind", _by_kind(drop=_A_DROPS), node)
     node = graph.add("twice", _TwiceIfA(), node)
-    graph.add("holding", PassOthers(holding, _is_a), node)
+    node = graph.add("holding", PassOthers(holding, _is_a), node)
+    for index, op in enumerate(after):
+        node = graph.add(f"after{index}", ApplyTo(op, _made_by_holding), node)
     return Stage(name="s", nodes=graph.nodes, placement="auto", break_reason="start")
+
+
+def _held_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """The records a pack or a combined record holds, or the record alone."""
+    return payload.get("packed_samples") or payload.get("combined") or [payload]
+
+
+def _made_by_holding(payload: Any) -> bool:
+    """Whether a payload is a pack or a combined record: a holding op made it."""
+    return isinstance(payload, dict) and (
+        "packed_samples" in payload or "combined" in payload
+    )
+
+
+def _label_held(payload: dict[str, Any]) -> dict[str, Any]:
+    """Label what a holding op made with the ids it holds: a 1:1 map."""
+    return {**payload, "label": [row["id"] for row in _held_rows(payload)]}
+
+
+def _drop_held(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Drop what a holding op made when its first id is a multiple of three."""
+    return None if _held_rows(payload)[0]["id"] % 3 == 0 else payload
+
+
+# The ops that follow a holding op in the tests, by test id: a 1:1 map, a map
+# that drops some packs, a 1:n op, and a 1:n op then the drop.
+_AFTER_OPS: dict[str, Callable[[], list[BaseOp]]] = {
+    "map": lambda: [MapTransform(_label_held, max_batch=2)],
+    "drop": lambda: [MapTransform(_drop_held, max_batch=2)],
+    "children": lambda: [Children(2)],
+    "children-drop": lambda: [Children(2), MapTransform(_drop_held, max_batch=2)],
+}
 
 
 def _held_chain_inputs() -> list[list[SampleRecord]]:
@@ -588,9 +660,14 @@ class _Merged(BaseOp):
         return [combine(elems)]
 
 
-def _merged_stage() -> Stage:
-    """U passes each microbatch whole, and branch a merges every two records."""
-    return _branched_stage({"a": _Merged(), "b": None}, u=_Same())
+def _merged_stage(*, after_holding: bool = False) -> Stage:
+    """U passes each microbatch whole, and branch a merges every two records.
+
+    With ``after_holding``, the merging op follows one that holds two records
+    of a lane, then lets them go together, triggered by the second.
+    """
+    a: BaseOp | list[BaseOp] = [Hold(2), _Merged()] if after_holding else _Merged()
+    return _branched_stage({"a": a, "b": None}, u=_Same())
 
 
 class _HoldsOnce(Hold):
@@ -654,23 +731,24 @@ def _slow_b(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _window_stages(algorithm: Literal["first_fit", "wrap"]) -> tuple[Stage, Stage]:
+def _window_stages(
+    algorithm: Literal["first_fit", "wrap"], *, children: bool = False
+) -> tuple[Stage, Stage]:
     """U alone in a stage, then branch a, which packs, and b, which is slow.
 
     U passes microbatches whole. Without determinism, a runner lets a
     sentinel overtake batches still running, so U, which would let a flush
     overtake records, runs in a stage of its own. The branch point then
-    routes its microbatches in order, each as one group.
+    routes its microbatches in order, each as one group. With ``children``,
+    branch a splits each pack into two after the packer.
     """
     graph = Graph()
     upstream = graph.add("u", _Same())
+    a: list[BaseOp] = [MapTransform(_tokens_only), _packer(algorithm)]
+    if children:
+        a.append(Children(2))
     split, merge = branch_point(
-        graph,
-        upstream,
-        {
-            "a": [MapTransform(_tokens_only), _packer(algorithm)],
-            "b": MapTransform(_slow_b, max_batch=1),
-        },
+        graph, upstream, {"a": a, "b": MapTransform(_slow_b, max_batch=1)}
     )
     first = Stage("u", [upstream], "auto", "start", routes=[split])
     second = Stage(
@@ -715,13 +793,24 @@ _WINDOW_NAMES = {
 
 
 def _assert_window_names(
-    names: list[str], algorithm: str, *, deterministic: bool = True
+    names: list[str],
+    algorithm: str,
+    *,
+    deterministic: bool = True,
+    children: bool = False,
 ) -> None:
     """Check what _window_stages() gave for _window_inputs() by its _names().
 
     Without determinism, the records before the flush may come in any order.
+    With ``children``, each pack is two children, named as the pack.
     """
-    before, flushed, after = _WINDOW_NAMES[algorithm]
+
+    def split(names: list[str]) -> list[str]:
+        if not children:
+            return names
+        return [n for name in names for n in [name] * (2 if name[0] == "P" else 1)]
+
+    before, flushed, after = (split(part) for part in _WINDOW_NAMES[algorithm])
     head, tail = names[: len(before)], names[len(before) :]
     if not deterministic:
         head, before = sorted(head), sorted(before)

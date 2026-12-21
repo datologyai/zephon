@@ -9,9 +9,10 @@ one step: the routing edge cuts the output of the op before the branches (U)
 into groups, each slice runs through its branch's ops, and the
 ``BranchAggregator`` rebuilds every group in input order for the op after the
 merge (J). When U runs in this stage, it tags each record with its branch
-right after ``process_many``. A branch whose last op holds records pushes
-each slice into it one record at a time, and that op's last flush goes into a
-close group when the stream ends.
+right after ``process_many``. A branch with an op that holds records pushes
+each slice into it one record at a time, runs what it releases through the
+ops after it, one run of a trigger at a time, and sends that op's last flush,
+through the same ops, into a close group when the stream ends.
 """
 
 import threading
@@ -33,8 +34,11 @@ from zephon._internal.runners.branching import (
     Input,
     Part,
     RoutingEdge,
+    batch_inputs,
+    check_descent,
     entry_slots,
     tag_branches,
+    trigger_runs,
 )
 from zephon._internal.stream import (
     Microbatch,
@@ -293,15 +297,18 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         previous op's whole output for the group, and is flushed through
         each, so a group never waits for a later one. The planner admits only
         branch ops whose output does not depend on how their input is cut
-        into batches, except a branch's last op that holds records: the slice
+        into batches, except one op per branch that holds records: the slice
         goes into it one record at a time, and each batch it releases goes
-        out at the record whose push released it.
+        out at the record whose push released it. Each op after it runs
+        every run of one trigger on its own, so what it returns goes out
+        there too.
 
         Args:
             point: The branch point.
             inputs: U's output.
             close: Whether the stream ends after ``inputs``: each holding op
-                then deposits its last flush into the close group.
+                then deposits its last flush, through the ops after it, into
+                the close group.
         """
         aggregator = point.aggregator
         try:
@@ -313,79 +320,131 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
                     aggregator.put(part)
                 for branch, piece in group.slices.items():
                     chain = point.chains[branch]
-                    holds = branch in point.holding
+                    holder = point.holders.get(branch)
                     current: Sequence[RunnerStreamIn] = piece.records
-                    for state in chain[:-1] if holds else chain:
+                    for state in chain if holder is None else chain[:holder]:
                         current = self._run_batches(state, state.enqueue_slice(current))
-                    if not holds:
+                    if holder is None:
                         outputs = cast(list[SampleRecord], current)
                         aggregator.put(Part(k, branch, 0, 1, outputs))
                         continue
                     held = cast(list[SampleRecord], current)
-                    for part in self._run_held(point, branch, k, held, piece.entries):
+                    ready, triggers = self._held_batches(
+                        point, branch, held, piece.entries
+                    )
+                    for part in self._held_parts(point, branch, k, ready, triggers):
                         aggregator.put(part)
             if close and point.holding:
                 header = point.edge.close(point.holding)
                 aggregator.register(header)
                 for branch in point.holding:
-                    state = point.chains[branch][-1]
+                    state = point.chains[branch][point.holders[branch]]
                     ready = state.enqueue([], force=True)
-                    for part in self._parts(state, branch, header.k, ready, None):
+                    nothing: list[int | None] = [None] * len(ready)
+                    for part in self._held_parts(
+                        point, branch, header.k, ready, nothing
+                    ):
                         aggregator.put(part)
         except BaseException:
             aggregator.abort()
             raise
         return cast(Microbatch, point.take_rebuilt())
 
-    def _run_held(
+    @staticmethod
+    def _where(point: _BranchPoint, branch: str, state: _InlineOperatorState) -> str:
+        """Name ``state``'s op and its branch for errors."""
+        return f"{state.node.name!r} in branch {branch!r} of {point.split.name}"
+
+    def _held_batches(
         self,
         point: _BranchPoint,
         branch: str,
-        k: int,
         records: list[SampleRecord],
         entries: tuple[Input | SampleRecord, ...],
-    ) -> list[Part]:
-        """Push a holding op's slice one record at a time and run what it releases.
+    ) -> tuple[list[tuple[list[RunnerStreamIn], int]], list[int | None]]:
+        """Push a holding op's slice one record at a time.
 
-        Each batch a push releases is one piece of group ``k``, triggered by
-        the header entry the pushed record came from. A sentinel group's
-        slice, which has no entries, goes in whole.
+        Each batch a push releases is triggered by the header entry the
+        pushed record came from. A sentinel group's slice, which has no
+        entries, goes in whole.
+
+        Returns:
+            The batches the slice released, and each one's trigger.
         """
-        state = point.chains[branch][-1]
+        state = point.chains[branch][point.holders[branch]]
         if not entries:
-            return self._parts(state, branch, k, state.enqueue(records), None)
-        where = f"{state.node.name!r} in branch {branch!r} of {point.split.name}"
+            ready = state.enqueue(records)
+            return ready, [None] * len(ready)
+        where = self._where(point, branch, state)
         released: list[tuple[list[RunnerStreamIn], int]] = []
-        triggers: list[int] = []
+        triggers: list[int | None] = []
         slots = entry_slots(records, entries, branch, where)
         for record, slot in zip(records, slots, strict=True):
             ready = state.enqueue([record])
             released.extend(ready)
             triggers.extend([slot] * len(ready))
-        return self._parts(state, branch, k, released, triggers)
+        return released, triggers
 
-    def _parts(
+    def _held_parts(
         self,
-        state: _InlineOperatorState,
+        point: _BranchPoint,
         branch: str,
         k: int,
         ready: list[tuple[list[RunnerStreamIn], int]],
-        triggers: list[int] | None,
+        triggers: list[int | None],
     ) -> list[Part]:
-        """Run each ready batch as one piece of group ``k``; none is one empty."""
-        if not ready:
+        """Run what a holding op released, then the ops after it, as group ``k``.
+
+        Each record keeps the trigger of the batch the holding op released it
+        in, through every op after that one, and each run of one trigger is
+        one piece. No record makes one empty piece.
+        """
+        chain = point.chains[branch]
+        holder = point.holders[branch]
+        state = chain[holder]
+        records: list[SampleRecord] = []
+        tags: list[int | None] = []
+        for batch, trigger in zip(ready, triggers, strict=True):
+            outputs = cast(list[SampleRecord], self._run_batches(state, [batch]))
+            records.extend(outputs)
+            tags.extend([trigger] * len(outputs))
+        for after in chain[holder + 1 :]:
+            records, tags = self._run_triggered(point, branch, after, records, tags)
+        runs = trigger_runs(records, tags)
+        if not runs:
             return [Part(k, branch, 0, 1, [])]
         return [
-            Part(
-                k,
-                branch,
-                index,
-                len(ready),
-                cast(list[SampleRecord], self._run_batches(state, [batch])),
-                None if triggers is None else triggers[index],
-            )
-            for index, batch in enumerate(ready)
+            Part(k, branch, index, len(runs), run, trigger)
+            for index, (trigger, run) in enumerate(runs)
         ]
+
+    def _run_triggered(
+        self,
+        point: _BranchPoint,
+        branch: str,
+        state: _InlineOperatorState,
+        records: list[SampleRecord],
+        triggers: list[int | None],
+    ) -> tuple[list[SampleRecord], list[int | None]]:
+        """Run an op after the holding op on each run of one trigger.
+
+        Each run is flushed as a slice of its own, and each batch's output
+        must descend from its inputs (:func:`check_descent`).
+
+        Returns:
+            The op's output, and each record's trigger.
+        """
+        where = self._where(point, branch, state)
+        outputs: list[SampleRecord] = []
+        tags: list[int | None] = []
+        for trigger, run in trigger_runs(records, triggers):
+            for batch in state.enqueue_slice(run):
+                inputs = batch_inputs(batch[0], branch)
+                returned = cast(list[SampleRecord], self._run_batches(state, [batch]))
+                check_descent(returned, inputs, branch, where)
+                outputs.extend(returned)
+                tags.extend([trigger] * len(returned))
+        return outputs, tags
 
     def _cancel_upstream(self, upstream_iter: Iterator[RunnerStageIn] | None) -> None:
         if upstream_iter is None:

@@ -13,12 +13,15 @@ op; the branch's last op deposits each batch's result as one part. Whichever
 pump completes a group forwards it to the op after the merge (J), or out of
 the stage.
 
-A branch's last op may hold records across groups (holding mode, as a packer
+One op of a branch may hold records across groups (holding mode, as a packer
 does). Its pump pushes each slice one record at a time and numbers what each
 push releases as a piece of the slice's group, tagged with its trigger; a
-slice that releases nothing is one empty piece at once. When U's side stops,
-it opens a close group, and each holding op deposits there what it still
-holds.
+slice that releases nothing is one empty piece at once. An op after it takes
+the group's pieces as one slice that carries each record's trigger, runs each
+run of one trigger as a slice of its own, and tags each batch with its run's
+trigger. When U's side stops, it opens a close group, and each holding op
+deposits there, through the ops after it, what it still holds; each op sends
+its stop on only after the close group's pieces.
 """
 
 import queue
@@ -32,6 +35,7 @@ from typing import (
     Generic,
     Iterable,
     Iterator,
+    NamedTuple,
     Protocol,
     Sequence,
     TypeVar,
@@ -52,7 +56,10 @@ from zephon._internal.runners.branching import (
     Part,
     RoutingEdge,
     Slice,
+    batch_inputs,
+    check_descent,
     entry_slots,
+    trigger_runs,
 )
 from zephon._internal.runners.pump_timer import PumpTimer
 from zephon._internal.stream import (
@@ -286,14 +293,19 @@ class _BranchLink(Generic[S]):
         next: The op after it in its branch, which takes its output for each
             group as one slice; None for the branch's last op, whose results
             go to the aggregator as parts.
-        holds: Whether the op is its branch's last op and holds records
-            across groups.
+        holds: Whether the op holds records across groups (holding mode).
+        ordered: Whether a holding op comes after it in its branch, so it
+            sends groups on in the order it took them.
+        triggered: Whether it comes after its branch's holding op, so its
+            slices carry each record's trigger.
     """
 
     point: "_BranchPoint[S]"
     branch: str
     next: S | None
     holds: bool = False
+    ordered: bool = False
+    triggered: bool = False
 
     def where(self, state: S) -> str:
         """Name ``state``'s op and its branch for errors."""
@@ -302,21 +314,52 @@ class _BranchLink(Generic[S]):
         )
 
 
+class _Piece(NamedTuple):
+    """Which piece of which group a batch a branch op runs is.
+
+    Attributes:
+        k: The group.
+        index: Which piece of the group's output the batch's result is.
+        count: How many pieces the op returns for the group.
+        trigger: The piece's trigger: the header entry whose push into the
+            holding op released it or what it came from; ``None`` for an
+            op before the holding op, in a record-local branch, and in a
+            sentinel or close group.
+        inputs: For an op after the holding op, the batch's data records,
+            which its result is checked against (:func:`check_descent`).
+    """
+
+    k: int
+    index: int
+    count: int
+    trigger: int | None = None
+    inputs: tuple[Input, ...] | None = None
+
+
 class _Gathering:
     """The pieces of one group's output a branch op has returned so far.
 
     Attributes:
         count: How many pieces the op cut the group's slice into.
         entries: The group header's entries, which go on with the slice.
-        pieces: The pieces back so far, by index.
+        triggered: Whether the slice it makes carries each record's trigger:
+            the op is its branch's holding op or comes after it.
+        pieces: The pieces back so far, by index, each with its trigger.
     """
 
-    __slots__ = ("count", "entries", "pieces")
+    __slots__ = ("count", "entries", "pieces", "triggered")
 
-    def __init__(self, count: int, entries: tuple[Input | SampleRecord, ...]) -> None:
+    def __init__(
+        self,
+        count: int,
+        entries: tuple[Input | SampleRecord, ...],
+        *,
+        triggered: bool = False,
+    ) -> None:
         self.count = count
         self.entries = entries
-        self.pieces: dict[int, list[SampleRecord]] = {}
+        self.triggered = triggered
+        self.pieces: dict[int, tuple[list[SampleRecord], int | None]] = {}
 
     def complete(self) -> bool:
         return len(self.pieces) == self.count
@@ -337,11 +380,12 @@ class _BranchPoint(BranchStep[S], Generic[S]):
     group whole, as the first op does, and the group's k travels with it.
     The branch's last op deposits its pieces into the aggregator.
 
-    A branch whose last op holds records needs its ops to take groups in k
-    order, so its flushes fall where they did. The routing edge sends slices
-    in k order; an op before the holding op sends on each group's slice in
-    the order it took them, even when a later group's pieces come back
-    first.
+    A branch with an op that holds records needs the ops up to that one to
+    take groups in k order, so its flushes fall where they did. The routing
+    edge sends slices in k order; an op before the holding op sends on each
+    group's slice in the order it took them, even when a later group's
+    pieces come back first. The holding op, and each op after it, sends on a
+    slice that carries each record's trigger, from the piece it was in.
 
     U's side waits before it opens a group while :meth:`window` groups are
     open, so a slow branch holds U back instead of letting the rest of the
@@ -362,20 +406,25 @@ class _BranchPoint(BranchStep[S], Generic[S]):
             branch: chain[0] for branch, chain in chains.items() if chain
         }
         # Each branch op's index to where its output goes.
-        self.links: dict[int, _BranchLink[S]] = {
-            state.op_index: _BranchLink(
-                self, branch, after, after is None and branch in self.holding
-            )
-            for branch, chain in chains.items()
-            for state, after in zip(chain, [*chain[1:], None])
-        }
+        self.links: dict[int, _BranchLink[S]] = {}
+        for branch, chain in chains.items():
+            holder = self.holders.get(branch)
+            for position, (state, after) in enumerate(zip(chain, [*chain[1:], None])):
+                self.links[state.op_index] = _BranchLink(
+                    self,
+                    branch,
+                    after,
+                    holds=position == holder,
+                    ordered=holder is not None and position < holder,
+                    triggered=holder is not None and position > holder,
+                )
         # The op after the merge, or None when the merge ends the stage.
         self.target: S | None = None
         self.edge = RoutingEdge.for_merge(merge)
-        # A branch op's index to the group, piece, piece count and trigger
-        # of each batch it runs, by the batch's seq. Only that op's pump
-        # reads and writes its table.
-        self.parts: dict[int, dict[int, tuple[int, int, int, int | None]]] = {}
+        # A branch op's index to the group, piece, piece count, trigger and
+        # guard inputs of each batch it runs, by the batch's seq. Only that
+        # op's pump reads and writes its table.
+        self.parts: dict[int, dict[int, _Piece]] = {}
         # An op that another op follows: its index to the pieces it has
         # returned of each group still missing some, by k, in the order it
         # took the groups. Only its pump reads and writes its table.
@@ -415,16 +464,31 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         )
         return max(1, held)
 
-    def expect(self, op_index: int, piece: Slice, count: int) -> None:
-        """Note that an op that another op follows cut ``piece`` into ``count``.
+    def expect(
+        self,
+        op_index: int,
+        k: int,
+        count: int,
+        entries: tuple[Input | SampleRecord, ...] = (),
+    ) -> None:
+        """Note that an op that another op follows cut group ``k`` into ``count``.
 
-        Its pump calls this when it takes the slice, so :meth:`gather` knows
-        the order the op took its groups in.
+        Its pump calls this when it takes the group's slice, or, for a
+        holding op, when it flushes into the close group, so :meth:`gather`
+        knows the order the op took its groups in.
         """
-        self.gathering[op_index][piece.k] = _Gathering(count, piece.entries)
+        link = self.links[op_index]
+        self.gathering[op_index][k] = _Gathering(
+            count, entries, triggered=link.holds or link.triggered
+        )
 
     def gather(
-        self, op_index: int, k: int, index: int, records: list[SampleRecord]
+        self,
+        op_index: int,
+        k: int,
+        index: int,
+        records: list[SampleRecord],
+        trigger: int | None = None,
     ) -> list[Slice]:
         """Keep piece ``index`` of an op's output for group ``k``.
 
@@ -433,6 +497,8 @@ class _BranchPoint(BranchStep[S], Generic[S]):
             k: The group the piece belongs to; :meth:`expect` noted it.
             index: Which piece of the group's output it is.
             records: The piece's records, in input order.
+            trigger: The piece's trigger, for the holding op or an op after
+                it.
 
         Returns:
             The slices that may go to the next op now: each one a group whose
@@ -441,8 +507,8 @@ class _BranchPoint(BranchStep[S], Generic[S]):
         """
         groups = self.gathering[op_index]
         gathering = groups[k]
-        gathering.pieces[index] = records
-        if self.links[op_index].branch not in self.holding:
+        gathering.pieces[index] = (records, trigger)
+        if not self.links[op_index].ordered:
             if not gathering.complete():
                 return []
             del groups[k]
@@ -459,10 +525,16 @@ class _BranchPoint(BranchStep[S], Generic[S]):
 
     @staticmethod
     def _slice(k: int, gathering: _Gathering) -> Slice:
-        """Join a gathered group's pieces, in piece order, into one slice."""
-        pieces = gathering.pieces
-        records = [r for i in range(gathering.count) for r in pieces[i]]
-        return Slice(k, records, gathering.entries)
+        """Join a gathered group's pieces, in piece order, into one slice.
+
+        After the holding op, each record keeps its piece's trigger.
+        """
+        pieces = [gathering.pieces[index] for index in range(gathering.count)]
+        records = [record for piece, _ in pieces for record in piece]
+        if not gathering.triggered:
+            return Slice(k, records, gathering.entries)
+        triggers = tuple(trigger for piece, trigger in pieces for _ in piece)
+        return Slice(k, records, gathering.entries, triggers)
 
     def tables(self, op_index: int) -> list[dict[int, Any]]:
         """The current run's tables that branch op ``op_index``'s pump keeps.
@@ -922,46 +994,88 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         The slice is flushed, so a group never waits for a later one, and the
         batches get the next seqs. A slice that gives no batch, such as a
         source-exhaustion notice the op already heard, is one empty piece. A
-        holding op is not flushed: see :meth:`_take_held_slice`.
+        holding op is not flushed (:meth:`_held_batches`), and an op after
+        it runs each run of one trigger on its own
+        (:meth:`_triggered_batches`).
         """
         link = self._branch_of[state.op_index]
+        inputs: list[tuple[Input, ...]] | None = None
         if link.holds:
-            return self._take_held_slice(state, link, piece, context)
-        ready = state.enqueue_slice(piece.records)
+            ready, triggers = self._held_batches(state, link, piece)
+        elif link.triggered:
+            ready, triggers, inputs = self._triggered_batches(state, link, piece)
+        else:
+            ready = state.enqueue_slice(piece.records)
+            triggers = [None] * len(ready)
         if link.next is not None:
-            link.point.expect(state.op_index, piece, max(1, len(ready)))
+            link.point.expect(
+                state.op_index, piece.k, max(1, len(ready)), piece.entries
+            )
         return self._number_pieces(
-            link, state, piece.k, ready, [None] * len(ready), context
+            link, state, piece.k, ready, triggers, context, inputs
         )
 
-    def _take_held_slice(
-        self,
-        state: S,
-        link: _BranchLink[S],
-        piece: Slice,
-        context: ConcurrentRunContext,
-    ) -> list[tuple[list[RunnerStreamIn], int]]:
+    @staticmethod
+    def _held_batches(
+        state: S, link: _BranchLink[S], piece: Slice
+    ) -> tuple[list[tuple[list[RunnerStreamIn], int]], list[int | None]]:
         """Push a holding op's slice one record at a time, without a flush.
 
         Whatever a push releases is tagged with its trigger: the header entry
         the pushed record came from. A sentinel group's slice goes in whole,
         so the flush or the source-exhaustion hook releases what the op holds
         for the sentinel's lane, and that goes out before the sentinel.
+
+        Returns:
+            The batches the slice released, and each one's trigger.
         """
         records = piece.records
-        ready: list[tuple[list[RunnerStreamIn], int]] = []
-        triggers: list[int | None] = []
         if not piece.entries:
             ready = state.enqueue(records)
-            triggers = [None] * len(ready)
-        else:
-            where = link.where(state)
-            slots = entry_slots(records, piece.entries, link.branch, where)
-            for record, slot in zip(records, slots, strict=True):
-                released = state.enqueue([record])
-                ready.extend(released)
-                triggers.extend([slot] * len(released))
-        return self._number_pieces(link, state, piece.k, ready, triggers, context)
+            return ready, [None] * len(ready)
+        ready = []
+        triggers: list[int | None] = []
+        where = link.where(state)
+        slots = entry_slots(records, piece.entries, link.branch, where)
+        for record, slot in zip(records, slots, strict=True):
+            released = state.enqueue([record])
+            ready.extend(released)
+            triggers.extend([slot] * len(released))
+        return ready, triggers
+
+    @staticmethod
+    def _triggered_batches(
+        state: S, link: _BranchLink[S], piece: Slice
+    ) -> tuple[
+        list[tuple[list[RunnerStreamIn], int]],
+        list[int | None],
+        list[tuple[Input, ...]],
+    ]:
+        """Cut a slice to an op after the holding op, one run of a trigger at a time.
+
+        Each run of records that share a trigger is flushed as a slice of its
+        own, so every batch holds records of one trigger, and its output goes
+        out at that trigger.
+
+        Returns:
+            The batches, each one's trigger, and each one's data records,
+            which its output is checked against.
+        """
+        triggers = piece.triggers
+        if triggers is None:
+            raise RuntimeError(
+                f"{link.where(state)} comes after its branch's holding op, but "
+                f"group {piece.k}'s slice carries no triggers"
+            )
+        ready: list[tuple[list[RunnerStreamIn], int]] = []
+        tags: list[int | None] = []
+        inputs: list[tuple[Input, ...]] = []
+        for trigger, run in trigger_runs(piece.records, triggers):
+            batches = state.enqueue_slice(run)
+            ready.extend(batches)
+            tags.extend([trigger] * len(batches))
+            inputs.extend(batch_inputs(batch, link.branch) for batch, _ in batches)
+        return ready, tags, inputs
 
     def _take_close(
         self,
@@ -971,6 +1085,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         context: ConcurrentRunContext,
     ) -> list[tuple[list[RunnerStreamIn], int]]:
         """Number a holding op's last flush as pieces of the close group.
+
+        When another op follows it, the pieces go on to that op as the close
+        group's slice, which reaches its queue before this op's stop does.
 
         Raises:
             RuntimeError: If U's side opened no close group while the run
@@ -984,6 +1101,8 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 f"{link.where(state)} stopped before its branch point opened "
                 "its close group"
             )
+        if link.next is not None:
+            link.point.expect(state.op_index, k, max(1, len(ready)))
         return self._number_pieces(link, state, k, ready, [None] * len(ready), context)
 
     def _number_pieces(
@@ -994,8 +1113,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         ready: list[tuple[list[RunnerStreamIn], int]],
         triggers: list[int | None],
         context: ConcurrentRunContext,
+        inputs: list[tuple[Input, ...]] | None = None,
     ) -> list[tuple[list[RunnerStreamIn], int]]:
-        """Note group ``k``'s piece and trigger of each batch, by its seq.
+        """Note group ``k``'s piece, trigger and guard inputs of each batch, by seq.
 
         No batch makes one empty piece, sent on at once.
         """
@@ -1004,7 +1124,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             return ready
         parts = link.point.parts[state.op_index]
         for index, trigger in enumerate(triggers):
-            parts[state.next_seq + index] = (k, index, len(ready), trigger)
+            checked = None if inputs is None else inputs[index]
+            parts[state.next_seq + index] = _Piece(
+                k, index, len(ready), trigger, checked
+            )
         return ready
 
     def _deposit(
@@ -1012,8 +1135,12 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
     ) -> None:
         """Send a branch op's result on as one piece of its group.
 
+        An op after the holding op must have returned records that descend
+        from the batch's inputs (:func:`check_descent`).
+
         Raises:
-            RuntimeError: If the result came from no slice.
+            RuntimeError: If the result came from no slice, or an op after
+                the holding op merged inputs.
         """
         link = self._branch_of[state.op_index]
         found = link.point.parts[state.op_index].pop(result.seq, None)
@@ -1024,9 +1151,19 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
                 f"{link.where(state)} returned batch {result.seq}, which came "
                 "from no slice"
             )
-        k, index, count, trigger = found
         records = cast(list[SampleRecord], result.payload)
-        self._pass_on(link, state, k, index, count, records, context, trigger)
+        if found.inputs is not None:
+            check_descent(records, found.inputs, link.branch, link.where(state))
+        self._pass_on(
+            link,
+            state,
+            found.k,
+            found.index,
+            found.count,
+            records,
+            context,
+            found.trigger,
+        )
 
     def _pass_on(
         self,
@@ -1042,16 +1179,18 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         """Send on piece ``index`` of ``count`` of an op's output for group ``k``.
 
         The branch's last op gives it to the aggregator as a part, with its
-        trigger if the op holds records. Any other op keeps it until the
-        group's other pieces are back, then puts them on the next op's queue
-        as one slice of group ``k``.
+        trigger in a holding branch. Any other op keeps it until the group's
+        other pieces are back, then puts them on the next op's queue as one
+        slice of group ``k``, which carries each record's trigger after the
+        holding op.
         """
         if link.next is None:
             part = Part(k, link.branch, index, count, records, trigger)
             link.point.aggregator.put(part)
             return
         queue_ = cast(_QueueLike[Any], link.next.input_queue)
-        for piece in link.point.gather(state.op_index, k, index, records):
+        gathered = link.point.gather(state.op_index, k, index, records, trigger)
+        for piece in gathered:
             self._put_into_queue(queue_, piece, context)
 
     def _record_result_metrics(self, state: S, result: RunnerResult) -> None:
@@ -1281,7 +1420,10 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         Each op of a branch passes the stop to the next once its work is
         done, and the last one stops its side of the merge. When a branch
         holds records, the close group opens first, so each holding op can
-        deposit its last flush there.
+        deposit its last flush there. An op after the holding op takes that
+        flush as the close group's slice before the stop, which the holding
+        op sends only once every piece of its flush has gone on, and passes
+        it on the same way.
         """
         if point.holding and not context.stop_event.is_set():
             aggregator = point.aggregator

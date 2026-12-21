@@ -389,7 +389,17 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         straight to the merge.
         The branches merge back in input order before the next op, so the
         output is the same as a chain whose ops pick per record with an
-        if/else. Branches route records, so call ``branch()`` before
+        if/else. One op of a branch may instead hold records across inputs,
+        per lane: a packer (``PackSequences`` without a shuffle). Record-local
+        ops may come before and after it, so the ops after it run on that
+        branch's packs alone, as in tokenize, pack, then add loss masks. Each
+        pack, and what the ops after the packer make of it, goes out where
+        the record whose arrival completed the pack was; a flush or the end
+        of the stream sends out what the packer still holds. The output is
+        then the same as one packer that packs that branch's records and
+        passes every other record through, followed by the ops after it
+        applied to the packs alone. Branches route records, so call
+        ``branch()`` before
         ``batch()``. The branch ops run in one stage, so they all take the
         placement any of them asks for; two different placements raise. The op
         before the branch takes that placement too when its own is "auto", so

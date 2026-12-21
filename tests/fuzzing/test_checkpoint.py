@@ -15,11 +15,12 @@ from hypothesis import strategies as st
 from tests.fuzzing.checkpoint_oracle import (
     ObservedWindow,
     assert_same_record_multiset,
+    assert_source_contributors_closed_at_most_once,
     assert_source_contributors_closed_once,
     assert_source_ids_delivered_once,
     consume_windows,
 )
-from tests.helpers.holding import Combine
+from tests.helpers.holding import Children, Combine
 from zephon import Dataset, InMemoryShard, Pipeline
 from zephon.pipeline import Branch
 from zephon.work import StaticMixtureWorkSource
@@ -58,6 +59,9 @@ class CheckpointScenario:
     # The branch of even samples ends in an op that holds records, joining
     # every two of a lane into one.
     branch_holds: bool = False
+    # With branch_holds, the ops after the holding op in that branch: none, a
+    # 1:1 map, a map that drops some joined records, or two children each.
+    after_holding: Literal["mark", "drop", "children"] | None = None
 
 
 @st.composite
@@ -67,6 +71,7 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
     output_shape = draw(st.sampled_from(["records", "batch", "pack"]))
     with_shuffle = draw(st.booleans())
     with_branch = draw(st.booleans())
+    branch_holds = with_branch and draw(st.booleans())
     return CheckpointScenario(
         sample_count=sample_count,
         chunk_size=draw(st.sampled_from([1, 2, 4, 8])),
@@ -100,7 +105,12 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
                 )
             )
         ),
-        branch_holds=with_branch and draw(st.booleans()),
+        branch_holds=branch_holds,
+        after_holding=(
+            draw(st.sampled_from([None, "mark", "drop", "children"]))
+            if branch_holds
+            else None
+        ),
     )
 
 
@@ -117,11 +127,17 @@ def _make_pipeline(scenario: CheckpointScenario, *, runner: Runner) -> Pipeline:
     )
     pipeline = Pipeline(work).decode_text(parallelism=scenario.max_workers)
     if scenario.with_branch:
-        # Even samples go through an op, or two; odd ones pass through.
+        # Even samples go through an op, or more; odd ones pass through.
         def even(branch: Branch) -> Branch:
             branch.map_transform(_shout, parallelism=scenario.max_workers)
             if scenario.branch_holds:
                 branch.add_op(Combine(2, join=_join_texts))
+            if scenario.after_holding == "mark":
+                branch.map_transform(_mark_joined, parallelism=scenario.max_workers)
+            elif scenario.after_holding == "drop":
+                branch.map_transform(_drop_joined, parallelism=scenario.max_workers)
+            elif scenario.after_holding == "children":
+                branch.add_op(Children(2))
             return branch
 
         pipeline = pipeline.branch(_parity, {"even": even, "odd": lambda b: b})
@@ -188,6 +204,17 @@ def _join_texts(payloads: list[dict]) -> dict:
     return {"text": "+".join(payload["text"] for payload in payloads)}
 
 
+def _mark_joined(payload: dict) -> dict:
+    """Note how many samples a joined record holds."""
+    return {**payload, "joined": payload["text"].count("+") + 1}
+
+
+def _drop_joined(payload: dict) -> dict | None:
+    """Drop a joined record whose first sample's index is a multiple of four."""
+    first = payload["text"].split("+", 1)[0]
+    return None if int(first.rsplit("-", 1)[1]) % 4 == 0 else payload
+
+
 def _add_token_ids(payload: dict) -> dict:
     """Attach deterministic variable-length tokens for generated pack cases."""
     index = int(payload["text"].rsplit("-", 1)[1])
@@ -199,7 +226,11 @@ def _assert_source_coverage(
     scenario: CheckpointScenario,
 ) -> None:
     expected = _expected_sample_ids(scenario)
-    if scenario.pack_max_length is None and not scenario.branch_holds:
+    if scenario.after_holding == "drop":
+        # A dropped record's samples close with tombstones, which never reach
+        # the consumer.
+        assert_source_contributors_closed_at_most_once(windows, expected)
+    elif scenario.pack_max_length is None and not scenario.branch_holds:
         assert_source_ids_delivered_once(windows, expected)
     else:
         assert_source_contributors_closed_once(windows, expected)
@@ -384,11 +415,17 @@ def test_repeated_checkpoint_restores_tail_round_robin_pointer() -> None:
     assert first + second + final == baseline
 
 
+@pytest.mark.parametrize("after_holding", [None, "drop", "children"])
 @pytest.mark.parametrize("pack_max_length", [None, 8], ids=["records", "pack"])
 def test_a_branch_that_holds_records_replays_exactly(
     pack_max_length: int | None,
+    after_holding: Literal["drop", "children"] | None,
 ) -> None:
-    """A checkpoint while the branch holds an even sample resumes exactly."""
+    """A checkpoint while the branch holds an even sample resumes exactly.
+
+    So does one with an op after the holding op, whose outputs go out where
+    the joined record would have.
+    """
     scenario = CheckpointScenario(
         sample_count=32,
         chunk_size=2,
@@ -405,6 +442,7 @@ def test_a_branch_that_holds_records_replays_exactly(
         seed=0,
         runners=("threads", "inline"),
         branch_holds=True,
+        after_holding=after_holding,
     )
     baseline, _ = consume_windows(_make_pipeline(scenario, runner="inline"))
     _assert_source_coverage(baseline, scenario)

@@ -30,8 +30,11 @@ from zephon._internal.runners.branching import (
     RoutedGroup,
     RoutingEdge,
     Slice,
+    batch_inputs,
+    check_descent,
     entry_slots,
     tag_branches,
+    trigger_runs,
 )
 from zephon.ops.children import pack_meta, spawn_child, tombstones_for_record
 from zephon.types import ContributorRef, SampleBatch, SampleMeta, SampleRecord
@@ -1148,6 +1151,90 @@ def test_entry_slots_rejects_what_record_local_ops_cannot_return(
 
     with pytest.raises(RuntimeError, match=match):
         entry_slots(records(r1, r4), group.header.entries, "text", "text_1")
+
+
+def test_input_describes_a_record_by_its_contributors() -> None:
+    packed = _packed(20)
+
+    assert Input.of(_rec(1), "text") == Input(_rec(1).meta.cursor, "text")
+    assert Input.of(packed, "text") == Input(
+        packed.meta.cursor,
+        "text",
+        closers=(_rec(20).meta.cursor, _rec(22).meta.cursor),
+        contributors=packed.meta.contribution_cursors(),
+    )
+
+
+def test_trigger_runs_cut_a_slice_where_the_trigger_changes() -> None:
+    records = [_rec(offset) for offset in range(5)]
+
+    runs = trigger_runs(records, [2, 2, 4, 6, 6])
+
+    assert [(trigger, _ids(run)) for trigger, run in runs] == [
+        (2, [(0, ()), (1, ())]),
+        (4, [(2, ())]),
+        (6, [(3, ()), (4, ())]),
+    ]
+    assert trigger_runs([], []) == []
+    # A sentinel or close group's records share no trigger.
+    assert [len(run) for _, run in trigger_runs(records, [None] * 5)] == [5]
+
+
+def _packs() -> list[SampleRecord]:
+    """Two packs a holding op released, and a tombstone it passed on."""
+    return [_pair([_rec(1), _rec(3)]), _pair([_rec(4)]), _tombstone(5)]
+
+
+def test_batch_inputs_leave_out_a_flush() -> None:
+    first, second, dropped = _packs()
+
+    inputs = batch_inputs([first, second, dropped, _flush()], "text")
+
+    assert inputs == tuple(Input.of(r, "text") for r in (first, second, dropped))
+
+
+def test_check_descent_lets_record_local_outputs_of_packs_pass() -> None:
+    first, second, dropped = _packs()
+    children = [
+        SampleRecord(
+            meta=spawn_child(first.meta, index, is_last_child=index == 1),
+            payload=first.payload,
+        )
+        for index in range(2)
+    ]
+    # Children of the first pack, the second pack's tombstones (it was
+    # dropped), the tombstone the holding op passed on, and a flush.
+    outputs = [*children, *tombstones_for_record(second), dropped, _flush()]
+
+    check_descent(outputs, batch_inputs(_packs(), "text"), "text", "after")
+
+
+@pytest.mark.parametrize(
+    ("outputs", "match"),
+    [
+        (
+            lambda first, second: [_pair([first, second])],
+            "takes contributor .* from another input",
+        ),
+        (
+            lambda first, second: [second, first],
+            "which is not one of its inputs",
+        ),
+        (lambda first, second: [_rec(9)], "which is not one of its inputs"),
+    ],
+    ids=["merged", "out-of-order", "unknown"],
+)
+def test_check_descent_refuses_what_a_record_local_op_cannot_return(
+    outputs: Any, match: str
+) -> None:
+    first, second, _ = _packs()
+
+    inputs = batch_inputs([first, second], "text")
+
+    with pytest.raises(RuntimeError, match=match) as raised:
+        check_descent(outputs(first, second), inputs, "text", "after")
+
+    assert "branch ops must be record-local" in str(raised.value)
 
 
 def test_aggregator_refuses_a_record_local_output_that_merges_inputs() -> None:
