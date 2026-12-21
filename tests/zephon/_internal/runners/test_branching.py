@@ -21,6 +21,7 @@ import pytest
 from zephon._internal.branching import Router
 from zephon._internal.graph import Graph
 from zephon._internal.ops.delay import DelayById
+from zephon._internal.runners import branching
 from zephon._internal.runners.branching import (
     BRANCH_TAG,
     BranchAggregator,
@@ -1180,6 +1181,21 @@ def test_trigger_runs_cut_a_slice_where_the_trigger_changes() -> None:
     assert [len(run) for _, run in trigger_runs(records, [None] * 5)] == [5]
 
 
+def test_trigger_runs_cut_a_close_flush_where_the_lane_changes() -> None:
+    # The close group takes what every lane still holds, with no trigger. A
+    # run of each lane is flushed apart, so no lane's batch overtakes another's.
+    lanes = [0, 1, 1, 0]
+    records = [_rec(offset, lane=lane) for offset, lane in enumerate(lanes)]
+
+    runs = trigger_runs(records, [None] * 4)
+
+    assert [_ids(run) for _, run in runs] == [
+        [(0, ())],
+        [(1, ()), (2, ())],
+        [(3, ())],
+    ]
+
+
 def _packs() -> list[SampleRecord]:
     """Two packs a holding op released, and a tombstone it passed on."""
     return [_pair([_rec(1), _rec(3)]), _pair([_rec(4)]), _tombstone(5)]
@@ -1235,6 +1251,64 @@ def test_check_descent_refuses_what_a_record_local_op_cannot_return(
         check_descent(outputs(first, second), inputs, "text", "after")
 
     assert "branch ops must be record-local" in str(raised.value)
+
+
+def _count_lookups(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Note how many contributors each input lookup built from here on has."""
+    built: list[int] = []
+    init = branching._Lookup.__init__
+
+    def counting(
+        self: Any, closers: tuple[Any, ...], contributors: tuple[Any, ...]
+    ) -> None:
+        built.append(len(contributors))
+        init(self, closers, contributors)
+
+    monkeypatch.setattr(branching._Lookup, "__init__", counting)
+    return built
+
+
+def _big_pack(size: int) -> SampleRecord:
+    """A text record packed from ``size`` bases, each of which it closes."""
+    pack = _pair([_rec(offset) for offset in range(size)])
+    return SampleRecord(meta=pack.meta, payload={"kind": "text", "id": 0})
+
+
+def test_check_descent_builds_a_dropped_pack_s_lookup_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Dropping a pack makes a tombstone per contributor. Each is matched
+    # against the pack's closers and contributor counts, built once, so the
+    # check takes time linear in the pack's size, not quadratic.
+    built = _count_lookups(monkeypatch)
+    pack = _big_pack(512)
+
+    check_descent(
+        tombstones_for_record(pack), batch_inputs([pack], "text"), "text", "after"
+    )
+
+    assert built == [512]
+
+
+def test_aggregator_builds_a_dropped_pack_s_lookup_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The merge checks a record-local branch's outputs the same way; inputs
+    # that name no contributor share one empty lookup.
+    built = _count_lookups(monkeypatch)
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(
+        RoutingEdge("split0", BRANCHES), [_rec(1000), _big_pack(512), _rec(2000)]
+    )
+    first, pack, last = group.slices["text"].records
+    tombstones = tombstones_for_record(pack)
+
+    aggregator.register(group.header)
+    aggregator.put(Part(0, "text", 0, 1, [first, *tombstones, last]))
+
+    assert built == [512]
+    assert len(sink.records) == 514
 
 
 def test_aggregator_refuses_a_record_local_output_that_merges_inputs() -> None:

@@ -228,12 +228,50 @@ def _assert_source_coverage(
     expected = _expected_sample_ids(scenario)
     if scenario.after_holding == "drop":
         # A dropped record's samples close with tombstones, which never reach
-        # the consumer.
-        assert_source_contributors_closed_at_most_once(windows, expected)
+        # the consumer. Only even samples go through the op that drops, so
+        # every odd one must still close once.
+        odd = [sample_id for sample_id in expected if sample_id[2] % 2 == 1]
+        assert_source_contributors_closed_at_most_once(windows, expected, required=odd)
     elif scenario.pack_max_length is None and not scenario.branch_holds:
         assert_source_ids_delivered_once(windows, expected)
     else:
         assert_source_contributors_closed_once(windows, expected)
+
+
+def test_the_drop_oracle_catches_a_lost_passthrough_sample() -> None:
+    """Losing an odd sample, which no op drops, fails the drop scenario's check."""
+    scenario = CheckpointScenario(
+        sample_count=16,
+        chunk_size=2,
+        canonical_replicas=2,
+        max_workers=2,
+        stage_prefetch=1,
+        final_prefetch=1,
+        queue_capacity=2,
+        with_branch=True,
+        batch_size=None,
+        pack_max_length=None,
+        shuffle_algorithm=None,
+        shuffle_buffer=2,
+        seed=0,
+        runners=("inline", "inline"),
+        branch_holds=True,
+        after_holding="drop",
+    )
+    windows, _ = consume_windows(_make_pipeline(scenario, runner="inline"))
+    _assert_source_coverage(windows, scenario)
+    lost = (0, 0, 5)
+    without = [
+        tuple(
+            record
+            for record in window
+            if all(ref.cursor[3] != lost for ref in record.contributors)
+        )
+        for window in windows
+    ]
+
+    with pytest.raises(AssertionError, match="never closed"):
+        _assert_source_coverage(without, scenario)
 
 
 @given(

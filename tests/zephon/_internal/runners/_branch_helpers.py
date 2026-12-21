@@ -636,6 +636,48 @@ def _held_chain_inputs() -> list[list[SampleRecord]]:
     ]
 
 
+def _close_lanes_packer() -> PackSequences:
+    """Three bins of seven tokens a lane: a _packable() record fills one alone."""
+    return PackSequences(7, num_bins=3, tokens_field="input_ids")
+
+
+def _close_lanes_stage(max_batch: int, *, parallelism: int | None = None) -> Stage:
+    """Branch a packs, then labels in batches of ``max_batch``; b passes.
+
+    The packer holds each a record in a bin of its own until the end, so
+    the close flush sends out packs of two lanes at once, one of lane 0's,
+    then two of lane 1's. The label op batches each lane apart.
+    _close_lanes_reference() is what it must match.
+    """
+    after = MapTransform(_label_held, max_batch=max_batch)
+    return _branched_stage(
+        {"a": [_close_lanes_packer(), after], "b": None},
+        u=_Same(),
+        parallelism=parallelism,
+    )
+
+
+def _close_lanes_reference(max_batch: int) -> Stage:
+    """The ops of _close_lanes_stage() in one chain."""
+    graph = Graph()
+    node = graph.add("u", _Same())
+    node = graph.add("holding", PassOthers(_close_lanes_packer(), _is_a), node)
+    after = MapTransform(_label_held, max_batch=max_batch)
+    graph.add("after", ApplyTo(after, _made_by_holding), node)
+    return Stage(name="s", nodes=graph.nodes, placement="auto", break_reason="start")
+
+
+def _close_lanes_inputs() -> list[list[SampleRecord]]:
+    """a0 and b1 from lane 0, then a2 and a3 from lane 1."""
+    lanes = [("a", 0), ("b", 0), ("a", 1), ("a", 1)]
+    return [[_packable(i, kind, lane=lane) for i, (kind, lane) in enumerate(lanes)]]
+
+
+# What _close_lanes_stage() gives, by lane: b1, then the close flush's packs
+# in lane order, whatever batch size the label op takes.
+_CLOSE_LANES = [0, 0, 1, 1]
+
+
 def _held_record_list(records: Iterable[SampleRecord]) -> list[tuple[Any, Any]]:
     """Each record's meta and payload, so two runs can be compared whole."""
     return [(record.meta, record.payload) for record in records]

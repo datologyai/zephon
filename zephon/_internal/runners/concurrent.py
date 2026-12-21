@@ -18,8 +18,8 @@ does). Its pump pushes each slice one record at a time and numbers what each
 push releases as a piece of the slice's group, tagged with its trigger; a
 slice that releases nothing is one empty piece at once. An op after it takes
 the group's pieces as one slice that carries each record's trigger, runs each
-run of one trigger as a slice of its own, and tags each batch with its run's
-trigger. When U's side stops, it opens a close group, and each holding op
+run of one trigger and lane as a slice of its own, and tags each batch with
+its run's trigger. When U's side stops, it opens a close group, and each holding op
 deposits there, through the ops after it, what it still holds; each op sends
 its stop on only after the close group's pieces.
 """
@@ -995,7 +995,7 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         batches get the next seqs. A slice that gives no batch, such as a
         source-exhaustion notice the op already heard, is one empty piece. A
         holding op is not flushed (:meth:`_held_batches`), and an op after
-        it runs each run of one trigger on its own
+        it runs each run of one trigger and lane on its own
         (:meth:`_triggered_batches`).
         """
         link = self._branch_of[state.op_index]
@@ -1051,11 +1051,12 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
         list[int | None],
         list[tuple[Input, ...]],
     ]:
-        """Cut a slice to an op after the holding op, one run of a trigger at a time.
+        """Cut a slice to an op after the holding op, one run at a time.
 
-        Each run of records that share a trigger is flushed as a slice of its
-        own, so every batch holds records of one trigger, and its output goes
-        out at that trigger.
+        Each run of records that share a trigger and a lane
+        (:func:`trigger_runs`) is flushed as a slice of its own, so every
+        batch holds records of one trigger, and its output goes out at that
+        trigger, in input order whatever the op's batch size.
 
         Returns:
             The batches, each one's trigger, and each one's data records,

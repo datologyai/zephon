@@ -429,20 +429,56 @@ def _descends(meta: SampleMeta | SampleCursor, cursor: SampleCursor) -> bool:
     )
 
 
-def _belongs(meta: SampleMeta, entry: Input) -> bool:
+class _Lookup:
+    """An input's closers and contributor counts, built once per input.
+
+    A dropped pack becomes one tombstone per closing contributor, each
+    matched against the pack: scanning the pack's cursors for each would
+    take time quadratic in the pack's size.
+
+    Attributes:
+        closers: The input's closing contributors.
+        named: How often the input names each contributor.
+        closed: How often it closes each.
+    """
+
+    __slots__ = ("closed", "closers", "named")
+
+    def __init__(
+        self, closers: tuple[SampleCursor, ...], contributors: tuple[SampleCursor, ...]
+    ) -> None:
+        self.closers = frozenset(closers)
+        self.named = Counter(contributors)
+        self.closed = Counter(closers)
+
+    @classmethod
+    def of(cls, entry: Input) -> _Lookup:
+        """Build ``entry``'s lookup; an input that names no contributor shares one."""
+        if not entry.closers and not entry.contributors:
+            return _PLAIN
+        return cls(entry.closers, entry.contributors)
+
+
+_PLAIN = _Lookup((), ())
+
+
+def _belongs(meta: SampleMeta, entry: Input, lookup: _Lookup) -> bool:
     """Whether a branch op's output ``meta`` came from input ``entry``.
 
     It did if it is the input or one of its children, or a tombstone for one
     of the input's closing contributors, which is what a dropped input becomes.
+    ``lookup`` is ``entry``'s.
     """
     if _is_control(meta):
         return False
     if _descends(meta, entry.cursor):
         return True
-    return meta.tombstone and meta.cursor in entry.closers
+    return meta.tombstone and meta.cursor in lookup.closers
 
 
-def _stray_contributor(meta: SampleMeta, entry: Input) -> SampleCursor | None:
+def _stray_contributor(
+    meta: SampleMeta, entry: Input, lookup: _Lookup
+) -> SampleCursor | None:
     """Return a contributor of ``meta`` that is not ``entry``'s, or ``None``.
 
     An output of a record-local op names, if any contributors, cursors that
@@ -452,23 +488,24 @@ def _stray_contributor(meta: SampleMeta, entry: Input) -> SampleCursor | None:
     most as often as the input does, and closes it only as often. Siblings
     of one parent inherit the same contributors, so an op that merges two
     names one twice, or closes one the first did not. That, or a contributor
-    of another input, means the op merged records: it is n:1.
+    of another input, means the op merged records: it is n:1. ``lookup`` is
+    ``entry``'s, so this takes time in ``meta``'s contributors alone.
     """
     inherited = [
         ref for ref in meta.contributors if not _descends(ref.cursor, entry.cursor)
     ]
     if not inherited:
         return None
-    named = Counter(entry.contributors)
-    closed = Counter(entry.closers)
+    named: Counter[SampleCursor] = Counter()
+    closed: Counter[SampleCursor] = Counter()
     for ref in inherited:
         cursor = ref.cursor
-        named[cursor] -= 1
-        if named[cursor] < 0:
+        named[cursor] += 1
+        if named[cursor] > lookup.named[cursor]:
             return cursor
         if ref.is_last_child:
-            closed[cursor] -= 1
-            if closed[cursor] < 0:
+            closed[cursor] += 1
+            if closed[cursor] > lookup.closed[cursor]:
                 return cursor
     return None
 
@@ -500,20 +537,21 @@ def _match(
     """
     slots: list[int] = []
     position = 0
+    # The lookup of the entry at ``position``, built when first needed.
+    lookup: _Lookup | None = None
     for record in records:
         meta = record.meta
         while position < len(entries):
             entry = entries[position]
-            if (
-                isinstance(entry, Input)
-                and entry.branch == branch
-                and _belongs(meta, entry)
-            ):
-                break
+            if isinstance(entry, Input) and entry.branch == branch:
+                lookup = lookup or _Lookup.of(entry)
+                if _belongs(meta, entry, lookup):
+                    break
             position += 1
+            lookup = None
         else:
             raise RuntimeError(f"{where} got record {meta.cursor}, {unmatched}")
-        stray = _stray_contributor(meta, entry)
+        stray = _stray_contributor(meta, entry, lookup)
         if stray is not None:
             raise RuntimeError(_not_record_local(where, meta, stray))
         slots.append(position)
@@ -561,11 +599,15 @@ def entry_slots(
 def trigger_runs(
     records: Sequence[SampleRecord], triggers: Sequence[int | None]
 ) -> list[tuple[int | None, list[SampleRecord]]]:
-    """Cut a slice to an op after the holding op into runs of one trigger.
+    """Cut a slice to an op after the holding op into runs of one trigger and lane.
 
     The op runs each run as a slice of its own, so each batch it returns
-    comes from records of one trigger and goes out at that trigger. Within a
-    group, triggers never decrease, so each trigger makes one run.
+    comes from records of one trigger and goes out at that trigger. A run
+    ends at a change of lane too: the op batches each lane apart, so in one
+    slice a later lane's records could fill a batch and go out before an
+    earlier lane's, which wait for the flush, and the order would depend on
+    the batch size. Within a group, triggers never decrease, and only the
+    close group, which takes what every lane still holds, mixes lanes.
 
     Args:
         records: The slice's records, in order.
@@ -575,11 +617,13 @@ def trigger_runs(
         Each run's trigger and records, in order; none for no records.
     """
     runs: list[tuple[int | None, list[SampleRecord]]] = []
+    lane: int | None = None
     for record, trigger in zip(records, triggers, strict=True):
-        if runs and runs[-1][0] == trigger:
+        if runs and runs[-1][0] == trigger and record.meta.lane_id == lane:
             runs[-1][1].append(record)
         else:
             runs.append((trigger, [record]))
+        lane = record.meta.lane_id
     return runs
 
 
@@ -1030,9 +1074,10 @@ class BranchAggregator:
                 continue
             records = outputs[entry.branch]
             index = position[entry.branch]
-            while index < len(records) and _belongs(records[index].meta, entry):
+            lookup = _Lookup.of(entry)
+            while index < len(records) and _belongs(records[index].meta, entry, lookup):
                 meta = records[index].meta
-                stray = _stray_contributor(meta, entry)
+                stray = _stray_contributor(meta, entry, lookup)
                 if stray is not None:
                     where = f"{self._merge}: branch {entry.branch!r}"
                     raise RuntimeError(_not_record_local(where, meta, stray))

@@ -11,8 +11,8 @@ into groups, each slice runs through its branch's ops, and the
 merge (J). When U runs in this stage, it tags each record with its branch
 right after ``process_many``. A branch with an op that holds records pushes
 each slice into it one record at a time, runs what it releases through the
-ops after it, one run of a trigger at a time, and sends that op's last flush,
-through the same ops, into a close group when the stream ends.
+ops after it, one run of a trigger and lane at a time, and sends that op's
+last flush, through the same ops, into a close group when the stream ends.
 """
 
 import threading
@@ -300,8 +300,8 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         into batches, except one op per branch that holds records: the slice
         goes into it one record at a time, and each batch it releases goes
         out at the record whose push released it. Each op after it runs
-        every run of one trigger on its own, so what it returns goes out
-        there too.
+        every run of one trigger and lane on its own, so what it returns
+        goes out there too, in input order.
 
         Args:
             point: The branch point.
@@ -396,8 +396,8 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         """Run what a holding op released, then the ops after it, as group ``k``.
 
         Each record keeps the trigger of the batch the holding op released it
-        in, through every op after that one, and each run of one trigger is
-        one piece. No record makes one empty piece.
+        in, through every op after that one, and each run of one trigger and
+        lane is one piece. No record makes one empty piece.
         """
         chain = point.chains[branch]
         holder = point.holders[branch]
@@ -426,10 +426,11 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         records: list[SampleRecord],
         triggers: list[int | None],
     ) -> tuple[list[SampleRecord], list[int | None]]:
-        """Run an op after the holding op on each run of one trigger.
+        """Run an op after the holding op on each run of one trigger and lane.
 
-        Each run is flushed as a slice of its own, and each batch's output
-        must descend from its inputs (:func:`check_descent`).
+        Each run (:func:`trigger_runs`) is flushed as a slice of its own, and
+        each batch's output must descend from its inputs
+        (:func:`check_descent`).
 
         Returns:
             The op's output, and each record's trigger.

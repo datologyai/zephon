@@ -11,6 +11,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _CHILDREN_NAMES,
+    _CLOSE_LANES,
     _HOLDING_OPS,
     _MODE_MISMATCHES,
     _REBUILT_REFUSED,
@@ -25,6 +26,9 @@ from tests.zephon._internal.runners._branch_helpers import (
     _chained_paths,
     _chained_stage,
     _children_stage,
+    _close_lanes_inputs,
+    _close_lanes_reference,
+    _close_lanes_stage,
     _failing_stage,
     _held_chain_inputs,
     _held_chain_stage,
@@ -631,6 +635,23 @@ def test_inline_runs_the_ops_after_a_holding_op_as_one_chain_would(
     assert _held_record_list(out) == _held_record_list(expected)
     # The ops after the holding op changed what it made.
     assert _held_record_list(out) != _held_record_list(plain)
+
+
+@pytest.mark.parametrize("max_batch", [1, 2, 64])
+def test_inline_runs_a_close_flush_from_several_lanes_in_input_order(
+    max_batch: int,
+) -> None:
+    # With batches of two, lane 1's two packs fill one before lane 0's pack,
+    # which waits for the flush, unless each lane's run is flushed apart.
+    expected = list(
+        _inline(_close_lanes_reference(max_batch)).run(iter(_close_lanes_inputs()))
+    )
+    runner = _inline(_close_lanes_stage(max_batch))
+
+    out = list(runner.run(iter(_close_lanes_inputs())))
+
+    assert [record.meta.lane_id for record in out] == _CLOSE_LANES
+    assert _held_record_list(out) == _held_record_list(expected)
 
 
 @pytest.mark.parametrize("children", [False, True], ids=["last", "children-after"])

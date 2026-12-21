@@ -28,6 +28,7 @@ from tests.zephon._internal.runners._branch_helpers import (
     _AFTER_OPS,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
+    _CLOSE_LANES,
     _HOLDING_OPS,
     _MODE_MISMATCHES,
     _VIA,
@@ -40,6 +41,9 @@ from tests.zephon._internal.runners._branch_helpers import (
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _close_lanes_inputs,
+    _close_lanes_reference,
+    _close_lanes_stage,
     _closed,
     _closers,
     _failing_midway_stage,
@@ -3494,6 +3498,22 @@ def test_process_runner_runs_the_ops_after_a_holding_op_as_one_chain_would(
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
     assert _unreleased(point) == {}
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("max_batch", [1, 2])
+def test_process_runner_runs_a_close_flush_from_several_lanes_in_input_order(
+    processes: MakeProcesses, max_batch: int
+) -> None:
+    expected = list(
+        processes(_close_lanes_reference(max_batch)).run(iter(_close_lanes_inputs()))
+    )
+    runner = processes(_close_lanes_stage(max_batch, parallelism=2))
+
+    out = list(runner.run(iter(_close_lanes_inputs())))
+
+    assert [record.meta.lane_id for record in out] == _CLOSE_LANES
+    assert _held_record_list(out) == _held_record_list(expected)
 
 
 @pytest.mark.timeout(120)
