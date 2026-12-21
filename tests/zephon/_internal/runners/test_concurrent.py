@@ -160,11 +160,15 @@ def test_branch_point_gathers_a_group_s_pieces_in_order_for_the_next_op() -> Non
 
         # Only an op that another op follows gathers.
         assert set(point.gathering) == {first.op_index}
-        # Pieces of two groups come back out of order.
-        assert point.gather(first.op_index, 5, 2, 3, records[2:]) is None
-        assert point.gather(first.op_index, 4, 0, 1, []) == Slice(4, [])
-        assert point.gather(first.op_index, 5, 0, 3, records[:1]) is None
-        assert point.gather(first.op_index, 5, 1, 3, records[1:2]) == Slice(5, records)
+        # The op took group 4, cut into one piece, then group 5, into three.
+        point.expect(first.op_index, Slice(4, []), 1)
+        point.expect(first.op_index, Slice(5, records), 3)
+        # Pieces of two groups come back out of order, and each group goes
+        # on once it is whole.
+        assert point.gather(first.op_index, 5, 2, records[2:]) == []
+        assert point.gather(first.op_index, 5, 0, records[:1]) == []
+        assert point.gather(first.op_index, 5, 1, records[1:2]) == [Slice(5, records)]
+        assert point.gather(first.op_index, 4, 0, []) == [Slice(4, [])]
         assert point.gathering[first.op_index] == {}
     finally:
         runner.close()

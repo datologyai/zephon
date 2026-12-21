@@ -9,7 +9,9 @@ one step: the routing edge cuts the output of the op before the branches (U)
 into groups, each slice runs through its branch's ops, and the
 ``BranchAggregator`` rebuilds every group in input order for the op after the
 merge (J). When U runs in this stage, it tags each record with its branch
-right after ``process_many``.
+right after ``process_many``. A branch whose last op holds records pushes
+each slice into it one record at a time, and that op's last flush goes into a
+close group when the stream ends.
 """
 
 import threading
@@ -28,8 +30,10 @@ from zephon._internal.runners.base import (
 )
 from zephon._internal.runners.branching import (
     BranchAggregator,
+    Input,
     Part,
     RoutingEdge,
+    entry_slots,
     tag_branches,
 )
 from zephon._internal.stream import (
@@ -65,9 +69,12 @@ class _BranchPoint(BranchStep[_InlineOperatorState]):
     """
 
     def __init__(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
+        self,
+        merge: Merge,
+        chains: dict[str, list[_InlineOperatorState]],
+        holding: tuple[str, ...],
     ) -> None:
-        super().__init__(merge, chains)
+        super().__init__(merge, chains, holding)
         self._rebuilt: list[SampleRecord] = []
         self.edge, self.aggregator = self._join()
 
@@ -85,6 +92,7 @@ class _BranchPoint(BranchStep[_InlineOperatorState]):
             deterministic=True,
             forward=self._forward,
             forward_stop=lambda: None,
+            holding=self.holding,
         )
         return RoutingEdge.for_merge(self.merge), aggregator
 
@@ -135,9 +143,12 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         self._points = [step for step in self._steps if isinstance(step, _BranchPoint)]
 
     def _branch_step(
-        self, merge: Merge, chains: dict[str, list[_InlineOperatorState]]
+        self,
+        merge: Merge,
+        chains: dict[str, list[_InlineOperatorState]],
+        holding: tuple[str, ...],
     ) -> _BranchPoint:
-        return _BranchPoint(merge, chains)
+        return _BranchPoint(merge, chains, holding)
 
     def _make_operator_state(
         self,
@@ -260,7 +271,8 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         current: Sequence[RunnerStreamIn] = list(payloads)
         for step in self._steps:
             if isinstance(step, BranchStep):
-                current = self._run_branch_point(cast(_BranchPoint, step), current)
+                point = cast(_BranchPoint, step)
+                current = self._run_branch_point(point, current, close=force)
             else:
                 current = self._apply_operator_state(step, current, force=force)
         return cast(Microbatch, current)
@@ -269,7 +281,11 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         return self._process_pipeline((), force=True)
 
     def _run_branch_point(
-        self, point: _BranchPoint, inputs: Sequence[RunnerStreamIn]
+        self,
+        point: _BranchPoint,
+        inputs: Sequence[RunnerStreamIn],
+        *,
+        close: bool = False,
     ) -> Microbatch:
         """Route U's output, run each slice through its branch, and rebuild it.
 
@@ -277,25 +293,99 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
         previous op's whole output for the group, and is flushed through
         each, so a group never waits for a later one. The planner admits only
         branch ops whose output does not depend on how their input is cut
-        into batches.
+        into batches, except a branch's last op that holds records: the slice
+        goes into it one record at a time, and each batch it releases goes
+        out at the record whose push released it.
+
+        Args:
+            point: The branch point.
+            inputs: U's output.
+            close: Whether the stream ends after ``inputs``: each holding op
+                then deposits its last flush into the close group.
         """
         aggregator = point.aggregator
         try:
             records = cast(Sequence[SampleRecord], inputs)
             for group in point.edge.route(records):
+                k = group.header.k
                 aggregator.register(group.header)
                 for part in group.parts:
                     aggregator.put(part)
                 for branch, piece in group.slices.items():
+                    chain = point.chains[branch]
+                    holds = branch in point.holding
                     current: Sequence[RunnerStreamIn] = piece.records
-                    for state in point.chains[branch]:
+                    for state in chain[:-1] if holds else chain:
                         current = self._run_batches(state, state.enqueue_slice(current))
-                    outputs = cast(list[SampleRecord], current)
-                    aggregator.put(Part(group.header.k, branch, 0, 1, outputs))
+                    if not holds:
+                        outputs = cast(list[SampleRecord], current)
+                        aggregator.put(Part(k, branch, 0, 1, outputs))
+                        continue
+                    held = cast(list[SampleRecord], current)
+                    for part in self._run_held(point, branch, k, held, piece.entries):
+                        aggregator.put(part)
+            if close and point.holding:
+                header = point.edge.close(point.holding)
+                aggregator.register(header)
+                for branch in point.holding:
+                    state = point.chains[branch][-1]
+                    ready = state.enqueue([], force=True)
+                    for part in self._parts(state, branch, header.k, ready, None):
+                        aggregator.put(part)
         except BaseException:
             aggregator.abort()
             raise
         return cast(Microbatch, point.take_rebuilt())
+
+    def _run_held(
+        self,
+        point: _BranchPoint,
+        branch: str,
+        k: int,
+        records: list[SampleRecord],
+        entries: tuple[Input | SampleRecord, ...],
+    ) -> list[Part]:
+        """Push a holding op's slice one record at a time and run what it releases.
+
+        Each batch a push releases is one piece of group ``k``, triggered by
+        the header entry the pushed record came from. A sentinel group's
+        slice, which has no entries, goes in whole.
+        """
+        state = point.chains[branch][-1]
+        if not entries:
+            return self._parts(state, branch, k, state.enqueue(records), None)
+        where = f"{state.node.name!r} in branch {branch!r} of {point.split.name}"
+        released: list[tuple[list[RunnerStreamIn], int]] = []
+        triggers: list[int] = []
+        slots = entry_slots(records, entries, branch, where)
+        for record, slot in zip(records, slots, strict=True):
+            ready = state.enqueue([record])
+            released.extend(ready)
+            triggers.extend([slot] * len(ready))
+        return self._parts(state, branch, k, released, triggers)
+
+    def _parts(
+        self,
+        state: _InlineOperatorState,
+        branch: str,
+        k: int,
+        ready: list[tuple[list[RunnerStreamIn], int]],
+        triggers: list[int] | None,
+    ) -> list[Part]:
+        """Run each ready batch as one piece of group ``k``; none is one empty."""
+        if not ready:
+            return [Part(k, branch, 0, 1, [])]
+        return [
+            Part(
+                k,
+                branch,
+                index,
+                len(ready),
+                cast(list[SampleRecord], self._run_batches(state, [batch])),
+                None if triggers is None else triggers[index],
+            )
+            for index, batch in enumerate(ready)
+        ]
 
     def _cancel_upstream(self, upstream_iter: Iterator[RunnerStageIn] | None) -> None:
         if upstream_iter is None:
@@ -330,6 +420,7 @@ class InlineStageRunner(StageRunnerBase[_InlineOperatorState]):
 
                 for state in self.ops:
                     state.reset_buffers()
+                    state.check_holding_mode()
                 for point in self._points:
                     point.reset()
 

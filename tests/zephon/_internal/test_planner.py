@@ -3,12 +3,16 @@ from typing import Any, Callable
 import pytest
 
 from tests.helpers.branching import branch_point, router
+from tests.helpers.holding import Combine, Hold
 from zephon._internal.graph import Graph, Node, Split
 from zephon._internal.ops.batch import Batch
 from zephon._internal.ops.delay import DelayById
+from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.map_transform import MapBatchTransform, MapTransform
 from zephon._internal.ops.materialize import Materialize
+from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.ops.replay_filter import ReplayFilter
+from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
 from zephon._internal.planner import Planner
 from zephon.ops.accumulators import Accumulator, PassthroughAccumulator
 from zephon.ops.base import BaseOp
@@ -386,6 +390,132 @@ def test_planner_rejects_branch_ops_that_are_not_stateless() -> None:
         ValueError,
         match=r"op 'a' in branch 'a' of split0 cannot run in a branch: it does not "
         r"preserve cursor order .*add this op after the branch\(\) call",
+    ):
+        Planner().make_plan(graph)
+
+
+class _SerialCombine(Combine):
+    """Opts in to holding records but keeps serial state across calls."""
+
+    def traits(self) -> OpTraits:
+        return OpTraits(
+            preserves_cursor_order=False,
+            preserves_records=False,
+            indexable=False,
+            requires_serial_state=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "holding",
+    [
+        PackSequences(10, num_bins=1),
+        Combine(2),
+        Combine(2, keeps_order=True),
+        Hold(2),
+        Hold(2, holds="at_plan"),
+    ],
+    ids=[
+        "pack-sequences",
+        "opted-in",
+        "opted-in-claims-order",
+        "opted-in-indexable",
+        "holds-at-plan-time",
+    ],
+)
+def test_planner_lets_a_branch_end_in_an_op_that_holds_records(
+    holding: BaseOp,
+) -> None:
+    graph = Graph()
+    branch_point(
+        graph,
+        graph.add("u", DelayById()),
+        {"a": [DelayById(), holding], "b": None, "c": DelayById()},
+    )
+
+    plan = Planner().make_plan(graph)
+
+    # The merge puts a held record where the input that released it was,
+    # after inputs that came later, so the plan cannot keep cursor order or
+    # read a record by its position, whatever the op claims.
+    assert plan.preserves_cursor_order is False
+    assert plan.indexable is False
+    # The runner runs branch a's last op in holding mode, as the plan does.
+    assert [stage.holding for stage in plan.stages] == [{"merge0": ("a",)}]
+
+
+@pytest.mark.parametrize(
+    "op",
+    [DelayById(), Hold(2, holds="at_run")],
+    ids=["record-local", "holds-at-run-time"],
+)
+def test_planner_keeps_cursor_order_when_no_branch_holds_records(op: BaseOp) -> None:
+    graph = Graph()
+    branch_point(graph, graph.add("u", DelayById()), {"a": op, "b": None})
+
+    plan = Planner().make_plan(graph)
+
+    # The plan goes by the accumulator it builds with an empty ctx; a runner
+    # refuses an op whose run-time accumulator answers otherwise.
+    assert plan.preserves_cursor_order is True
+    assert plan.indexable is True
+    assert [stage.holding for stage in plan.stages] == [{}]
+
+
+def test_planner_rejects_an_op_that_holds_records_before_its_branch_s_last() -> None:
+    graph = Graph()
+    branch_point(
+        graph,
+        graph.add("u", DelayById()),
+        {"a": [PackSequences(10, num_bins=1), DelayById()], "b": None},
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"op 'a_0' in branch 'a' of split0 cannot run in a branch: it holds "
+        r"records across groups, which only the last op of a branch may do\. "
+        r"Branches take stateless, record-local ops, and as their last op one that "
+        r"holds records per lane .*add this op after the branch\(\) call",
+    ):
+        Planner().make_plan(graph)
+
+
+@pytest.mark.parametrize(
+    ("last", "reason"),
+    [
+        (
+            PackSequences(10, num_bins=1, shuffle_strategy="random"),
+            "PackSequences with shuffle_strategy='random' reorders each batch",
+        ),
+        (
+            PackSequences(10, num_bins=1, shuffle_strategy="length"),
+            "PackSequences with shuffle_strategy='length' reorders each batch",
+        ),
+        (ShuffleBuffer(buffer_size=4), "it does not preserve cursor order"),
+        (EnsureMixture(weight_by="samples"), "it does not preserve cursor order"),
+        (Batch(microbatch_size=4), "its accumulator BatchAccumulator may hold"),
+        (_SerialCombine(2), r"it keeps serial state across calls"),
+    ],
+    ids=[
+        "random-shuffle",
+        "length-shuffle",
+        "shuffle-buffer",
+        "ensure-mixture",
+        "batch",
+        "serial-state",
+    ],
+)
+def test_planner_rejects_a_last_op_that_cannot_hold_records_in_a_branch(
+    last: BaseOp, reason: str
+) -> None:
+    graph = Graph()
+    branch_point(
+        graph, graph.add("u", DelayById()), {"a": [DelayById(), last], "b": None}
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=rf"op 'a_1' in branch 'a' of split0 cannot run in a branch: {reason}",
     ):
         Planner().make_plan(graph)
 

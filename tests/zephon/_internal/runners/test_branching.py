@@ -29,6 +29,8 @@ from zephon._internal.runners.branching import (
     Part,
     RoutedGroup,
     RoutingEdge,
+    Slice,
+    entry_slots,
     tag_branches,
 )
 from zephon.ops.children import pack_meta, spawn_child, tombstones_for_record
@@ -128,6 +130,7 @@ def _aggregator(
     branches: tuple[str, ...] = BRANCHES,
     producers: tuple[str, ...] = ("split0", *BRANCHES),
     max_open_groups: int | None = None,
+    holding: tuple[str, ...] = (),
 ) -> BranchAggregator:
     return BranchAggregator(
         "merge0",
@@ -137,6 +140,7 @@ def _aggregator(
         forward=sink.forward,
         forward_stop=sink.stop,
         max_open_groups=max_open_groups,
+        holding=holding,
     )
 
 
@@ -909,6 +913,348 @@ def test_aggregator_rejects_a_window_below_one() -> None:
         _aggregator(_Sink(), max_open_groups=0)
 
 
+# -- holding branches ------------------------------------------------------
+
+
+def _pair(records: list[SampleRecord]) -> SampleRecord:
+    """Records merged into one, as a holding op releases them.
+
+    Its cursor is the first record's child 9, so _ids() gives (offset, (9,)).
+    """
+    refs = [ref for record in records for ref in record.meta.contribution_refs()]
+    meta = pack_meta(
+        records[0].meta.cursor.child(9),
+        refs,
+        lane_id=0,
+        component_sample_counts={0: len(records)},
+    )
+    return SampleRecord(meta=meta, payload={"kind": "pair"})
+
+
+def test_holding_branch_output_goes_where_the_input_that_released_it_was() -> None:
+    # Groups (t0 c1 t2) and (t3 c4), then a flush. Text holds pairs: t3
+    # releases the pair of t0 and t2, and the flush releases t3.
+    sink = _Sink()
+    aggregator = _aggregator(sink, holding=("text",))
+    edge = RoutingEdge("split0", BRANCHES)
+    first = _route(edge, [_rec(0), _rec(1, "chat"), _rec(2)])
+    second = _route(edge, [_rec(3), _rec(4, "chat")])
+    flush = _flush()
+    (sentinel,) = edge.route([flush])
+    for group in (first, second, sentinel):
+        aggregator.register(group.header)
+    t0, t2 = first.slices["text"].records
+    (t3,) = second.slices["text"].records
+
+    aggregator.put(Part(0, "text", 0, 1, []))
+    aggregator.put(Part(0, "chat", 0, 1, first.slices["chat"].records))
+    aggregator.put(Part(1, "chat", 0, 1, second.slices["chat"].records))
+    assert [_ids(batch) for batch in sink.batches] == [[(1, ())]]
+    aggregator.put(Part(1, "text", 0, 1, [_pair([t0, t2])], trigger=0))
+    aggregator.put(Part(2, "chat", 0, 1, [flush]))
+    aggregator.put(Part(2, "text", 0, 1, [_pair([t3]), flush]))
+
+    assert [_ids(batch) for batch in sink.batches] == [
+        [(1, ())],
+        [(0, (9,)), (4, ())],
+        [(3, (9,)), (0, ())],
+    ]
+    assert sink.records[-1] is flush
+
+
+def test_holding_branch_pieces_of_one_trigger_keep_their_push_order() -> None:
+    # One push released two batches, and the next input two more; the pieces
+    # come back in any order.
+    sink = _Sink()
+    aggregator = _aggregator(sink, holding=("text",))
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1), _rec(2, "chat"), _rec(3)])
+    aggregator.register(group.header)
+    first, third = group.slices["text"].records
+    released = [_pair([first]), _pair([_rec(5)]), _pair([third]), _pair([_rec(7)])]
+
+    for index in (3, 1, 0):
+        trigger = 0 if index < 2 else 2
+        aggregator.put(Part(0, "text", index, 4, [released[index]], trigger=trigger))
+    aggregator.put(Part(0, "chat", 0, 1, group.slices["chat"].records))
+    assert sink.batches == []
+    aggregator.put(Part(0, "text", 2, 4, [released[2]], trigger=2))
+
+    assert _ids(sink.records) == [(1, (9,)), (5, (9,)), (2, ()), (3, (9,)), (7, (9,))]
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_close_group_goes_out_after_every_other_group(deterministic: bool) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, deterministic=deterministic, holding=("text",))
+    edge = RoutingEdge("split0", BRANCHES)
+    first = _route(edge, [_rec(1, "chat")])
+    second = _route(edge, [_rec(2)])
+    close = edge.close(("text",))
+    for header in (first.header, second.header, close):
+        aggregator.register(header)
+    (r2,) = second.slices["text"].records
+
+    aggregator.put(Part(close.k, "text", 0, 1, [_pair([r2])]))
+    aggregator.put(Part(1, "text", 0, 1, []))
+    assert sink.batches == []
+    aggregator.put(Part(0, "chat", 0, 1, first.slices["chat"].records))
+
+    assert close == GroupHeader(2, (), ("text",), close=True)
+    assert close.barrier
+    assert [_ids(batch) for batch in sink.batches] == [[(1, ())], [(2, (9,))]]
+    assert aggregator.open_groups == 0
+
+
+def test_close_group_holds_only_holding_branches_in_router_order() -> None:
+    edge = RoutingEdge("split0", ("text", "chat", "image"))
+
+    assert edge.close(("image", "text")).expected == ("text", "image")
+    assert edge.close(()) == GroupHeader(1, (), (), close=True)
+
+
+def test_sentinel_group_puts_each_holding_branch_s_records_in_branch_order() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, holding=BRANCHES)
+    flush = _flush()
+    (group,) = RoutingEdge("split0", BRANCHES).route([flush])
+    aggregator.register(group.header)
+
+    aggregator.put(Part(0, "chat", 1, 2, [flush]))
+    aggregator.put(Part(0, "chat", 0, 2, [_pair([_rec(2, "chat")])]))
+    aggregator.put(Part(0, "text", 0, 1, [_pair([_rec(1)]), flush]))
+
+    assert [_ids(batch) for batch in sink.batches] == [[(1, (9,)), (2, (9,)), (0, ())]]
+    assert sink.records[-1] is flush
+
+
+def test_sentinel_group_still_rejects_data_from_a_record_local_branch() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, holding=("text",))
+    flush = _flush()
+    (group,) = RoutingEdge("split0", BRANCHES).route([flush])
+    aggregator.register(group.header)
+    aggregator.put(Part(0, "text", 0, 1, [_pair([_rec(1)]), flush]))
+
+    with pytest.raises(RuntimeError, match="returned record .* for sentinel group 0"):
+        aggregator.put(Part(0, "chat", 0, 1, [_rec(2, "chat"), flush]))
+
+
+@pytest.mark.parametrize(
+    ("branch", "trigger", "match"),
+    [
+        ("chat", 1, "only a holding branch's pieces of a data group have one"),
+        ("text", None, "with trigger None, not an index of its 3 entries"),
+        ("text", 3, "with trigger 3, not an index of its 3 entries"),
+        ("text", -1, "with trigger -1, not an index of its 3 entries"),
+        ("text", 1, "triggered by entry 1, which is not one of its inputs"),
+    ],
+    ids=["record-local", "none", "past-the-end", "negative", "other-branch"],
+)
+def test_aggregator_rejects_a_trigger_that_does_not_fit(
+    branch: str, trigger: int | None, match: str
+) -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink, holding=("text",))
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(0), _rec(1, "chat"), _rec(2)])
+    aggregator.register(group.header)
+    t0, _ = group.slices["text"].records
+
+    with pytest.raises(RuntimeError, match=match):
+        aggregator.put(Part(0, branch, 0, 2, [_pair([t0])], trigger=trigger))
+
+    # A rejected piece changes nothing, not even the piece count it claimed.
+    aggregator.put(Part(0, "text", 0, 1, [_pair([t0])], trigger=0))
+    aggregator.put(Part(0, "chat", 0, 1, group.slices["chat"].records))
+    assert _ids(sink.records) == [(0, (9,)), (1, ())]
+
+
+def test_aggregator_rejects_a_trigger_in_a_sentinel_group() -> None:
+    aggregator = _aggregator(_Sink(), holding=("text",))
+    flush = _flush()
+    (group,) = RoutingEdge("split0", BRANCHES).route([flush])
+    aggregator.register(group.header)
+
+    with pytest.raises(RuntimeError, match="only a holding branch's pieces of a data"):
+        aggregator.put(Part(0, "text", 0, 1, [flush], trigger=0))
+
+
+def test_aggregator_rejects_a_batch_from_a_holding_branch() -> None:
+    aggregator = _aggregator(_Sink(), holding=("text",))
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(0)])
+    aggregator.register(group.header)
+    batch = SampleBatch(records=(_rec(0),))
+
+    with pytest.raises(TypeError, match="holding branch 'text' returned a SampleBatch"):
+        aggregator.put(Part(0, "text", 0, 1, [cast(Any, batch)], trigger=0))
+
+
+def test_aggregator_rejects_a_close_group_for_a_branch_that_holds_nothing() -> None:
+    aggregator = _aggregator(_Sink(), holding=("text",))
+
+    with pytest.raises(
+        RuntimeError, match=r"close group 0 expects branches \['chat'\]"
+    ):
+        aggregator.register(GroupHeader(0, (), ("text", "chat"), close=True))
+
+
+def test_aggregator_rejects_holding_branches_it_does_not_have() -> None:
+    with pytest.raises(ValueError, match=r"holding branches \['image'\] are not"):
+        _aggregator(_Sink(), holding=("image",))
+
+
+def test_routing_edge_gives_each_slice_the_group_s_entries() -> None:
+    edge = RoutingEdge("split0", BRANCHES)
+    packed = _packed(20)
+    group = _route(edge, [_rec(1), _tombstone(2), packed, _rec(3, "chat")])
+
+    text, _, entry, chat = group.header.entries
+    assert isinstance(text, Input) and isinstance(entry, Input)
+    assert entry.contributors == packed.meta.contribution_cursors()
+    assert text.contributors == ()
+    assert all(piece.entries == group.header.entries for piece in group.slices.values())
+    (sentinel,) = edge.route([_flush()])
+    assert sentinel.slices["text"].entries == ()
+
+
+def test_entry_slots_puts_children_and_tombstones_at_their_input() -> None:
+    group = _route(
+        RoutingEdge("split0", BRANCHES),
+        [_rec(1), _rec(2, "chat"), _tombstone(3), _rec(4), _grandchild(5), _rec(6)],
+    )
+    r1, r4, r5, r6 = group.slices["text"].records
+    dropped = tombstones_for_record(r5)
+    records = [r1, _child(r4, 0), _child(r4, 1), *dropped, _child(r6, 0)]
+
+    slots = entry_slots(records, group.header.entries, "text", "text_1")
+
+    assert slots == [0, 3, 3, *[4] * len(dropped), 5]
+
+
+@pytest.mark.parametrize(
+    ("records", "match"),
+    [
+        (lambda r1, r4: [r4, r1], "got record .* which is not one of its branch's"),
+        (lambda r1, r4: [_rec(9)], "got record .* which is not one of its branch's"),
+        (lambda r1, r4: [_rec(2, "chat")], "which is not one of its branch's inputs"),
+        (lambda r1, r4: [_pair([r1, r4])], "branch ops must be record-local"),
+    ],
+    ids=["out-of-order", "unknown", "other-branch", "merged"],
+)
+def test_entry_slots_rejects_what_record_local_ops_cannot_return(
+    records: Any, match: str
+) -> None:
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1), _rec(2, "chat"), _rec(4)])
+    r1, r4 = group.slices["text"].records
+
+    with pytest.raises(RuntimeError, match=match):
+        entry_slots(records(r1, r4), group.header.entries, "text", "text_1")
+
+
+def test_aggregator_refuses_a_record_local_output_that_merges_inputs() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(RoutingEdge("split0", BRANCHES), [_rec(1), _rec(2)])
+    aggregator.register(group.header)
+    r1, r2 = group.slices["text"].records
+
+    with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
+        aggregator.put(Part(0, "text", 0, 1, [_pair([r1, r2])]))
+
+
+def _grandchildren(offset: int) -> list[SampleRecord]:
+    """Base ``offset``'s two children, each split in two again.
+
+    Each grandchild inherits its parent's contributor, as after ExpandChat and
+    then a chunking TokenizeText: the first two name child 0 and close
+    nothing; the last two name child 1, and only the last closes it.
+    """
+    base = _rec(offset).meta
+    records: list[SampleRecord] = []
+    for index in range(2):
+        child = spawn_child(base, index, is_last_child=index == 1)
+        for grand in range(2):
+            meta = spawn_child(child, grand, is_last_child=grand == 1)
+            records.append(
+                SampleRecord(meta=meta, payload={"kind": "text", "id": offset})
+            )
+    return records
+
+
+# Outputs an undeclared n:1 op could make from sibling grandchildren g0 to g3.
+# Each names only contributors its first input already named.
+_SIBLING_MERGES = pytest.mark.parametrize(
+    "merged",
+    [
+        lambda g: _pair([g[0], g[1]]),
+        lambda g: _pair([g[2], g[3]]),
+        lambda g: SampleRecord(
+            meta=g[2].meta.with_contributors(g[3].meta.contributors),
+            payload={"kind": "pair"},
+        ),
+    ],
+    ids=["names-a-contributor-twice", "names-and-closes", "closes-a-contributor"],
+)
+
+
+@_SIBLING_MERGES
+def test_entry_slots_refuses_siblings_merged_on_their_shared_contributor(
+    merged: Any,
+) -> None:
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    records = group.slices["text"].records
+
+    with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
+        entry_slots([merged(records)], group.header.entries, "text", "text_1")
+
+
+@_SIBLING_MERGES
+def test_aggregator_refuses_siblings_merged_on_their_shared_contributor(
+    merged: Any,
+) -> None:
+    aggregator = _aggregator(_Sink())
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    aggregator.register(group.header)
+
+    with pytest.raises(RuntimeError, match="takes contributor .* from another input"):
+        aggregator.put(Part(0, "text", 0, 1, [merged(group.slices["text"].records)]))
+
+
+def test_record_local_ops_keep_the_contributors_siblings_share() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    group = _route(RoutingEdge("split0", BRANCHES), _grandchildren(1))
+    aggregator.register(group.header)
+    g0, g1, g2, g3 = group.slices["text"].records
+    split = [
+        SampleRecord(
+            meta=spawn_child(g2.meta, index, is_last_child=index == 1),
+            payload=g2.payload,
+        )
+        for index in range(2)
+    ]
+    records = [g0, g1, *split, *tombstones_for_record(g3)]
+
+    slots = entry_slots(records, group.header.entries, "text", "text_1")
+    aggregator.put(Part(0, "text", 0, 1, records))
+
+    assert slots == [0, 1, 2, 2, 3]
+    assert [record.meta.cursor for record in sink.records] == [
+        record.meta.cursor for record in records
+    ]
+
+
+def test_aggregator_lets_a_record_local_op_pass_a_packed_input() -> None:
+    sink = _Sink()
+    aggregator = _aggregator(sink)
+    packed = _packed(20)
+    group = _route(RoutingEdge("split0", BRANCHES), [packed])
+    aggregator.register(group.header)
+
+    aggregator.put(Part(0, "text", 0, 1, list(group.slices["text"].records)))
+
+    assert _ids(sink.records) == [(20, ())]
+
+
 # -- stress -----------------------------------------------------------------
 
 
@@ -1054,3 +1400,151 @@ def test_many_pumps_never_duplicate_drop_or_reorder(deterministic: bool) -> None
         assert [i for i, batch in enumerate(got) if batch == flush] == [
             i for i, batch in enumerate(expected) if batch == flush
         ]
+
+
+def _expected_with_pairs(
+    results: list[list[SampleRecord]],
+) -> list[list[tuple[int, tuple[int, ...]]]]:
+    """What the aggregator must forward when chat pairs up its records.
+
+    Text runs _branch_op(), and chat holds one record until the next comes,
+    or a flush or the end lets it go alone; a pair goes where the record that
+    completed it was. Groups that give nothing are not forwarded.
+    """
+    batches: list[list[tuple[int, tuple[int, ...]]]] = []
+    held: list[SampleRecord] = []
+    for result in results:
+        batch: list[SampleRecord] = []
+        if _is_sentinel(result[0]):
+            if held:
+                batch.append(_pair(held))
+                held = []
+            batch.append(result[0])
+        for record in result if not _is_sentinel(result[0]) else []:
+            if record.meta.tombstone or _field(record, "kind") == "image":
+                batch.append(record)
+            elif _field(record, "kind") == "text":
+                batch.extend(_branch_op([record]))
+            else:
+                held.append(record)
+                if len(held) == 2:
+                    batch.append(_pair(held))
+                    held = []
+        if batch:
+            batches.append(_ids(batch))
+    if held:
+        batches.append(_ids([_pair(held)]))
+    return batches
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_many_pumps_with_a_holding_branch_never_duplicate_drop_or_reorder(
+    deterministic: bool,
+) -> None:
+    rng = random.Random(11)
+    router = Router(by=_kind, branches=("text", "chat", "image"))
+    edge = RoutingEdge("split0", router.branches, passthrough=("image",))
+    results = _stress_inputs(rng)
+    ops = ("text", "chat")
+    forwarded: list[list[SampleRecord]] = []
+    aggregator = BranchAggregator(
+        "merge0",
+        router.branches,
+        ("split0", *ops),
+        deterministic=deterministic,
+        forward=forwarded.append,
+        forward_stop=lambda: None,
+        holding=("chat",),
+    )
+    queues: dict[str, queue.Queue[Any]] = {name: queue.Queue(maxsize=4) for name in ops}
+    errors: list[BaseException] = []
+
+    def text_pump() -> None:
+        local = random.Random("text")
+        while (piece := queues["text"].get()) is not None:
+            size = len(piece.records)
+            cuts = sorted(local.sample(range(1, size), min(2, size - 1)))
+            bounds = [0, *cuts, size]
+            parts = [
+                Part(
+                    piece.k, "text", i, len(bounds) - 1, _branch_op(piece.records[a:b])
+                )
+                for i, (a, b) in enumerate(zip(bounds, bounds[1:]))
+            ]
+            if not deterministic:
+                local.shuffle(parts)
+            for part in parts:
+                aggregator.put(part)
+
+    def chat_pump() -> None:
+        # Pairs chat records as a holding op does: each push may release a
+        # pair, tagged with the entry of the record that completed it.
+        local = random.Random("chat")
+        held: list[SampleRecord] = []
+        while (piece := queues["chat"].get()) is not None:
+            released: list[tuple[list[SampleRecord], int | None]] = []
+            if piece.entries:
+                slots = entry_slots(piece.records, piece.entries, "chat", "chat")
+                for record, slot in zip(piece.records, slots, strict=True):
+                    held.append(record)
+                    if len(held) == 2:
+                        released.append(([_pair(held)], slot))
+                        held = []
+            else:
+                # A sentinel's slice, or the close group's, which is empty.
+                released.append(([_pair(held)] if held else [], None))
+                released[-1][0].extend(piece.records)
+                held = []
+            if not released:
+                released.append(([], None))
+            parts = [
+                Part(piece.k, "chat", i, len(released), out, trigger=trigger)
+                for i, (out, trigger) in enumerate(released)
+            ]
+            if not deterministic:
+                local.shuffle(parts)
+            for part in parts:
+                aggregator.put(part)
+
+    def run(pump: Any, name: str) -> None:
+        try:
+            pump()
+            aggregator.stop(name)
+        except BaseException as exc:  # noqa: BLE001 - surface in the main thread
+            errors.append(exc)
+
+    pumps = [
+        threading.Thread(target=run, args=(pump, name))
+        for pump, name in ((text_pump, "text"), (chat_pump, "chat"))
+    ]
+    for pump in pumps:
+        pump.start()
+    for result in results:
+        for group in edge.route(tag_branches(result, router, "split0")):
+            aggregator.register(group.header)
+            for part in group.parts:
+                aggregator.put(part)
+            for name, piece in group.slices.items():
+                queues[name].put(piece)
+    close = edge.close(("chat",))
+    aggregator.register(close)
+    queues["chat"].put(Slice(close.k, []))
+    aggregator.stop("split0")
+    for name in ops:
+        queues[name].put(None)
+    for pump in pumps:
+        pump.join(timeout=30)
+
+    assert not errors
+    expected = _expected_with_pairs(results)
+    got = [_ids(batch) for batch in forwarded]
+    if deterministic:
+        assert got == expected
+    else:
+        assert Counter(map(tuple, got)) == Counter(map(tuple, expected))
+        flush = (0, ())
+        # Data groups may pass each other, but never a sentinel or the close.
+        assert [i for i, batch in enumerate(got) if flush in batch] == [
+            i for i, batch in enumerate(expected) if flush in batch
+        ]
+        assert got[-1] == expected[-1]

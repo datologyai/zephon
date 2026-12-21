@@ -1,20 +1,40 @@
 import threading
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
+    _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
+    _CHILDREN_NAMES,
+    _HOLDING_OPS,
+    _MODE_MISMATCHES,
+    _REBUILT_REFUSED,
     _VIA,
+    _WINDOW_NAMES,
+    _ab_inputs,
+    _ab_stage,
+    _assert_window_names,
     _branch_rec,
     _branch_recs,
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _children_stage,
     _failing_stage,
+    _held_chain_inputs,
+    _held_chain_stage,
+    _held_record_list,
+    _held_reference_stage,
+    _HoldsOnce,
     _mark,
+    _merged_stage,
+    _mode_stage,
+    _names,
+    _packable,
     _paths,
     _records,
     _Same,
@@ -22,6 +42,8 @@ from tests.zephon._internal.runners._branch_helpers import (
     _split_stages,
     _texts_from,
     _Twice,
+    _window_inputs,
+    _window_stages,
 )
 from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
@@ -556,3 +578,77 @@ def test_inline_drops_a_failed_group_and_runs_the_next_run_afresh() -> None:
     out = list(runner.run(iter(_branch_recs(["text", "chat"]))))
 
     assert _paths(out) == [(0, ("u", "text")), (1, ("u",))]
+
+
+@pytest.mark.parametrize("flush", [False, True], ids=["end", "flush"])
+def test_inline_puts_a_held_record_where_the_input_that_released_it_was(
+    flush: bool,
+) -> None:
+    # a3 sends out the bin of a0 and a2, so it goes where a3 was. a3 waits
+    # in the packer until the flush, or the end of the stream.
+    out = list(_inline(_ab_stage()).run(iter(_ab_inputs(flush=flush))))
+
+    assert _names(out) == _AB_NAMES + (["F"] if flush else [])
+
+
+def test_inline_puts_what_a_child_released_where_its_parent_was() -> None:
+    a0, b1, a2 = _packable(0, "a"), _packable(1, "b"), _packable(2, "a")
+
+    out = list(_inline(_children_stage()).run(iter([[a0, b1, a2]])))
+
+    assert _names(out) == _CHILDREN_NAMES
+
+
+@pytest.mark.parametrize("holding", list(_HOLDING_OPS))
+def test_inline_runs_a_branch_that_holds_records_as_one_op_would(holding: str) -> None:
+    make = _HOLDING_OPS[holding]
+    reference = _inline(_held_reference_stage(make()))
+    expected = list(reference.run(iter(_held_chain_inputs())))
+
+    out = list(_inline(_held_chain_stage(make())).run(iter(_held_chain_inputs())))
+
+    assert _names(out) == _names(expected)
+    assert _held_record_list(out) == _held_record_list(expected)
+
+
+@pytest.mark.parametrize("algorithm", list(_WINDOW_NAMES))
+def test_inline_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
+    algorithm: str,
+) -> None:
+    first, second = _window_stages(algorithm)
+    tagged = _inline(first, stage_output_mode="microbatches").run(
+        iter(_window_inputs())
+    )
+
+    out = list(_inline(second).run(tagged))
+
+    _assert_window_names(_names(out), algorithm)
+
+
+@pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
+def test_inline_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
+    holds: Literal["at_plan", "at_run"], plan: str
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op 'a': the plan says it {plan}, but .*_holds_per_lane the "
+        r"same at plan time",
+    ):
+        _inline(_mode_stage(Hold(2, holds=holds)))
+
+
+def test_inline_checks_the_accumulator_each_run_builds_before_any_data() -> None:
+    runner = _inline(_mode_stage(_HoldsOnce()))
+    outputs = runner.run(iter([[_packable(0, "a"), _packable(1, "b")]]))
+
+    with pytest.raises(RuntimeError, match=_REBUILT_REFUSED):
+        next(outputs)
+
+
+def test_inline_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart() -> (
+    None
+):
+    runner = _inline(_merged_stage())
+
+    with pytest.raises(RuntimeError, match="branch ops must be record-local"):
+        list(runner.run(iter(_ab_inputs(flush=False))))

@@ -5,23 +5,44 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
+from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
+    _AB_NAMES,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
+    _CHILDREN_NAMES,
+    _HOLDING_OPS,
+    _MODE_MISMATCHES,
+    _REBUILT_REFUSED,
     _VIA,
+    _WINDOW_NAMES,
+    _ab_inputs,
+    _ab_stage,
+    _assert_window_names,
     _branch_rec,
     _branch_recs,
     _branched_stage,
     _chained_paths,
     _chained_stage,
+    _children_stage,
+    _closed,
     _failing_midway_stage,
     _failing_stage,
+    _held_chain_inputs,
+    _held_chain_stage,
+    _held_record_list,
+    _held_reference_stage,
+    _HoldsOnce,
     _mark,
+    _merged_stage,
+    _mode_stage,
+    _names,
     _Nothing,
+    _packable,
     _paths,
     _records,
     _remember_contexts,
@@ -32,6 +53,8 @@ from tests.zephon._internal.runners._branch_helpers import (
     _texts_from,
     _Twice,
     _unreleased,
+    _window_inputs,
+    _window_stages,
 )
 from tests.zephon._internal.runners._helpers import (
     _assert_close_waits_for_operator_execution,
@@ -52,7 +75,7 @@ from zephon._internal.ops.map_transform import MapTransform
 from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.runners.base import StageRunnerBase
 from zephon._internal.runners.branching import BRANCH_TAG
-from zephon._internal.runners.concurrent import RunnerResult
+from zephon._internal.runners.concurrent import RunnerResult, _BranchPoint
 from zephon._internal.runners.threads import ThreadStageRunner
 from zephon.observability.config import ExecutionTrackingMode
 from zephon.observability.stats import NodeMetricsDelta
@@ -1479,3 +1502,114 @@ def test_thread_runner_ends_a_branched_run_closed_early_without_an_error(
     # missing parts.
     assert context.error is None
     assert not any(pump.is_alive() for pump in context.pumps)
+
+
+@pytest.mark.parametrize("flush", [False, True], ids=["end", "flush"])
+def test_thread_runner_puts_a_held_record_where_the_input_that_released_it_was(
+    threads: MakeThreads, flush: bool
+) -> None:
+    out = list(threads(_ab_stage()).run(iter(_ab_inputs(flush=flush))))
+
+    assert _names(out) == _AB_NAMES + (["F"] if flush else [])
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_thread_runner_puts_what_a_child_released_where_its_parent_was(
+    threads: MakeThreads, deterministic: bool
+) -> None:
+    a0, b1, a2 = _packable(0, "a"), _packable(1, "b"), _packable(2, "a")
+    runner = threads(_children_stage(), deterministic=deterministic)
+
+    out = list(runner.run(iter([[a0, b1, a2]])))
+
+    assert _names(out) == _CHILDREN_NAMES
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("holding", list(_HOLDING_OPS))
+def test_thread_runner_runs_a_branch_that_holds_records_as_one_op_would(
+    threads: MakeThreads, holding: str, deterministic: bool
+) -> None:
+    # Three workers per branch op, and b's earlier records are slower, so
+    # batches finish out of order.
+    make = _HOLDING_OPS[holding]
+    reference = threads(_held_reference_stage(make()))
+    expected = list(reference.run(iter(_held_chain_inputs())))
+    runner = threads(
+        _held_chain_stage(make(), parallelism=3), deterministic=deterministic
+    )
+
+    out = list(runner.run(iter(_held_chain_inputs())))
+
+    if deterministic:
+        assert _held_record_list(out) == _held_record_list(expected)
+    else:
+        assert _closed(out) == _closed(expected)
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("window", [1, None], ids=["one-group", "default-window"])
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("algorithm", list(_WINDOW_NAMES))
+def test_thread_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
+    threads: MakeThreads,
+    monkeypatch: pytest.MonkeyPatch,
+    algorithm: str,
+    deterministic: bool,
+    window: int | None,
+) -> None:
+    # b0 is slow, so without determinism the packer's first bin may come out
+    # before it, but the flush waits for both. b5 is slow too, and the end
+    # of the stream waits for it.
+    if window is not None:
+        monkeypatch.setattr(_BranchPoint, "window", lambda self: window)
+    first, second = _window_stages(algorithm)
+    tagged = threads(first, stage_output_mode="microbatches").run(
+        iter(_window_inputs())
+    )
+    runner = threads(second, deterministic=deterministic)
+
+    out = list(runner.run(tagged))
+
+    _assert_window_names(_names(out), algorithm, deterministic=deterministic)
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+
+
+@pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
+def test_thread_runner_refuses_a_branch_op_whose_accumulator_disagrees_with_the_plan(
+    threads: MakeThreads, holds: Literal["at_plan", "at_run"], plan: str
+) -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=rf"branch op 'a': the plan says it {plan}, but .*_holds_per_lane the "
+        r"same at plan time",
+    ):
+        threads(_mode_stage(Hold(2, holds=holds)))
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_thread_runner_checks_the_accumulator_each_run_builds_before_any_data(
+    threads: MakeThreads, deterministic: bool
+) -> None:
+    runner = threads(_mode_stage(_HoldsOnce()), deterministic=deterministic)
+    outputs = runner.run(iter([[_packable(0, "a"), _packable(1, "b")]]))
+
+    with pytest.raises(RuntimeError, match=_REBUILT_REFUSED):
+        next(outputs)
+
+
+@pytest.mark.parametrize("deterministic", [True, False])
+def test_thread_runner_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart(
+    threads: MakeThreads, deterministic: bool
+) -> None:
+    runner = threads(_merged_stage(), deterministic=deterministic)
+
+    with pytest.raises(RuntimeError, match="branch ops must be record-local"):
+        list(runner.run(iter(_ab_inputs(flush=False))))

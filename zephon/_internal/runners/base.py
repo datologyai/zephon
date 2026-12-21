@@ -11,6 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar
 
+from zephon._internal.branching import holds_records
 from zephon._internal.graph import Merge, Node, Split, Stage, Vertex
 from zephon._internal.notify import (
     is_sentinel,
@@ -92,6 +93,9 @@ class BaseOperatorState:
     # The split this op feeds, when it is U: its workers tag each record it
     # outputs with the record's branch. The runner sets it.
     route: Split | None = field(init=False, default=None)
+    # For a branch op, whether the plan runs it in holding mode; None for any
+    # other op. Its branch point sets it.
+    holding_mode: bool | None = field(init=False, default=None)
     parallelism: int = field(init=False)
     accumulator_impl: Accumulator[RunnerStreamIn] = field(init=False)
     _preserves_cursor_order: bool = field(init=False)
@@ -233,6 +237,40 @@ class BaseOperatorState:
         for sentinel, _boundary_cid in self._stalled_sentinels:
             ready.append(([sentinel], 0))
         self._stalled_sentinels.clear()
+
+    def check_holding_mode(self) -> None:
+        """Fail unless the accumulator agrees with the plan about holding records.
+
+        The planner decides, from an accumulator built with an empty
+        ``ctx``, which branch ops hold records, and plans checkpoints by it.
+        A runner calls this once the op has the accumulator it will run with,
+        before the op takes any data: an accumulator that answers
+        ``_holds_per_lane`` otherwise at run time would hold records the plan
+        lets a checkpoint drop, or merge records a holding branch keeps
+        apart.
+
+        Raises:
+            RuntimeError: If ``holding_mode`` is set and the accumulator
+                holds records when the plan runs the op record by record, or
+                the other way round.
+        """
+        if self.holding_mode is None:
+            return
+        accumulator = self.accumulator_impl
+        holds = holds_records(self.node.op, accumulator)
+        if holds == self.holding_mode:
+            return
+        if self.holding_mode:
+            planned = "holds records across groups"
+        else:
+            planned = "runs record by record"
+        answer = "sets" if holds else "does not set"
+        raise RuntimeError(
+            f"branch op {self.node.name!r}: the plan says it {planned}, but the "
+            f"accumulator {type(accumulator).__name__} it built for this run "
+            f"{answer} _holds_per_lane. An op's accumulator must answer "
+            "_holds_per_lane the same at plan time (ctx={}) and at run time."
+        )
 
     def reset_buffers(self) -> None:
         """Reset the accumulator by recreating it.
@@ -467,17 +505,40 @@ class BranchStep(Generic[StateT]):
     Runners subclass it to hold what they need to run the branch point.
     """
 
-    def __init__(self, merge: Merge, chains: dict[str, list[StateT]]) -> None:
-        """Gather ``merge``'s branch ops.
+    def __init__(
+        self,
+        merge: Merge,
+        chains: dict[str, list[StateT]],
+        holding: tuple[str, ...] = (),
+    ) -> None:
+        """Gather ``merge``'s branch ops and check each one's accumulator.
 
         Args:
             merge: The merge; its split is ``merge.split``.
             chains: Branch name to its ops in order; a passthrough branch has
                 none.
+            holding: The branches whose last op the plan runs in holding
+                mode, in the router's order (``Stage.holding``).
+
+        Raises:
+            RuntimeError: If a holding branch has no op, or a branch op's
+                accumulator disagrees with the plan about holding records
+                (:meth:`BaseOperatorState.check_holding_mode`).
         """
         self.split = merge.split
         self.merge = merge
         self.chains = chains
+        self.holding = holding
+        for branch in holding:
+            if not chains.get(branch):
+                raise RuntimeError(
+                    f"the plan runs branch {branch!r} of {merge.split.name} in "
+                    "holding mode, but it has no op"
+                )
+        for branch, chain in chains.items():
+            for state in chain:
+                state.holding_mode = branch in holding and state is chain[-1]
+                state.check_holding_mode()
 
 
 class StageRunnerBase(Generic[StateT], ABC):
@@ -545,10 +606,13 @@ class StageRunnerBase(Generic[StateT], ABC):
             raise
 
     def _branch_step(
-        self, merge: Merge, chains: dict[str, list[StateT]]
+        self,
+        merge: Merge,
+        chains: dict[str, list[StateT]],
+        holding: tuple[str, ...],
     ) -> BranchStep[StateT]:
         """Build the step for one branch point; runners return a subclass."""
-        return BranchStep(merge, chains)
+        return BranchStep(merge, chains, holding)
 
     def _walk_stage(self) -> list[StateT | BranchStep[StateT]]:
         """Order the stage's ops and branch points along the graph's edges.
@@ -585,7 +649,8 @@ class StageRunnerBase(Generic[StateT], ABC):
                     in_branches.add(id(vertex))
                     vertex = state.node.inputs[0]
                 chains[branch] = chain[::-1]
-            points.append(self._branch_step(merge, chains))
+            holding = self._stage.holding.get(merge.name, ())
+            points.append(self._branch_step(merge, chains, holding))
 
         after_u = {id(point.split.input): point for point in points}
         steps: list[StateT | BranchStep[StateT]] = [
