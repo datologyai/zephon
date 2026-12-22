@@ -404,6 +404,72 @@ def test_format_opener_shared_and_closed_once(
     resolver.close.assert_called_once_with()
 
 
+def _local_shard(tmp_path: Path) -> tuple[CatalogSet, ShardLocator, bytes]:
+    data = b'{"text": "hello"}\n'
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    (origin / "data.jsonl").write_bytes(data)
+    locator = ShardLocator(
+        dataset="ds",
+        shard_id=0,
+        format="jsonl",
+        root=str(origin),
+        raw=ShardFile("data.jsonl", len(data), {}),
+    )
+    return catalog_set_from_locators([locator], tmp_path / "catalogs"), locator, data
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_shared_root_keeps_a_copy_of_each_downloaded_shard(
+    tmp_path: Path, shared: bool
+) -> None:
+    catalogs, locator, data = _local_shard(tmp_path)
+    shared_root = tmp_path / "shared"
+    cache = CacheOptions(
+        root=tmp_path / "cache", shared_root=shared_root if shared else None
+    )
+
+    resolver = build_resolver(catalogs, options=StoreOptions(cache=cache))
+    try:
+        assert resolver.resolve(locator).raw.path.read_bytes() == data
+    finally:
+        resolver.close()
+
+    kept = [p.read_bytes() for p in shared_root.rglob("*") if p.is_file()]
+    assert kept == ([data] if shared else [])
+
+
+@pytest.mark.parametrize(
+    "root,shared_root",
+    [("a", "a"), ("a", "a/shared"), ("a/cache", "a")],
+    ids=["same", "shared-inside-root", "root-inside-shared"],
+)
+def test_shared_root_and_cache_root_must_not_contain_each_other(
+    tmp_path: Path, root: str, shared_root: str
+) -> None:
+    catalogs, _, _ = _local_shard(tmp_path)
+    # Each path arrives in its own options layer, as a caller's overrides do.
+    options = StoreOptions(cache=CacheOptions(root=tmp_path / root)).merge(
+        StoreOptions(cache=CacheOptions(shared_root=tmp_path / shared_root))
+    )
+
+    with pytest.raises(ValueError, match="must not contain each other") as exc:
+        build_resolver(catalogs, options=options)
+
+    assert repr(str((tmp_path / root).resolve())) in str(exc.value)
+    assert repr(str((tmp_path / shared_root).resolve())) in str(exc.value)
+    assert not (tmp_path / "a").exists()
+
+
+def test_shared_root_requires_the_shard_cache(tmp_path: Path) -> None:
+    options = StoreOptions(
+        cache=CacheOptions(enabled=False, shared_root=tmp_path / "shared")
+    )
+
+    with pytest.raises(ValueError, match=r"set cache\.enabled=True"):
+        build_resolver(None, options=options)
+
+
 @pytest.mark.parametrize("cache_enabled", [False, True], ids=["direct", "cached"])
 def test_default_storage_is_shared_by_resolver_and_openers(
     monkeypatch: pytest.MonkeyPatch,
