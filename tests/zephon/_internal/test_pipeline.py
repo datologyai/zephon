@@ -14,11 +14,13 @@ from weakref import ref
 import pytest
 
 from tests.helpers.work import FakeIndexableWorkSource, make_inmem_dataset
+from zephon import Dataset, InMemoryShard
 from zephon._internal import pipeline as pipeline_module
 from zephon._internal.graph import Merge, Plan, Split
 from zephon._internal.pipeline import Pipeline
 from zephon._internal.record_ops import Branch
 from zephon.types import SampleBatch, SampleMeta, SampleRecord, StreamItem
+from zephon.work import StaticMixtureWorkSource
 
 
 def test_checkpoint_encoding_wraps_the_collected_state() -> None:
@@ -745,6 +747,48 @@ def test_branch_cannot_directly_follow_another_branch() -> None:
     assert _names(pipe._graph.merges) == ["merge0", "merge1"]
     assert isinstance(second.input.inputs[0], Merge)
     assert isinstance(pipe._tail, Merge) and isinstance(pipe._tail.split, Split)
+
+
+def _two_component_pipeline() -> Pipeline:
+    """A source mixing components "a" and "b"."""
+    datasets = [
+        Dataset.from_dict(name, {0: InMemoryShard([{"text": name}] * 4)})
+        for name in ("a", "b")
+    ]
+    work = StaticMixtureWorkSource(datasets, {"a": 1.0, "b": 1.0}, chunk_size=2)
+    return Pipeline(work)
+
+
+def _grouped_packer(groups: dict[str, list[str]]) -> Any:
+    def add(branch: Branch) -> Branch:
+        return branch.pack_sequences(10, num_bins=2, homogeneity="group", groups=groups)
+
+    return add
+
+
+def test_branch_checks_a_packer_s_groups_against_the_source() -> None:
+    pipe = _two_component_pipeline().map_transform(_identity)
+    nodes_before = list(pipe._graph.nodes)
+
+    with pytest.raises(ValueError, match="nope"):
+        pipe.branch(
+            _route,
+            {"text": lambda b: b, "chat": _grouped_packer({"g": ["a", "nope"]})},
+        )
+
+    assert pipe._graph.nodes == nodes_before
+    assert pipe._graph.splits == [] and pipe._graph.merges == []
+
+
+def test_branch_warns_at_its_call_of_components_in_no_group() -> None:
+    pipe = _two_component_pipeline()
+
+    with pytest.warns(UserWarning, match=r"components \['b'\] are in no group") as seen:
+        pipe.branch(_route, {"text": _grouped_packer({"g": ["a"]})})
+
+    assert [record.filename for record in seen] == [__file__]
+    (held,) = pipe._graph.nodes[1:]
+    assert held.name == "pack_sequences"
 
 
 def test_branch_invalidates_the_cached_plan() -> None:

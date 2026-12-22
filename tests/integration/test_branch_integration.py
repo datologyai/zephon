@@ -28,12 +28,9 @@ import cloudpickle
 import pytest
 
 import tests.helpers.holding
-from tests.helpers.holding import ApplyTo, Children, Combine, PassOthers
+from tests.helpers.holding import ApplyTo, Children, Combine, PassOthers, branch_op
 from tests.helpers.tokenizers import write_wordlevel_tokenizer
 from zephon import Pipeline
-
-# PR C adds Branch.pack_sequences(); until then a branch adds the op itself.
-from zephon._internal.ops.pack_sequences import PackSequences
 from zephon.io import Dataset, InMemoryShard
 from zephon.pipeline import Branch
 from zephon.types import SampleBatch, SampleRecord
@@ -900,16 +897,20 @@ def _either_tokens(payload: Any) -> Any:
     return _count_answers(payload) if kind == "chat" else payload
 
 
-def _packer() -> PackSequences:
-    return PackSequences(8, num_bins=2, tokens_field="input_ids")
+def _pack(branch: Branch) -> Branch:
+    return branch.pack_sequences(8, num_bins=2, tokens_field="input_ids")
 
 
-# The ops that end the text branch, by test id. Combine opts in through its
-# accumulator, merges every three texts, and lets a lane's held texts go when
-# one of its sources runs out.
-_HOLDING: dict[str, Callable[[], Any]] = {
-    "pack": _packer,
-    "combine": lambda: Combine(3, flush_on_exhausted=True),
+def _combine(branch: Branch) -> Branch:
+    return branch.add_op(Combine(3, flush_on_exhausted=True))
+
+
+# What adds the op that holds the text branch's records, by test id. Combine
+# opts in through its accumulator, merges every three texts, and lets a lane's
+# held texts go when one of its sources runs out.
+_HOLDING: dict[str, Callable[[Branch], Branch]] = {
+    "pack": _pack,
+    "combine": _combine,
 }
 
 
@@ -969,18 +970,16 @@ _THEN: dict[str, tuple[Callable[[Branch], Branch], Callable[[Pipeline], Pipeline
 
 
 def _holding_branches(
-    holding: Any, then: str = "none"
+    hold: Callable[[Branch], Branch], then: str = "none"
 ) -> Callable[[Pipeline], Pipeline]:
-    """Add branches whose text side tokenizes, holds in ``holding``, then ``then``."""
+    """Add branches whose text side tokenizes, holds as ``hold`` adds, then ``then``."""
     after_holding = _THEN[then][0]
 
     def add(pipe: Pipeline) -> Pipeline:
         return pipe.branch(
             _route,
             {
-                "text": lambda b: after_holding(
-                    b.map_transform(_tokens).add_op(holding)
-                ),
+                "text": lambda b: after_holding(hold(b.map_transform(_tokens))),
                 "chat": lambda b: b.map_transform(_count_answers),
                 "other": lambda b: b,
             },
@@ -990,18 +989,20 @@ def _holding_branches(
     return add
 
 
-def _holding_chain(holding: Any, then: str = "none") -> Callable[[Pipeline], Pipeline]:
+def _holding_chain(
+    hold: Callable[[Branch], Branch], then: str = "none"
+) -> Callable[[Pipeline], Pipeline]:
     """Add what _holding_branches() must match: one map, then one op that holds.
 
-    PassOthers holds the texts in ``holding``'s accumulator and passes every
-    other record through; the ops ``then`` names run on what it made alone.
+    PassOthers holds the texts in the accumulator of the op ``hold`` adds to a
+    branch and passes every other record through; the ops ``then`` names run
+    on what it made alone.
     """
     after_holding = _THEN[then][1]
 
     def add(pipe: Pipeline) -> Pipeline:
-        return after_holding(
-            pipe.map_transform(_either_tokens).add_op(PassOthers(holding, _has_tokens))
-        )
+        holding = PassOthers(branch_op(hold), _has_tokens)
+        return after_holding(pipe.map_transform(_either_tokens).add_op(holding))
 
     return add
 
@@ -1058,7 +1059,7 @@ def test_a_branch_that_holds_records_matches_one_op_that_holds_them(
     # it: packs stop at each flush, as they do in the one-op chain.
     def build(add: Callable[[Any], Callable[[Pipeline], Pipeline]], use: str) -> Any:
         pipe = _pipeline(use, tmp_path, prefetch=_PREFETCHES["prefetch"])
-        pipe = add(_HOLDING[holding]())(pipe)
+        pipe = add(_HOLDING[holding])(pipe)
         return _finish(pipe, after).options(flush_every_k_chunks=2)
 
     branched, _ = _run(build(_holding_branches, runner))
@@ -1098,7 +1099,7 @@ def test_ops_after_a_branch_s_packer_match_one_chain_that_runs_them_on_packs(
         add: Callable[[Any, str], Callable[[Pipeline], Pipeline]], use: str
     ) -> Any:
         pipe = _pipeline(use, tmp_path, prefetch=_PREFETCHES["prefetch"])
-        pipe = add(_packer(), then)(pipe)
+        pipe = add(_pack, then)(pipe)
         return _finish(pipe, "map").options(flush_every_k_chunks=2)
 
     branched, _ = _run(build(_holding_branches, runner))
@@ -1194,7 +1195,7 @@ def test_a_branch_that_holds_records_resumes_mid_pack(
 ) -> None:
     def build() -> Pipeline:
         pipe = _pipeline(runner, tmp_path, prefetch=_PREFETCHES["prefetch"])
-        pipe = _holding_branches(_HOLDING[holding](), then)(pipe)
+        pipe = _holding_branches(_HOLDING[holding], then)(pipe)
         return _finish(pipe, "map").options(flush_every_k_chunks=2)
 
     baseline, lanes, checkpoints = _run_with_lanes(build())
@@ -1224,7 +1225,9 @@ def test_a_branch_that_holds_records_continues_on_more_ranks(
     # each merged record splits in two after Combine, and some are dropped.
     def build(*, use_runner: str = runner, **options: Any) -> Pipeline:
         pipe = _pipeline(use_runner, tmp_path, lanes=4)
-        pipe = _holding_branches(Combine(3, keeps_order=True), then)(pipe)
+        pipe = _holding_branches(
+            lambda b: b.add_op(Combine(3, keeps_order=True)), then
+        )(pipe)
         return _finish(pipe, "map").options(flush_every_k_chunks=2, **options)
 
     def by_lane(items: Iterable[tuple[Any, ...]], lanes: Iterable[int]) -> Any:
@@ -1285,9 +1288,7 @@ def test_a_branch_that_holds_records_lets_them_go_when_a_source_runs_out(
             seed=0,
         )
         # What Combine lets go goes through the ops after it first.
-        pipe = add(Combine(3, flush_on_exhausted=True), then)(
-            Pipeline(work).fetch(max_batch=4)
-        )
+        pipe = add(_combine, then)(Pipeline(work).fetch(max_batch=4))
         return _options(pipe, use, lanes, (4, 16)).options(flush_every_k_chunks=4)
 
     branched = _identities(build(_holding_branches, runner))
@@ -1313,7 +1314,7 @@ def test_a_branch_that_holds_records_without_determinism_keeps_every_row_once(
     runner: str, holding: str, then: str, tmp_path: Path
 ) -> None:
     pipe = _pipeline(runner, tmp_path, lanes=4, prefetch=(4, 16))
-    pipe = _holding_branches(_HOLDING[holding](), then)(pipe)
+    pipe = _holding_branches(_HOLDING[holding], then)(pipe)
     pipe.options(deterministic=False, flush_every_k_chunks=2)
     identities = _identities(pipe)
 

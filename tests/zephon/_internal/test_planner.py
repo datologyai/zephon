@@ -506,9 +506,10 @@ def test_planner_rejects_a_second_op_that_holds_records_in_a_branch(
         match=r"op 'a_2' in branch 'a' of split0 cannot run in a branch: it holds "
         r"records across groups, and 'a_0' before it in the branch already does; "
         r"a branch may hold one such op\. Branches take stateless, record-local "
-        r"ops, and at most one op that holds records per lane \(PackSequences "
-        r"without a shuffle\), with record-local ops before or after it; add this "
-        r"op after the branch\(\) call",
+        r"ops, and at most one op that holds records per lane \(a packer: "
+        r"pack_sequences\(\) or pack_flat\(\) without a shuffle\), with "
+        r"record-local ops before or after it; add this op after the branch\(\) "
+        r"call",
     ):
         Planner().make_plan(graph)
 

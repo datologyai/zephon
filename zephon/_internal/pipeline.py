@@ -10,7 +10,7 @@ import os
 import sys
 import warnings
 import weakref
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -56,7 +56,6 @@ from zephon._internal.ops.ensure_mixture import EnsureMixture
 from zephon._internal.ops.fetch import FetchOp
 from zephon._internal.ops.map_transform import MapBatchTransform
 from zephon._internal.ops.materialize import Materialize
-from zephon._internal.ops.pack_sequences import PackSequences
 from zephon._internal.ops.prefetch import PrefetchOp
 from zephon._internal.ops.shuffle_buffer import ShuffleBuffer
 from zephon._internal.ops.tokenize_base import TokenizeBase
@@ -82,7 +81,6 @@ from zephon.observability.stats import (
     PrefetchTimingSummary,
 )
 from zephon.ops.base import BaseOp
-from zephon.ops.config import PackingAlgorithm
 from zephon.ops.grouping import DomainGroups
 from zephon.options import RuntimeOptions
 from zephon.types import SampleBatch, SampleId, SamplePayload, SampleRecord, StreamItem
@@ -390,20 +388,21 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         The branches merge back in input order before the next op, so the
         output is the same as a chain whose ops pick per record with an
         if/else. One op of a branch may instead hold records across inputs,
-        per lane: a packer (``PackSequences`` without a shuffle). Record-local
-        ops may come before and after it, so the ops after it run on that
-        branch's packs alone, as in tokenize, pack, then add loss masks. Each
+        per lane: a packer, ``pack_sequences`` or ``pack_flat``, which takes
+        no shuffle there. Record-local ops may come before and after it, so
+        the ops after it run on that branch's packs alone, as in
+        ``b.tokenize_chat(...).pack_sequences(...).map_transform(...)``. Each
         pack, and what the ops after the packer make of it, goes out where
         the record whose arrival completed the pack was; a flush or the end
         of the stream sends out what the packer still holds. The output is
         then the same as one packer that packs that branch's records and
         passes every other record through, followed by the ops after it
-        applied to the packs alone. Branches route records, so call
-        ``branch()`` before
-        ``batch()``. The branch ops run in one stage, so they all take the
-        placement any of them asks for; two different placements raise. The op
-        before the branch takes that placement too when its own is "auto", so
-        it runs in the branch ops' stage.
+        applied to the packs alone, so each pack holds one branch's records.
+        Branches route records, so call ``branch()`` before ``batch()``. The
+        branch ops run in one stage, so they all take the placement any of
+        them asks for; two different placements raise. The op before the
+        branch takes that placement too when its own is "auto", so it runs in
+        the branch ops' stage.
 
         ``explain()`` and errors number the ``branch()`` calls from 0: call
         ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops
@@ -425,7 +424,8 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
 
         Raises:
             ValueError: On an empty or invalid branch name, an unknown
-                ``default``, or a ``branch()`` right after another one.
+                ``default``, a ``branch()`` right after another one, or packing
+                ``groups`` in a branch that name no component of the source.
             TypeError: If ``by`` is not callable or a branch function does not
                 return the `Branch` it was given.
 
@@ -471,6 +471,9 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
                     f"branch {name!r} of split{index}: the function must return "
                     "the Branch it received, e.g. `lambda b: b.tokenize(...)`"
                 )
+            # warn -> _check_pack_groups -> branch -> @_mutates_graph -> caller
+            for groups in builder._groups:
+                self._check_pack_groups(groups, stacklevel=4)
             held[name] = list(builder._held)
         router = Router(by=by, branches=tuple(held), default=default)
         split = self._graph.add_split(f"split{index}", upstream, router)
@@ -900,257 +903,33 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         """
         return CollatedPipeline(self, fn, **kwargs)
 
-    def _resolve_pack_groups(
-        self,
-        homogeneity: Literal["none", "group", "full"],
-        groups: DomainGroups | Mapping[str, Sequence[str]] | None,
-    ) -> DomainGroups | None:
-        """Coerce/validate the packing ``groups`` argument.
+    def _check_pack_groups(self, groups: DomainGroups, *, stacklevel: int) -> None:
+        """Check packing ``groups`` against the source's components.
 
-        Rejects a homogeneity/groups mismatch, requires groups in group mode, and
-        validates members against the source's component vocabulary — the same
-        names packing resolves records to at runtime.
+        Members must name components of the source: the names packing resolves
+        records to at runtime. A component in no group packs as a singleton
+        domain of its own, which this warns about.
+
+        Args:
+            groups: The packer's groups.
+            stacklevel: Where the warning points, counted from this method, as
+                for ``warnings.warn``: the user's call to the packing method or
+                to ``branch()``.
         """
-        if groups is not None and homogeneity != "group":
-            raise ValueError(
-                f"groups is only valid with homogeneity='group', not {homogeneity!r}."
-            )
-        if groups is None:
-            if homogeneity == "group":
-                raise ValueError(
-                    "homogeneity='group' requires groups (pass groups=...)."
-                )
-            return None
-        spec = groups if isinstance(groups, DomainGroups) else DomainGroups(groups)
         # component_ids() is the vocabulary packing resolves members against at
         # runtime; ``dataset_ids`` is a StaticMixture-only property.
         components = self.ws.component_ids()
-        spec.validate_against(components)
+        groups.validate_against(components)
         # Ungrouped components pack as their own singleton domains by design;
         # warn so an accidentally-omitted member isn't silently self-grouped.
-        ungrouped = sorted(set(components) - set(spec.to_member_map()))
+        ungrouped = sorted(set(components) - set(groups.to_member_map()))
         if ungrouped:
             warnings.warn(
                 f"homogeneity='group': components {ungrouped} are in no group and "
                 "will pack as their own singleton domains; add them to a group if "
                 "that was unintended.",
-                stacklevel=4,  # warn -> _resolve_pack_groups -> pack_* -> @_mutates_graph -> caller
+                stacklevel=stacklevel,
             )
-        return spec
-
-    @_mutates_graph
-    def pack_sequences(
-        self,
-        max_length: int,
-        *,
-        num_bins: int | None = None,
-        max_sequences_per_bin: int | None = None,
-        algorithm: PackingAlgorithm = "first_fit",
-        tokens_field: str = "auto",
-        length_fn: Callable[[SampleRecord], int] | None = None,
-        drop_oversized: bool | None = None,
-        min_sequence_length: int = 1,
-        shuffle_strategy: Literal["random", "length", None] = None,
-        shuffle_seed: Optional[int] = None,
-        flush_strategy: Literal["fifo", "fullest"] = "fifo",
-        pack_payloads: str | Callable[[list[Any]], Any] = "keep_list",
-        candidate_pool_size: int | None = None,
-        max_candidate_age: int | None = None,
-        homogeneity: Literal["none", "group", "full"] = "none",
-        groups: DomainGroups | Mapping[str, Sequence[str]] | None = None,
-        placement: str = "auto",
-        parallelism: Optional[int] = None,
-    ) -> "Pipeline":
-        """Add a sequence-packing operator that preserves segment boundaries.
-
-        Each bin is emitted as ``{"packed_samples": [seg0, seg1, ...]}`` — an
-        ordered list of constituent records (first_fit/best_fit) or record slices
-        (wrap/best_fit_wrap). Each list element remains a distinct segment;
-        buffered algorithms may reorder segments, and best_fit_wrap may emit a
-        suffix before its remaining prefix. ``pack_payloads`` merges that list
-        (default keeps it as-is). When a callback returns a merged mapping of
-        unshifted token/media fields, use ``SampleBatch.to_training`` to convert
-        the batched packs into training tensors.
-        For built-in concatenation/padding of token-aligned fields with
-        ``positions``, use :meth:`pack_flat` instead.
-
-        Args:
-            max_length: Maximum length for packed bins.
-            max_sequences_per_bin: Optional positive bound on segments per bin;
-                split fragments count once per bin. Capped wrap emits partial
-                bins, including the final remainder.
-            num_bins: Number of bins to maintain per packing group. Required for
-                first_fit/best_fit and not allowed for wrapping algorithms.
-            algorithm: ``"first_fit"`` (default), ``"best_fit"``, ``"wrap"``, or
-                ``"best_fit_wrap"`` (candidate-based buffered wrapping with
-                length-based selection and at most one split per bin).
-            tokens_field: Token field to slice (``"auto"`` or an explicit name);
-                consumed by wrap/best_fit_wrap. first/best keep whole payloads.
-            length_fn: Optional callable measuring packing length, for
-                first_fit/best_fit only (e.g. a precomputed ``length`` field with
-                no token field to slice). ``None`` measures
-                ``len(payload[tokens_field])``. Not allowed with wrap or
-                best_fit_wrap (length is the sliced field's length).
-            drop_oversized: Whether first/best should drop records longer than
-                ``max_length``. Defaults to True for first/best and False for
-                wrap/best_fit_wrap, which split instead.
-            min_sequence_length: Remaining capacity below which a bin is emitted.
-            shuffle_strategy: Strategy for ordering sequences before packing
-                ("random", "length", or None).
-            shuffle_seed: Seed for random shuffling when shuffle_strategy="random".
-            flush_strategy: "fifo" (default) flushes oldest bins first; "fullest"
-                flushes bins with the smallest remaining capacity first.
-            pack_payloads: How to merge the segment list. "keep_list" (default),
-                "torch_tensor", "numpy_array", or a custom callable taking list[Any].
-            candidate_pool_size: best_fit_wrap only — candidate lookahead per
-                packing group. May be exceeded until the pool contains
-                ``max_length`` tokens or reaches the segment cap. Defaults to 1024.
-            max_candidate_age: best_fit_wrap only — candidate arrivals before a
-                still-buffered record is force-placed. Defaults to
-                ``8 * candidate_pool_size``.
-            homogeneity: If ``"full"``, each packed sample stays within a single
-                mixing domain (mixture component); ``"group"`` keeps it within a
-                single ``groups`` group of domains; ``"none"`` (default) mixes
-                freely. See :meth:`PackSequences.__init__`.
-            groups: Required for ``homogeneity="group"`` — a
-                :class:`zephon.ops.DomainGroups` or ``{group: [component, ...]}``
-                mapping naming which mixing domains may share a packed sample.
-                Members are mixture-component names (the source's
-                ``component_ids``), validated against them at build time.
-            placement: Placement strategy for this operator.
-            parallelism: Worker count for materializing packed-bin payloads.
-                Bin assignment remains serial, so output is unchanged.
-        """
-        op = PackSequences(
-            max_length=max_length,
-            max_sequences_per_bin=max_sequences_per_bin,
-            num_bins=num_bins,
-            length_fn=length_fn,
-            algorithm=algorithm,
-            output="envelope",
-            tokens_field=tokens_field,
-            drop_oversized=drop_oversized,
-            min_sequence_length=min_sequence_length,
-            shuffle_strategy=shuffle_strategy,
-            shuffle_seed=shuffle_seed,
-            flush_strategy=flush_strategy,
-            pack_payloads=pack_payloads,
-            candidate_pool_size=candidate_pool_size,
-            max_candidate_age=max_candidate_age,
-            homogeneity=homogeneity,
-            groups=self._resolve_pack_groups(homogeneity, groups),
-        )
-        self._attach(
-            "pack_sequences",
-            op,
-            placement=placement,
-            parallelism=parallelism,
-        )
-        return self
-
-    @_mutates_graph
-    def pack_flat(
-        self,
-        max_length: int,
-        *,
-        num_bins: int | None = None,
-        max_sequences_per_bin: int | None = None,
-        algorithm: PackingAlgorithm = "first_fit",
-        tokens_field: str = "auto",
-        pad_token_id: Optional[int] = None,
-        emit_positions: bool = True,
-        drop_oversized: bool | None = None,
-        min_sequence_length: int = 1,
-        shuffle_strategy: Literal["random", "length", None] = None,
-        shuffle_seed: Optional[int] = None,
-        flush_strategy: Literal["fifo", "fullest"] = "fifo",
-        candidate_pool_size: int | None = None,
-        max_candidate_age: int | None = None,
-        homogeneity: Literal["none", "group", "full"] = "none",
-        groups: DomainGroups | Mapping[str, Sequence[str]] | None = None,
-        placement: str = "auto",
-        parallelism: Optional[int] = None,
-    ) -> "Pipeline":
-        """Add a sequence-packing operator that emits flat training records.
-
-        Each bin is emitted flat as ``{tokens_field: concat[+pad], "positions"?}``
-        — no ``packed_samples`` — so ``SampleBatch.to_training`` consumes it
-        directly (``positions`` is surfaced automatically). Uncapped ``wrap``
-        emits only full bins. Capped wrap and the other algorithms pad partial
-        bins, including their final remainder, to ``max_length`` with
-        ``pad_token_id``.
-        Buffered algorithms may reorder segments, and best_fit_wrap may emit a
-        suffix before its remaining prefix. When ``emit_positions=True``, positions
-        still reset at every emitted segment; they do not restore source order.
-        Only the token field and length-aligned sliceable fields survive; scalar
-        and non-aligned payload is dropped (use :meth:`pack_sequences` to keep it).
-
-        Args:
-            max_length: Fixed length of every emitted record.
-            max_sequences_per_bin: Optional positive bound on real segments per
-                output bin, excluding padding. Split fragments count once per bin.
-            num_bins: Number of bins to maintain per packing group. Required for
-                first_fit/best_fit and not allowed for wrapping algorithms.
-            algorithm: ``"first_fit"`` (default), ``"best_fit"``, ``"wrap"``, or
-                ``"best_fit_wrap"`` (candidate-based buffered wrapping with
-                length-based selection and at most one split per bin).
-            tokens_field: Token field to concatenate (``"auto"`` or explicit name).
-            pad_token_id: Fill value for the token field when padding partial
-                bins (aligned fields pad with 0). Required for first_fit,
-                best_fit, best_fit_wrap, and capped wrap; unused for uncapped
-                wrap. Any embeddable id works —
-                ``to_training`` masks the pad tail from the loss by position
-                (``meta.padding_length``), not by id.
-            emit_positions: Include the ``positions`` array marking document
-                boundaries (``cumsum(positions == 0) - 1`` → doc ids). Defaults to
-                True; set False for classic concatenated blocks.
-            drop_oversized: Whether first/best should drop records longer than
-                ``max_length``. Defaults to True for first/best and False for
-                wrap/best_fit_wrap, which split instead.
-            min_sequence_length: Remaining capacity below which a bin is emitted.
-            shuffle_strategy: Strategy for ordering sequences before packing.
-            shuffle_seed: Seed for random shuffling when shuffle_strategy="random".
-            flush_strategy: "fifo" (default) or "fullest" when num_bins is reached.
-            candidate_pool_size: best_fit_wrap only — candidate lookahead per
-                packing group. May be exceeded until the pool contains
-                ``max_length`` tokens or reaches the segment cap. Defaults to 1024.
-            max_candidate_age: best_fit_wrap only — candidate arrivals before a
-                still-buffered record is force-placed. Defaults to
-                ``8 * candidate_pool_size``.
-            homogeneity: If ``"full"``, each packed sample stays within a single
-                mixing domain (mixture component); ``"group"`` keeps it within a
-                single ``groups`` group of domains; ``"none"`` (default) mixes
-                freely. See :meth:`PackSequences.__init__`.
-            groups: Required for ``homogeneity="group"`` — a
-                :class:`zephon.ops.DomainGroups` or ``{group: [component, ...]}``
-                mapping naming which mixing domains may share a packed sample.
-                Members are mixture-component names (the source's
-                ``component_ids``), validated against them at build time.
-            placement: Placement strategy for this operator.
-            parallelism: Worker count for materializing packed-bin payloads.
-                Bin assignment remains serial, so output is unchanged.
-        """
-        op = PackSequences(
-            max_length=max_length,
-            max_sequences_per_bin=max_sequences_per_bin,
-            num_bins=num_bins,
-            algorithm=algorithm,
-            output="flat",
-            tokens_field=tokens_field,
-            drop_oversized=drop_oversized,
-            min_sequence_length=min_sequence_length,
-            shuffle_strategy=shuffle_strategy,
-            shuffle_seed=shuffle_seed,
-            flush_strategy=flush_strategy,
-            emit_positions=emit_positions,
-            pad_token_id=pad_token_id,
-            candidate_pool_size=candidate_pool_size,
-            max_candidate_age=max_candidate_age,
-            homogeneity=homogeneity,
-            groups=self._resolve_pack_groups(homogeneity, groups),
-        )
-        self._attach("pack_flat", op, placement=placement, parallelism=parallelism)
-        return self
 
     def enable_observability(
         self,
