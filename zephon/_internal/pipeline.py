@@ -393,8 +393,9 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         the ops after it run on that branch's packs alone, as in
         ``b.tokenize_chat(...).pack_sequences(...).map_transform(...)``. Each
         pack, and what the ops after the packer make of it, goes out where
-        the record whose arrival completed the pack was; a flush or the end
-        of the stream sends out what the packer still holds. The output is
+        the record whose arrival released the pack was; a flush or the end
+        of the stream sends out what the packer still holds, or drops it as
+        the packer's algorithm says. The output is
         then the same as one packer that packs that branch's records and
         passes every other record through, followed by the ops after it
         applied to the packs alone, so each pack holds one branch's records.
@@ -402,7 +403,8 @@ class Pipeline(_RecordOps, Generic[_Item_co]):
         branch ops run in one stage, so they all take the placement any of
         them asks for; two different placements raise. The op before the
         branch takes that placement too when its own is "auto", so it runs in
-        the branch ops' stage.
+        the branch ops' stage; one that asks for another placement keeps a
+        stage of its own and routes its records into theirs.
 
         ``explain()`` and errors number the ``branch()`` calls from 0: call
         ``i`` routes at ``split{i}`` and merges at ``merge{i}``, and its ops

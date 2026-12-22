@@ -73,8 +73,8 @@ class _RecordOps:
     Each method builds one op, a stateless, record-local op or a packer, and
     hands it to ``_attach``: `Pipeline` appends it to the graph, while `Branch`
     holds it until ``Pipeline.branch()`` wires it after U. The packers check
-    their arguments through ``_check_pack_shuffle`` and ``_check_pack_groups``,
-    which differ between the two.
+    their arguments through ``_check_pack_shuffle`` and, once built,
+    ``_check_pack_groups``, which differ between the two.
     """
 
     def _invalidate_plan(self) -> None:
@@ -629,11 +629,10 @@ class _RecordOps:
         homogeneity: Literal["none", "group", "full"],
         groups: DomainGroups | Mapping[str, Sequence[str]] | None,
     ) -> DomainGroups | None:
-        """Coerce and check the packing ``groups`` argument.
+        """Coerce the packing ``groups`` argument and check its shape.
 
         Rejects a homogeneity/groups mismatch and requires groups in group
-        mode, then hands them to ``_check_pack_groups``, which checks members
-        against the source's components.
+        mode. ``_attach_packer`` checks the members once the packer is built.
         """
         if groups is not None and homogeneity != "group":
             raise ValueError(
@@ -645,11 +644,27 @@ class _RecordOps:
                     "homogeneity='group' requires groups (pass groups=...)."
                 )
             return None
-        spec = groups if isinstance(groups, DomainGroups) else DomainGroups(groups)
-        # warn -> _check_pack_groups -> _packing_groups -> pack_* ->
-        # @_mutates_graph -> caller
-        self._check_pack_groups(spec, stacklevel=5)
-        return spec
+        return groups if isinstance(groups, DomainGroups) else DomainGroups(groups)
+
+    def _attach_packer(
+        self,
+        name: str,
+        op: PackSequences,
+        groups: DomainGroups | None,
+        *,
+        placement: str,
+        parallelism: Optional[int],
+    ) -> None:
+        """Check a built packer's ``groups``, then attach it.
+
+        Running after the constructor keeps a packer that failed to build from
+        leaving its groups for ``Pipeline.branch()`` to check.
+        """
+        if groups is not None:
+            # warn -> _check_pack_groups -> _attach_packer -> pack_* ->
+            # @_mutates_graph -> caller
+            self._check_pack_groups(groups, stacklevel=5)
+        self._attach(name, op, placement=placement, parallelism=parallelism)
 
     @_mutates_graph
     def pack_sequences(
@@ -688,8 +703,10 @@ class _RecordOps:
         ``positions``, use :meth:`pack_flat` instead.
 
         In a `Branch`, the packer packs that branch's records alone, and each
-        pack goes out where the record whose arrival completed it was. A branch
-        pushes records into it one at a time, so it takes no shuffle.
+        pack goes out where the record whose arrival released it was. With
+        first_fit or best_fit, that can be a later record that fit in no open
+        bin. A branch pushes records into it one at a time, so it takes no
+        shuffle.
 
         Args:
             max_length: Maximum length for packed bins.
@@ -743,6 +760,7 @@ class _RecordOps:
             Self for method chaining.
         """
         self._check_pack_shuffle(shuffle_strategy, shuffle_seed)
+        spec = self._packing_groups(homogeneity, groups)
         op = PackSequences(
             max_length=max_length,
             max_sequences_per_bin=max_sequences_per_bin,
@@ -760,13 +778,10 @@ class _RecordOps:
             candidate_pool_size=candidate_pool_size,
             max_candidate_age=max_candidate_age,
             homogeneity=homogeneity,
-            groups=self._packing_groups(homogeneity, groups),
+            groups=spec,
         )
-        self._attach(
-            "pack_sequences",
-            op,
-            placement=placement,
-            parallelism=parallelism,
+        self._attach_packer(
+            "pack_sequences", op, spec, placement=placement, parallelism=parallelism
         )
         return self
 
@@ -808,8 +823,10 @@ class _RecordOps:
         and non-aligned payload is dropped (use :meth:`pack_sequences` to keep it).
 
         In a `Branch`, the packer packs that branch's records alone, and each
-        pack goes out where the record whose arrival completed it was. A branch
-        pushes records into it one at a time, so it takes no shuffle.
+        pack goes out where the record whose arrival released it was. With
+        first_fit or best_fit, that can be a later record that fit in no open
+        bin. A branch pushes records into it one at a time, so it takes no
+        shuffle.
 
         Args:
             max_length: Fixed length of every emitted record.
@@ -862,6 +879,7 @@ class _RecordOps:
             Self for method chaining.
         """
         self._check_pack_shuffle(shuffle_strategy, shuffle_seed)
+        spec = self._packing_groups(homogeneity, groups)
         op = PackSequences(
             max_length=max_length,
             max_sequences_per_bin=max_sequences_per_bin,
@@ -879,9 +897,11 @@ class _RecordOps:
             candidate_pool_size=candidate_pool_size,
             max_candidate_age=max_candidate_age,
             homogeneity=homogeneity,
-            groups=self._packing_groups(homogeneity, groups),
+            groups=spec,
         )
-        self._attach("pack_flat", op, placement=placement, parallelism=parallelism)
+        self._attach_packer(
+            "pack_flat", op, spec, placement=placement, parallelism=parallelism
+        )
         return self
 
 

@@ -780,6 +780,22 @@ def test_branch_checks_a_packer_s_groups_against_the_source() -> None:
     assert pipe._graph.splits == [] and pipe._graph.merges == []
 
 
+def test_branch_ignores_the_groups_of_a_packer_that_failed_to_build() -> None:
+    pipe = _two_component_pipeline().map_transform(_identity)
+
+    def fall_back(branch: Branch) -> Branch:
+        # first_fit pack_flat needs a pad_token_id, so this packer never builds.
+        with pytest.raises(ValueError, match="pad_token_id"):
+            branch.pack_flat(
+                10, num_bins=1, homogeneity="group", groups={"g": ["nope"]}
+            )
+        return branch.pack_sequences(10, num_bins=1)
+
+    pipe.branch(_route, {"text": fall_back})
+
+    assert pipe._graph.nodes[-1].name == "pack_sequences"
+
+
 def test_branch_warns_at_its_call_of_components_in_no_group() -> None:
     pipe = _two_component_pipeline()
 
