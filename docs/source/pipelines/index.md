@@ -52,10 +52,11 @@ responsibilities between the Zephon and PyTorch libraries.
 The rest of this section takes you through the life of a `Pipeline`, from definition to
 production. We start with an overview of how Zephon executes `Pipeline`s, then cover the
 built-in operators for turning raw samples into training data (preparing, shuffling,
-mixing, packing, and batching records), and then discuss what you need to know to run a
-`Pipeline` in a real training job, from performance tuning to distributed training and
-checkpointing. Finally, we'll close out this section with how you can write your own
-operators for pipelines that need more than the built-in ones that we provide.
+mixing, and packing records, routing each kind of record through its own branch, and
+batching), and then discuss what you need to know to run a `Pipeline` in a real training
+job, from performance tuning to distributed training and checkpointing. Finally, we'll
+close out this section with how you can write your own operators for pipelines that need
+more than the built-in ones that we provide.
 
 ```{toctree}
 :maxdepth: 2
@@ -64,6 +65,7 @@ how_pipelines_run
 preparing_samples
 shuffling_and_maintaining_mixtures
 packing
+branches
 building_training_batches
 inspecting_and_tuning_pipelines
 distributed_training

@@ -33,6 +33,7 @@ pytestmark = [
 
 Runner = Literal["inline", "threads", "process"]
 ShuffleAlgorithm = Literal["streaming", "block", "block_warmup"]
+Holder = Literal["combine", "pack"]
 
 _MAX_EXAMPLES = int(os.environ.get("ZEPHON_FUZZ_EXAMPLES", "12"))
 _DERANDOMIZE = os.environ.get("ZEPHON_FUZZ_DERANDOMIZE", "1") != "0"
@@ -57,8 +58,10 @@ class CheckpointScenario:
     seed: int
     runners: tuple[Runner, ...]
     # The branch of even samples ends in an op that holds records, joining
-    # every two of a lane into one.
+    # every two of a lane into one: Combine, or a packer whose packs a map
+    # then turns into joined records.
     branch_holds: bool = False
+    holder: Holder = "combine"
     # With branch_holds, the ops after the holding op in that branch: none, a
     # 1:1 map, a map that drops some joined records, or two children each.
     after_holding: Literal["mark", "drop", "children"] | None = None
@@ -106,6 +109,9 @@ def checkpoint_scenarios(draw: st.DrawFn) -> CheckpointScenario:
             )
         ),
         branch_holds=branch_holds,
+        holder=(
+            draw(st.sampled_from(["combine", "pack"])) if branch_holds else "combine"
+        ),
         after_holding=(
             draw(st.sampled_from([None, "mark", "drop", "children"]))
             if branch_holds
@@ -130,8 +136,14 @@ def _make_pipeline(scenario: CheckpointScenario, *, runner: Runner) -> Pipeline:
         # Even samples go through an op, or more; odd ones pass through.
         def even(branch: Branch) -> Branch:
             branch.map_transform(_shout, parallelism=scenario.max_workers)
-            if scenario.branch_holds:
+            if scenario.branch_holds and scenario.holder == "combine":
                 branch.add_op(Combine(2, join=_join_texts))
+            elif scenario.branch_holds:
+                # Every sample measures one, so a bin of two closes on the
+                # lane's second sample, as Combine(2) lets two go.
+                branch.pack_sequences(
+                    2, num_bins=1, length_fn=_one, pack_payloads=_join_texts
+                ).map_transform(_unpack, parallelism=scenario.max_workers)
             if scenario.after_holding == "mark":
                 branch.map_transform(_mark_joined, parallelism=scenario.max_workers)
             elif scenario.after_holding == "drop":
@@ -202,6 +214,16 @@ def _shout(payload: dict) -> dict:
 def _join_texts(payloads: list[dict]) -> dict:
     """One payload whose text ends with the last sample's index."""
     return {"text": "+".join(payload["text"] for payload in payloads)}
+
+
+def _one(record: object) -> int:
+    """Give every sample a packing length of one."""
+    return 1
+
+
+def _unpack(payload: dict) -> dict:
+    """Turn a pack of joined texts into the joined record Combine gives."""
+    return payload["packed_samples"]
 
 
 def _mark_joined(payload: dict) -> dict:
@@ -453,16 +475,19 @@ def test_repeated_checkpoint_restores_tail_round_robin_pointer() -> None:
     assert first + second + final == baseline
 
 
+@pytest.mark.parametrize("holder", ["combine", "pack"])
 @pytest.mark.parametrize("after_holding", [None, "drop", "children"])
 @pytest.mark.parametrize("pack_max_length", [None, 8], ids=["records", "pack"])
 def test_a_branch_that_holds_records_replays_exactly(
     pack_max_length: int | None,
     after_holding: Literal["drop", "children"] | None,
+    holder: Holder,
 ) -> None:
     """A checkpoint while the branch holds an even sample resumes exactly.
 
     So does one with an op after the holding op, whose outputs go out where
-    the joined record would have.
+    the joined record would have. The branch holds in Combine, or packs with
+    ``Branch.pack_sequences`` and turns each pack into a joined record.
     """
     scenario = CheckpointScenario(
         sample_count=32,
@@ -480,6 +505,7 @@ def test_a_branch_that_holds_records_replays_exactly(
         seed=0,
         runners=("threads", "inline"),
         branch_holds=True,
+        holder=holder,
         after_holding=after_holding,
     )
     baseline, _ = consume_windows(_make_pipeline(scenario, runner="inline"))

@@ -18,6 +18,8 @@ that lets an op other than ``PackSequences`` hold records in a branch:
   the others through, so ``PassOthers`` followed by ``ApplyTo`` is what a
   branch with ops after its holding op must give.
 - :class:`Children` splits each record into children, a 1:n record-local op.
+- :func:`branch_op` gives the op a `Branch` method builds, such as
+  ``pack_sequences``, for ``PassOthers`` or ``ApplyTo`` to wrap.
 """
 
 from __future__ import annotations
@@ -29,7 +31,19 @@ from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
 from zephon.ops.children import pack_meta, spawn_child
 from zephon.ops.traits import OpTraits
+from zephon.pipeline import Branch
 from zephon.types import SampleRecord
+
+
+def branch_op(add: Callable[[Branch], Branch]) -> BaseOp:
+    """Return the one op ``add`` puts in an empty `Branch`.
+
+    A one-chain reference wraps it in :class:`PassOthers` or :class:`ApplyTo`,
+    so it runs the op the branch it checks runs, built by the same method
+    with the same arguments, as in ``branch_op(lambda b: b.pack_sequences(8))``.
+    """
+    (held,) = add(Branch("reference"))._held
+    return held.op
 
 
 class HoldingCounting(CountingAccumulator[SampleRecord]):

@@ -342,10 +342,10 @@ class Planner:
                             f"op {node.name!r} in branch {branch!r} of "
                             f"{merge.split.name} cannot run in a branch: {reason}. "
                             "Branches take stateless, record-local ops, and at "
-                            "most one op that holds records per lane "
-                            "(PackSequences without a shuffle), with record-local "
-                            "ops before or after it; add this op after the "
-                            "branch() call."
+                            "most one op that holds records per lane (a packer: "
+                            "pack_sequences() or pack_flat() without a shuffle), "
+                            "with record-local ops before or after it; add this "
+                            "op after the branch() call."
                         )
             holding[id(merge)] = tuple(b for b in merge.branches if b in held)
         return holding
