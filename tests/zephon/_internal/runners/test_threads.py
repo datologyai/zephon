@@ -12,9 +12,11 @@ import pytest
 from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
     _AB_NAMES,
+    _AFTER_OPS,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _CHILDREN_NAMES,
+    _CLOSE_LANES,
     _HOLDING_OPS,
     _MODE_MISMATCHES,
     _REBUILT_REFUSED,
@@ -29,7 +31,11 @@ from tests.zephon._internal.runners._branch_helpers import (
     _chained_paths,
     _chained_stage,
     _children_stage,
+    _close_lanes_inputs,
+    _close_lanes_reference,
+    _close_lanes_stage,
     _closed,
+    _closers,
     _failing_midway_stage,
     _failing_stage,
     _held_chain_inputs,
@@ -1553,6 +1559,56 @@ def test_thread_runner_runs_a_branch_that_holds_records_as_one_op_would(
 
 
 @pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("after", list(_AFTER_OPS))
+@pytest.mark.parametrize("holding", list(_HOLDING_OPS))
+def test_thread_runner_runs_the_ops_after_a_holding_op_as_one_chain_would(
+    threads: MakeThreads, holding: str, after: str, deterministic: bool
+) -> None:
+    # Three workers for each op after the holding op too, so their batches
+    # also finish out of order.
+    make, then = _HOLDING_OPS[holding], _AFTER_OPS[after]
+    reference = threads(_held_reference_stage(make(), after=then()))
+    expected = list(reference.run(iter(_held_chain_inputs())))
+    runner = threads(
+        _held_chain_stage(make(), after=then(), parallelism=3),
+        deterministic=deterministic,
+    )
+
+    out = list(runner.run(iter(_held_chain_inputs())))
+
+    if deterministic:
+        assert _held_record_list(out) == _held_record_list(expected)
+    else:
+        assert _closers(out) == _closers(expected)
+    (point,) = runner._points
+    assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("deterministic", [True, False])
+@pytest.mark.parametrize("max_batch", [1, 2, 64])
+def test_thread_runner_runs_a_close_flush_from_several_lanes_in_input_order(
+    threads: MakeThreads, max_batch: int, deterministic: bool
+) -> None:
+    # The close group's pieces go out in piece order, so the order holds
+    # without determinism too.
+    expected = list(
+        threads(_close_lanes_reference(max_batch)).run(iter(_close_lanes_inputs()))
+    )
+    runner = threads(
+        _close_lanes_stage(max_batch, parallelism=3), deterministic=deterministic
+    )
+
+    out = list(runner.run(iter(_close_lanes_inputs())))
+
+    assert [record.meta.lane_id for record in out] == _CLOSE_LANES
+    assert _held_record_list(out) == _held_record_list(expected)
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("children", [False, True], ids=["last", "children-after"])
 @pytest.mark.parametrize("window", [1, None], ids=["one-group", "default-window"])
 @pytest.mark.parametrize("deterministic", [True, False])
 @pytest.mark.parametrize("algorithm", list(_WINDOW_NAMES))
@@ -1562,13 +1618,15 @@ def test_thread_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_e
     algorithm: str,
     deterministic: bool,
     window: int | None,
+    children: bool,
 ) -> None:
     # b0 is slow, so without determinism the packer's first bin may come out
     # before it, but the flush waits for both. b5 is slow too, and the end
-    # of the stream waits for it.
+    # of the stream waits for it. With children, what the flush and the end
+    # release goes through the op after the packer first.
     if window is not None:
         monkeypatch.setattr(_BranchPoint, "window", lambda self: window)
-    first, second = _window_stages(algorithm)
+    first, second = _window_stages(algorithm, children=children)
     tagged = threads(first, stage_output_mode="microbatches").run(
         iter(_window_inputs())
     )
@@ -1576,9 +1634,12 @@ def test_thread_runner_sends_out_what_a_branch_holds_before_a_flush_and_at_the_e
 
     out = list(runner.run(tagged))
 
-    _assert_window_names(_names(out), algorithm, deterministic=deterministic)
+    _assert_window_names(
+        _names(out), algorithm, deterministic=deterministic, children=children
+    )
     (point,) = runner._points
     assert point.aggregator.open_groups == 0
+    assert _unreleased(point) == {}
 
 
 @pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
@@ -1605,11 +1666,16 @@ def test_thread_runner_checks_the_accumulator_each_run_builds_before_any_data(
         next(outputs)
 
 
+@pytest.mark.parametrize(
+    "after_holding", [False, True], ids=["alone", "after-holding-op"]
+)
 @pytest.mark.parametrize("deterministic", [True, False])
 def test_thread_runner_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart(
-    threads: MakeThreads, deterministic: bool
+    threads: MakeThreads, deterministic: bool, after_holding: bool
 ) -> None:
-    runner = threads(_merged_stage(), deterministic=deterministic)
+    runner = threads(
+        _merged_stage(after_holding=after_holding), deterministic=deterministic
+    )
 
     with pytest.raises(RuntimeError, match="branch ops must be record-local"):
         list(runner.run(iter(_ab_inputs(flush=False))))

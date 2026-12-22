@@ -513,31 +513,47 @@ class BranchStep(Generic[StateT]):
     ) -> None:
         """Gather ``merge``'s branch ops and check each one's accumulator.
 
+        In each branch the plan runs in holding mode, the holding op is the
+        one op the planner found to hold records (:func:`holds_records`,
+        with the accumulator built for the plan); the planner admits one per
+        branch. Every other branch op runs record by record.
+
         Args:
             merge: The merge; its split is ``merge.split``.
             chains: Branch name to its ops in order; a passthrough branch has
                 none.
-            holding: The branches whose last op the plan runs in holding
-                mode, in the router's order (``Stage.holding``).
+            holding: The branches with an op the plan runs in holding mode,
+                in the router's order (``Stage.holding``).
 
         Raises:
-            RuntimeError: If a holding branch has no op, or a branch op's
-                accumulator disagrees with the plan about holding records
+            RuntimeError: If a holding branch has no op that holds records,
+                or more than one, or a branch op's accumulator disagrees with
+                the plan about holding records
                 (:meth:`BaseOperatorState.check_holding_mode`).
         """
         self.split = merge.split
         self.merge = merge
         self.chains = chains
         self.holding = holding
+        # A holding branch's name to its holding op's position in its chain.
+        self.holders: dict[str, int] = {}
         for branch in holding:
-            if not chains.get(branch):
+            chain = chains.get(branch, [])
+            found = [
+                position
+                for position, state in enumerate(chain)
+                if holds_records(state.node.op)
+            ]
+            if len(found) != 1:
                 raise RuntimeError(
                     f"the plan runs branch {branch!r} of {merge.split.name} in "
-                    "holding mode, but it has no op"
+                    f"holding mode, but {len(found)} of its ops hold records; "
+                    "it needs exactly one"
                 )
+            self.holders[branch] = found[0]
         for branch, chain in chains.items():
-            for state in chain:
-                state.holding_mode = branch in holding and state is chain[-1]
+            for position, state in enumerate(chain):
+                state.holding_mode = self.holders.get(branch) == position
                 state.check_holding_mode()
 
 

@@ -125,8 +125,9 @@ class Stage:
     splits whose input, U, runs in this stage: U's workers call the split's
     router on each record U outputs, so no pump thread reads a payload to
     route it. ``holding`` maps each merge of this stage, by name, to the
-    branches whose last op the plan runs in holding mode, in the router's
-    order. The runner runs every other branch op record by record.
+    branches with an op the plan runs in holding mode, one per branch, in
+    the router's order. The runner runs every other branch op record by
+    record, before or after that op.
     """
 
     name: str

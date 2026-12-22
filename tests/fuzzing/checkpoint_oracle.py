@@ -5,6 +5,7 @@
 
 import json
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,6 +116,31 @@ def assert_source_contributors_closed_once(
         if contributor.is_last_child
     ]
     assert Counter(closing) == Counter(expected)
+
+
+def assert_source_contributors_closed_at_most_once(
+    windows: list[ObservedWindow],
+    expected: list[SampleId],
+    *,
+    required: Collection[SampleId] = (),
+) -> None:
+    """Assert no source offset is closed twice, or closed without being expected.
+
+    For pipelines that drop records: a dropped record's offsets close with
+    tombstones, which the consumer never sees. Offsets no op can drop,
+    ``required``, must still close exactly once.
+    """
+    closing = Counter(
+        contributor.cursor[3]
+        for window in windows
+        for record in window
+        for contributor in record.contributors
+        if contributor.is_last_child
+    )
+    assert max(closing.values(), default=0) <= 1
+    assert set(closing) <= set(expected)
+    lost = [sample_id for sample_id in required if closing[sample_id] != 1]
+    assert not lost, f"source offsets no op drops never closed: {lost}"
 
 
 def assert_same_record_multiset(

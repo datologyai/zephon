@@ -462,20 +462,97 @@ def test_planner_keeps_cursor_order_when_no_branch_holds_records(op: BaseOp) -> 
     assert [stage.holding for stage in plan.stages] == [{}]
 
 
-def test_planner_rejects_an_op_that_holds_records_before_its_branch_s_last() -> None:
+@pytest.mark.parametrize(
+    "after",
+    [[DelayById()], [DelayById(), MapTransform(lambda p: p)]],
+    ids=["one-op", "two-ops"],
+)
+def test_planner_lets_record_local_ops_follow_an_op_that_holds_records(
+    after: list[BaseOp],
+) -> None:
     graph = Graph()
     branch_point(
         graph,
         graph.add("u", DelayById()),
-        {"a": [PackSequences(10, num_bins=1), DelayById()], "b": None},
+        {"a": [DelayById(), PackSequences(10, num_bins=1), *after], "b": None},
+    )
+
+    plan = Planner().make_plan(graph)
+
+    # The merge still puts what the ops after the packer make of a pack where
+    # the input that released the pack was.
+    assert plan.preserves_cursor_order is False
+    assert plan.indexable is False
+    assert [stage.holding for stage in plan.stages] == [{"merge0": ("a",)}]
+
+
+@pytest.mark.parametrize(
+    "second",
+    [PackSequences(10, num_bins=1), Combine(2)],
+    ids=["pack-sequences", "opted-in"],
+)
+def test_planner_rejects_a_second_op_that_holds_records_in_a_branch(
+    second: BaseOp,
+) -> None:
+    graph = Graph()
+    branch_point(
+        graph,
+        graph.add("u", DelayById()),
+        {"a": [PackSequences(10, num_bins=1), DelayById(), second], "b": None},
     )
 
     with pytest.raises(
         ValueError,
-        match=r"op 'a_0' in branch 'a' of split0 cannot run in a branch: it holds "
-        r"records across groups, which only the last op of a branch may do\. "
-        r"Branches take stateless, record-local ops, and as their last op one that "
-        r"holds records per lane .*add this op after the branch\(\) call",
+        match=r"op 'a_2' in branch 'a' of split0 cannot run in a branch: it holds "
+        r"records across groups, and 'a_0' before it in the branch already does; "
+        r"a branch may hold one such op\. Branches take stateless, record-local "
+        r"ops, and at most one op that holds records per lane \(PackSequences "
+        r"without a shuffle\), with record-local ops before or after it; add this "
+        r"op after the branch\(\) call",
+    ):
+        Planner().make_plan(graph)
+
+
+class _Traits(DelayById):
+    """A record-local op, but for the traits it is given."""
+
+    def __init__(self, **traits: Any) -> None:
+        super().__init__()
+        self._traits = OpTraits(**{"preserves_cursor_order": True, **traits})
+
+    def traits(self) -> OpTraits:
+        return self._traits
+
+
+@pytest.mark.parametrize(
+    ("after", "reason"),
+    [
+        (ShuffleBuffer(buffer_size=4), "it does not preserve cursor order"),
+        (Batch(microbatch_size=4), "its accumulator BatchAccumulator may hold"),
+        (
+            _Traits(requires_serial_state=True),
+            r"it keeps serial state across calls \(requires_serial_state=True\)",
+        ),
+        (
+            _Traits(batch_shape_sensitive=True),
+            r"its output depends on batch shape \(batch_shape_sensitive=True\)",
+        ),
+    ],
+    ids=["shuffle-buffer", "batch", "serial-state", "batch-shape"],
+)
+def test_planner_rejects_an_op_after_the_holding_op_that_is_not_record_local(
+    after: BaseOp, reason: str
+) -> None:
+    graph = Graph()
+    branch_point(
+        graph,
+        graph.add("u", DelayById()),
+        {"a": [PackSequences(10, num_bins=1), after], "b": None},
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=rf"op 'a_1' in branch 'a' of split0 cannot run in a branch: {reason}",
     ):
         Planner().make_plan(graph)
 

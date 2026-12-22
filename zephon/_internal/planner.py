@@ -309,39 +309,43 @@ class Planner:
 
         The runner flushes a record-local branch op after every slice of the
         split's output, so its output must not depend on how its input is cut
-        into batches. A branch's last op may instead hold records across
-        groups, as ``PackSequences`` does; the ops before it stay
-        record-local.
+        into batches. One op of a branch may instead hold records across
+        groups, as ``PackSequences`` does; the ops before and after it stay
+        record-local, and each output of an op after it goes out where the
+        holding op's batch it came from would.
 
         Returns:
-            For each merge, by ``id()``: the branches whose last op holds
-            records, in the router's order. The runner runs them in holding
-            mode and checks that each op's accumulator agrees.
+            For each merge, by ``id()``: the branches with an op that holds
+            records, in the router's order. The runner runs that op in
+            holding mode and checks that each op's accumulator agrees.
         """
         holding: dict[int, tuple[str, ...]] = {}
         for merge in merges:
             held: list[str] = []
             for branch, chain in branch_ops[id(merge)].items():
-                for node, after in zip(chain, [*chain[1:], None]):
-                    holds = holds_records(node.op)
-                    if holds and after is None:
-                        reason = holding_violation(node)
-                        held.append(branch)
-                    elif holds:
-                        reason = (
-                            "it holds records across groups, which only the last "
-                            "op of a branch may do"
-                        )
-                    else:
+                holder: Node | None = None
+                for node in chain:
+                    if not holds_records(node.op):
                         reason = record_local_violation(node)
+                    elif holder is None:
+                        reason = holding_violation(node)
+                        holder = node
+                        held.append(branch)
+                    else:
+                        reason = (
+                            "it holds records across groups, and "
+                            f"{holder.name!r} before it in the branch already "
+                            "does; a branch may hold one such op"
+                        )
                     if reason is not None:
                         raise ValueError(
                             f"op {node.name!r} in branch {branch!r} of "
                             f"{merge.split.name} cannot run in a branch: {reason}. "
-                            "Branches take stateless, record-local ops, and as "
-                            "their last op one that holds records per lane "
-                            "(PackSequences without a shuffle); add this op "
-                            "after the branch() call."
+                            "Branches take stateless, record-local ops, and at "
+                            "most one op that holds records per lane "
+                            "(PackSequences without a shuffle), with record-local "
+                            "ops before or after it; add this op after the "
+                            "branch() call."
                         )
             holding[id(merge)] = tuple(b for b in merge.branches if b in held)
         return holding

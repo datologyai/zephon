@@ -14,6 +14,10 @@ that lets an op other than ``PackSequences`` hold records in a branch:
 - :class:`PassOthers` is the single-op reference a holding branch must
   match: it holds the records one branch takes in that branch's op's
   accumulator and passes every other record straight through.
+- :class:`ApplyTo` runs a record-local op on the records it picks and passes
+  the others through, so ``PassOthers`` followed by ``ApplyTo`` is what a
+  branch with ops after its holding op must give.
+- :class:`Children` splits each record into children, a 1:n record-local op.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from typing import Any, Literal
 
 from zephon.ops.accumulators import Accumulator, CountingAccumulator, ReadyBatch
 from zephon.ops.base import BaseOp
-from zephon.ops.children import pack_meta
+from zephon.ops.children import pack_meta, spawn_child
 from zephon.ops.traits import OpTraits
 from zephon.types import SampleRecord
 
@@ -246,3 +250,66 @@ class PassOthers(BaseOp):
             if not self.takes(elems[0].payload):
                 return list(elems)
         return self.inner.process_many(elems)
+
+
+class ApplyTo(BaseOp):
+    """Runs a record-local op on the records ``takes`` picks; passes the others.
+
+    After ``PassOthers``, with ``takes`` picking what the holding op made,
+    this is what a branch must give whose holding op ``inner`` follows: the
+    ops after a holding op run on its output alone.
+
+    Args:
+        inner: A record-local op.
+        takes: Whether a record's payload goes to ``inner``.
+    """
+
+    def __init__(self, inner: BaseOp, takes: Callable[[Any], bool]) -> None:
+        super().__init__()
+        self.inner = inner
+        self.takes = takes
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True, indexable=False)
+
+    def setup(self, ctx: Any) -> None:
+        self.inner.setup(ctx)
+
+    def teardown(self) -> None:
+        self.inner.teardown()
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        out: list[SampleRecord] = []
+        for record in elems:
+            if self.takes(record.payload):
+                out.extend(self.inner.process_many([record]))
+            else:
+                out.append(record)
+        return out
+
+
+class Children(BaseOp):
+    """Splits each record into ``count`` children, numbered in ``"part"``.
+
+    Each child copies its parent's payload; the last one closes what the
+    parent closed.
+    """
+
+    def __init__(self, count: int = 2) -> None:
+        super().__init__()
+        self.count = count
+
+    def traits(self) -> OpTraits:
+        return OpTraits(preserves_cursor_order=True, indexable=False)
+
+    def process_many(self, elems: list[SampleRecord]) -> list[SampleRecord]:
+        return [
+            SampleRecord(
+                meta=spawn_child(
+                    record.meta, index, is_last_child=index == self.count - 1
+                ),
+                payload={**record.payload, "part": index},
+            )
+            for record in elems
+            for index in range(self.count)
+        ]

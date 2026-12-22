@@ -7,10 +7,12 @@ import threading
 
 import pytest
 
+from tests.helpers.holding import Children
 from tests.zephon._internal.runners._branch_helpers import (
     _branch_rec,
     _branched_stage,
     _mark,
+    _packer,
 )
 from tests.zephon._internal.runners._helpers import _ctx_services
 from zephon._internal.engine import Engine
@@ -149,6 +151,63 @@ def test_branch_point_links_each_op_to_the_next_of_its_branch() -> None:
         runner.close()
 
 
+def test_branch_point_knows_which_ops_come_before_and_after_a_holding_op() -> None:
+    stage = _branched_stage(
+        {"a": [_mark("a"), _packer(), Children(), _mark("z")], "b": _mark("b")}
+    )
+    runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        (point,) = runner._points
+        _, before, holding, children, last, b = runner.ops
+
+        assert point.holders == {"a": 1}
+        roles = {
+            index: (link.ordered, link.holds, link.triggered)
+            for index, link in point.links.items()
+        }
+        # Only ops up to the holding op take groups in order; the ops after
+        # it take slices that carry triggers.
+        assert roles == {
+            before.op_index: (True, False, False),
+            holding.op_index: (False, True, False),
+            children.op_index: (False, False, True),
+            last.op_index: (False, False, True),
+            b.op_index: (False, False, False),
+        }
+        assert [state.holding_mode for state in runner.ops[1:]] == [
+            False,
+            True,
+            False,
+            False,
+            False,
+        ]
+    finally:
+        runner.close()
+
+
+def test_branch_point_gathers_a_holding_op_s_pieces_with_their_triggers() -> None:
+    stage = _branched_stage({"a": [_packer(), Children()], "b": None})
+    runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
+    try:
+        (point,) = runner._points
+        _, holding, _ = runner.ops
+        runner._start_branch_points(runner._create_context())
+        first, second, third = [_branch_rec(i, "a") for i in range(3)]
+
+        # The holding op released three batches for group 2: two triggered
+        # by entry 1 and one by entry 4. It released nothing for group 3.
+        point.expect(holding.op_index, 2, 3)
+        point.expect(holding.op_index, 3, 1)
+        assert point.gather(holding.op_index, 2, 2, [third], 4) == []
+        assert point.gather(holding.op_index, 3, 0, []) == [Slice(3, [], (), ())]
+        assert point.gather(holding.op_index, 2, 0, [first], 1) == []
+        assert point.gather(holding.op_index, 2, 1, [second], 1) == [
+            Slice(2, [first, second, third], (), (1, 1, 4))
+        ]
+    finally:
+        runner.close()
+
+
 def test_branch_point_gathers_a_group_s_pieces_in_order_for_the_next_op() -> None:
     stage = _branched_stage({"text": [_mark("text1"), _mark("text2")], "chat": None})
     runner = ThreadStageRunner(stage, _ctx_services(), max_workers=1)
@@ -161,8 +220,8 @@ def test_branch_point_gathers_a_group_s_pieces_in_order_for_the_next_op() -> Non
         # Only an op that another op follows gathers.
         assert set(point.gathering) == {first.op_index}
         # The op took group 4, cut into one piece, then group 5, into three.
-        point.expect(first.op_index, Slice(4, []), 1)
-        point.expect(first.op_index, Slice(5, records), 3)
+        point.expect(first.op_index, 4, 1)
+        point.expect(first.op_index, 5, 3)
         # Pieces of two groups come back out of order, and each group goes
         # on once it is whole.
         assert point.gather(first.op_index, 5, 2, records[2:]) == []

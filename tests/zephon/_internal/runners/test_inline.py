@@ -7,9 +7,11 @@ import pytest
 from tests.helpers.holding import Hold
 from tests.zephon._internal.runners._branch_helpers import (
     _AB_NAMES,
+    _AFTER_OPS,
     _CHAINED_KINDS,
     _CHAINED_SHAPE,
     _CHILDREN_NAMES,
+    _CLOSE_LANES,
     _HOLDING_OPS,
     _MODE_MISMATCHES,
     _REBUILT_REFUSED,
@@ -24,6 +26,9 @@ from tests.zephon._internal.runners._branch_helpers import (
     _chained_paths,
     _chained_stage,
     _children_stage,
+    _close_lanes_inputs,
+    _close_lanes_reference,
+    _close_lanes_stage,
     _failing_stage,
     _held_chain_inputs,
     _held_chain_stage,
@@ -64,7 +69,7 @@ from zephon._internal.runners.branching import BRANCH_TAG
 from zephon._internal.runners.inline import InlineStageRunner
 from zephon._internal.utils import cleanup
 from zephon.observability.config import ExecutionTrackingMode
-from zephon.types import SampleMeta, SampleRecord
+from zephon.types import SampleBatch, SampleMeta, SampleRecord
 
 
 def _collect(runner: InlineStageRunner, data: Iterable[int]) -> list[int]:
@@ -611,18 +616,80 @@ def test_inline_runs_a_branch_that_holds_records_as_one_op_would(holding: str) -
     assert _held_record_list(out) == _held_record_list(expected)
 
 
+@pytest.mark.parametrize("after", list(_AFTER_OPS))
+@pytest.mark.parametrize("holding", list(_HOLDING_OPS))
+def test_inline_runs_the_ops_after_a_holding_op_as_one_chain_would(
+    holding: str, after: str
+) -> None:
+    # The reference holds a's records in one op that passes the others
+    # through, then runs the ops after the holding op on what it made alone.
+    make, then = _HOLDING_OPS[holding], _AFTER_OPS[after]
+    reference = _inline(_held_reference_stage(make(), after=then()))
+    expected = list(reference.run(iter(_held_chain_inputs())))
+    plain = list(_inline(_held_reference_stage(make())).run(iter(_held_chain_inputs())))
+    runner = _inline(_held_chain_stage(make(), after=then()))
+
+    out = list(runner.run(iter(_held_chain_inputs())))
+
+    assert _names(out) == _names(expected)
+    assert _held_record_list(out) == _held_record_list(expected)
+    # The ops after the holding op changed what it made.
+    assert _held_record_list(out) != _held_record_list(plain)
+
+
+@pytest.mark.parametrize("max_batch", [1, 2, 64])
+def test_inline_runs_a_close_flush_from_several_lanes_in_input_order(
+    max_batch: int,
+) -> None:
+    # With batches of two, lane 1's two packs fill one before lane 0's pack,
+    # which waits for the flush, unless each lane's run is flushed apart.
+    expected = list(
+        _inline(_close_lanes_reference(max_batch)).run(iter(_close_lanes_inputs()))
+    )
+    runner = _inline(_close_lanes_stage(max_batch))
+
+    out = list(runner.run(iter(_close_lanes_inputs())))
+
+    assert [record.meta.lane_id for record in out] == _CLOSE_LANES
+    assert _held_record_list(out) == _held_record_list(expected)
+
+
+@pytest.mark.parametrize("children", [False, True], ids=["last", "children-after"])
 @pytest.mark.parametrize("algorithm", list(_WINDOW_NAMES))
 def test_inline_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
-    algorithm: str,
+    algorithm: str, children: bool
 ) -> None:
-    first, second = _window_stages(algorithm)
+    # With children, what the flush and the end release goes through the op
+    # after the packer first, and still out before the flush, or last.
+    first, second = _window_stages(algorithm, children=children)
     tagged = _inline(first, stage_output_mode="microbatches").run(
         iter(_window_inputs())
     )
 
     out = list(_inline(second).run(tagged))
 
-    _assert_window_names(_names(out), algorithm)
+    _assert_window_names(_names(out), algorithm, children=children)
+
+
+class _HoldsInBatches(Hold):
+    """Holds records like Hold, but returns each batch as one SampleBatch."""
+
+    def process_many(self, elems: list[SampleRecord]) -> list[Any]:
+        return [SampleBatch(tuple(elems))]
+
+
+def test_inline_refuses_a_holding_op_that_returns_a_batch() -> None:
+    # A misbehaving op's SampleBatch reaches the merge, which names the op's
+    # branch, rather than failing on the way where no record has a lane.
+    stage = _branched_stage({"a": _HoldsInBatches(2), "b": None}, u=_Same())
+    records = [_branch_rec(offset, "a") for offset in range(3)]
+
+    with pytest.raises(
+        TypeError,
+        match="holding branch 'a' returned a SampleBatch in group 0; branches "
+        "merge single records",
+    ):
+        list(_inline(stage).run(iter([records])))
 
 
 @pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)
@@ -645,10 +712,15 @@ def test_inline_checks_the_accumulator_each_run_builds_before_any_data() -> None
         next(outputs)
 
 
-def test_inline_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart() -> (
-    None
-):
-    runner = _inline(_merged_stage())
+@pytest.mark.parametrize(
+    "after_holding", [False, True], ids=["alone", "after-holding-op"]
+)
+def test_inline_refuses_a_branch_op_that_merges_inputs_it_claims_to_keep_apart(
+    after_holding: bool,
+) -> None:
+    # After a holding op, the merging op takes the two records it lets go
+    # together, triggered by the second.
+    runner = _inline(_merged_stage(after_holding=after_holding))
 
     with pytest.raises(RuntimeError, match="branch ops must be record-local"):
         list(runner.run(iter(_ab_inputs(flush=False))))
