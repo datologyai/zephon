@@ -459,7 +459,7 @@
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_holds_per_lane</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Whether its op may hold records as the last op of a ``branch()`` branch.</span>
+<span class="w">        </span><span class="sd">"""Whether its op may hold records in a ``branch()`` branch.</span>
 
 <span class="sd">        Not public API: this hook may change or move without notice.</span>
 <span class="sd">        ``PackSequences`` without a shuffle is the supported way to hold</span>
@@ -467,10 +467,11 @@
 
 <span class="sd">        A branch op runs record by record: its outputs normally descend from</span>
 <span class="sd">        one input each. An op whose accumulator holds records across pushes</span>
-<span class="sd">        and combines them, such as a packer, may still end a branch when this</span>
-<span class="sd">        returns True. Its branch then pushes one record at a time and places</span>
-<span class="sd">        each batch the accumulator releases at the record whose push released</span>
-<span class="sd">        it. Return True only if the accumulator keeps everything it holds per</span>
+<span class="sd">        and combines them, such as a packer, may still run in a branch when</span>
+<span class="sd">        this returns True, one such op per branch. Its branch then pushes one</span>
+<span class="sd">        record at a time and places each batch the accumulator releases, or</span>
+<span class="sd">        what the record-local ops after the op make of it, at the record</span>
+<span class="sd">        whose push released it. Return True only if the accumulator keeps everything it holds per</span>
 <span class="sd">        lane, a mid-stream ``flush(reset=True, lane_id=...)`` emits and fully</span>
 <span class="sd">        resets that lane, and its output does not depend on how many records</span>
 <span class="sd">        each ``push_many()`` call gets. Default False.</span>
