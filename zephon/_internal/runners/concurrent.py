@@ -1008,9 +1008,9 @@ class ConcurrentStageRunner(StageRunnerBase[S], Generic[S]):
             ready = state.enqueue_slice(piece.records)
             triggers = [None] * len(ready)
         if link.next is not None:
-            link.point.expect(
-                state.op_index, piece.k, max(1, len(ready)), piece.entries
-            )
+            # Only the ops up to the holding op read the header's entries.
+            entries = () if link.holds or link.triggered else piece.entries
+            link.point.expect(state.op_index, piece.k, max(1, len(ready)), entries)
         return self._number_pieces(
             link, state, piece.k, ready, triggers, context, inputs
         )

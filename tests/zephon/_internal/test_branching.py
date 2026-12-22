@@ -152,6 +152,11 @@ class _Op(BaseOp):
             MapBatchTransform(lambda batch: batch),
             "it outputs SampleBatch, and a branch merges single records",
         ),
+        (
+            _Op(accumulator=lambda: CountingAccumulator(max_batch=4, drop_last=True)),
+            "its accumulator drops a partial batch at a flush (drop_last=True), "
+            "and the runner flushes branch ops after every slice",
+        ),
     ],
     ids=[
         "passthrough-accumulator",
@@ -162,6 +167,7 @@ class _Op(BaseOp):
         "holding-accumulator",
         "accumulator-fails",
         "map-batch",
+        "drop-last",
     ],
 )
 def test_record_local_rule_names_why_an_op_cannot_run_in_a_branch(

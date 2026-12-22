@@ -69,7 +69,7 @@ from zephon._internal.runners.branching import BRANCH_TAG
 from zephon._internal.runners.inline import InlineStageRunner
 from zephon._internal.utils import cleanup
 from zephon.observability.config import ExecutionTrackingMode
-from zephon.types import SampleMeta, SampleRecord
+from zephon.types import SampleBatch, SampleMeta, SampleRecord
 
 
 def _collect(runner: InlineStageRunner, data: Iterable[int]) -> list[int]:
@@ -669,6 +669,27 @@ def test_inline_sends_out_what_a_branch_holds_before_a_flush_and_at_the_end(
     out = list(_inline(second).run(tagged))
 
     _assert_window_names(_names(out), algorithm, children=children)
+
+
+class _HoldsInBatches(Hold):
+    """Holds records like Hold, but returns each batch as one SampleBatch."""
+
+    def process_many(self, elems: list[SampleRecord]) -> list[Any]:
+        return [SampleBatch(tuple(elems))]
+
+
+def test_inline_refuses_a_holding_op_that_returns_a_batch() -> None:
+    # A misbehaving op's SampleBatch reaches the merge, which names the op's
+    # branch, rather than failing on the way where no record has a lane.
+    stage = _branched_stage({"a": _HoldsInBatches(2), "b": None}, u=_Same())
+    records = [_branch_rec(offset, "a") for offset in range(3)]
+
+    with pytest.raises(
+        TypeError,
+        match="holding branch 'a' returned a SampleBatch in group 0; branches "
+        "merge single records",
+    ):
+        list(_inline(stage).run(iter([records])))
 
 
 @pytest.mark.parametrize(("holds", "plan"), _MODE_MISMATCHES)

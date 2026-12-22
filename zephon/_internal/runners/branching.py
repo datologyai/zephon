@@ -619,11 +619,14 @@ def trigger_runs(
     runs: list[tuple[int | None, list[SampleRecord]]] = []
     lane: int | None = None
     for record, trigger in zip(records, triggers, strict=True):
-        if runs and runs[-1][0] == trigger and record.meta.lane_id == lane:
+        # An op that returns a SampleBatch breaks its contract; it goes on in
+        # a run of its own, and the merge refuses it (BranchAggregator).
+        here = record.meta.lane_id if isinstance(record, SampleRecord) else None
+        if runs and runs[-1][0] == trigger and here is not None and here == lane:
             runs[-1][1].append(record)
         else:
             runs.append((trigger, [record]))
-        lane = record.meta.lane_id
+        lane = here
     return runs
 
 

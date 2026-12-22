@@ -114,7 +114,8 @@ def record_local_violation(node: "Node[Any]") -> str | None:
     cuts its input into batches, because the runner flushes it after every
     slice: every output descends from one input in input order, its traits
     do not depend on batch shape or serial state, its accumulator only sets
-    batch boundaries, and it outputs single records, which the merge places.
+    batch boundaries and keeps every record through a flush, and it outputs
+    single records, which the merge places.
     Every branch op but the one that holds records, if any, runs this way,
     before or after that one.
     """
@@ -136,6 +137,11 @@ def record_local_violation(node: "Node[Any]") -> str | None:
         )
     if isinstance(node.op, (Batch, MapBatchTransform)):
         return _BATCH_OUTPUT
+    if isinstance(accumulator, CountingAccumulator) and accumulator._drop_last:
+        return (
+            "its accumulator drops a partial batch at a flush (drop_last=True), "
+            "and the runner flushes branch ops after every slice"
+        )
     return None
 
 
