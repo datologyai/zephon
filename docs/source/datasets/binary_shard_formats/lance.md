@@ -1,6 +1,6 @@
 # Lance
 
-[Lance](https://lancedb.github.io/lance/) is a columnar format with fast random access,
+[Lance](https://lance.org/) is a columnar format with fast random access,
 wrapped in a versioned table format. A Lance dataset is a directory, not a flat collection
 of shards: it holds its data files under `data/`, and one immutable *manifest* per version
 under `_versions/`. The manifest lists every **fragment** — a horizontal slice of the
@@ -10,7 +10,10 @@ dataset with its own data file and row count.
 both directions: a fragment cannot be split across shards, because two shards would then
 resolve the same cached file, and two fragments cannot be merged into one shard, because
 they are two separate files. You control shard size when you write the dataset, through
-`max_rows_per_file`.
+`max_rows_per_file`. Set it: Lance's defaults allow 1,048,576 rows or 90 GiB per file, so
+images or video can produce shards far larger than the shard cache handles well. Pass the
+same number to `compact_files(target_rows_per_fragment=...)`, whose default is also
+1,048,576 rows and merges small fragments into large ones.
 
 Because the manifest already records each fragment's file, byte size and row count, it
 *is* the index: Zephon discovers a Lance dataset in two range reads, with no `index.json`
@@ -44,13 +47,26 @@ Sample payloads are dictionaries keyed by column name, following the
 **Versions are pinned at discovery.** A Lance dataset directory is mutable — an append
 creates a new version — while each manifest is immutable. `Dataset.from_path` resolves the
 directory to its newest manifest and makes that manifest the dataset's path, so every rank
-and every worker in the run plans against exactly one version, however the directory
-changes underneath. Keep `dataset.path` if you want a later run to resume against the same
-shards; pass a manifest directly to read an older version:
+and every worker in the run plans against exactly one version, whatever is appended,
+deleted or compacted later. Keep `dataset.path` if you want a later run to resume against
+the same shards; pass a manifest directly to read an older version:
 
 ```{literalinclude} ../../../../examples/guide/datasets/lance_pin_version.py
 :language: python
 :caption: examples/guide/datasets/lance_pin_version.py
+```
+
+Pinning a version does not keep its files. `cleanup_old_versions()` deletes old manifests
+and the data files only they use, and a run pinned to one of them then fails with
+`FileNotFoundError`. If the dataset is cleaned up while you train, or before you resume,
+[tag](https://lance.org/guide/tags_and_branches/) the version first. Lance keeps tagged
+versions until you delete the tag:
+
+```python
+import lance
+
+dataset = lance.dataset("data/lance_demo")
+dataset.tags.create("my-run", dataset.version)
 ```
 
 **Deleted rows.** Lance deletes rows by recording tombstones rather than rewriting data
