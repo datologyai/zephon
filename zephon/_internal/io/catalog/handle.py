@@ -239,11 +239,18 @@ def _source_sig(header: DatasetHeader) -> str:
     # gs://) are covered too: stat returns {size, mtime} for local and obstore
     # alike, and an in-place overwrite bumps last_modified. RouterStorageBackend
     # is imported lazily to avoid the storage -> catalog import cycle.
+    from zephon._internal.io.formats.lance_support.manifest import is_manifest_path
     from zephon._internal.io.storage import RouterStorageBackend
 
     parts = [header.format, header.root]
     try:
         storage = RouterStorageBackend()
+        if is_manifest_path(header.root):
+            # A Lance root is one manifest file, so there is no listing to fold
+            # in, and its name holds only the version number. A dataset deleted
+            # and written again at the same path repeats that name.
+            st = storage.stat(header.root)
+            parts.append(f"{st.get('size', '')}:{st.get('mtime', '')}")
         # Reuse discovery's candidate order; the matched name is folded into the
         # sig so an index.json <-> _index.json swap re-keys too.
         for name in INDEX_FILENAMES:

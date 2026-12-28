@@ -501,6 +501,36 @@ def test_stale_source_sig_forces_rebuild(catalog_dir: Path, tmp_path: Path) -> N
     assert attach(h2).total() == 13
 
 
+def test_rebuilt_lance_dataset_forces_rebuild(
+    catalog_dir: Path, tmp_path: Path
+) -> None:
+    # A Lance root is a manifest whose name holds only the version number, so a
+    # dataset deleted and written again at the same path repeats the root.
+    lance = pytest.importorskip("lance", reason="pylance not installed")
+    import shutil
+
+    import pyarrow as pa
+
+    from zephon.io.dataset import Dataset
+
+    path = tmp_path / "ds.lance"
+    roots, basenames = [], []
+    for _ in range(2):
+        shutil.rmtree(path, ignore_errors=True)
+        lance.write_dataset(pa.table({"id": [0, 1, 2]}), str(path))
+        clear_registry()
+        dataset = Dataset.from_path("ds", str(path))
+        assert dataset.total() == 3
+        assert dataset._catalog_handle is not None
+        catalog = dataset._catalog_handle.ensure_attached()
+        roots.append(dataset.path)
+        basenames.append(catalog.locator_at(0, dataset_name="ds").raw.basename)
+
+    assert roots[0] == roots[1]
+    assert basenames[0] != basenames[1]
+    assert (path / "data" / basenames[1]).exists()
+
+
 def test_source_sig_recognizes_underscore_index(tmp_path: Path) -> None:
     # _index.json must short-circuit the O(N) scan, like discovery. The branches
     # differ on an unrelated sibling: the index branch folds only the index file
